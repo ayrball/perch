@@ -23,6 +23,11 @@ class BootReceiver : BroadcastReceiver() {
             sdkInt = Build.VERSION.SDK_INT
         )
         Log.d(tag, "Broadcast ${intent.action}: $decision")
+        val reason = if (intent.action == BootPolicy.ACTION_MY_PACKAGE_REPLACED) {
+            ResumeNotifier.Reason.UPDATED
+        } else {
+            ResumeNotifier.Reason.BOOT
+        }
 
         when (decision) {
             BootDecision.IGNORE -> Unit
@@ -30,9 +35,9 @@ class BootReceiver : BroadcastReceiver() {
                 RecordingService.startService(context)
             } catch (e: Exception) {
                 Log.w(tag, "Direct service start failed; asking the user instead", e)
-                ResumeNotifier.notify(context, ResumeNotifier.Reason.BOOT)
+                ResumeNotifier.notify(context, reason)
             }
-            BootDecision.ASK_TO_RESUME -> ResumeNotifier.notify(context, ResumeNotifier.Reason.BOOT)
+            BootDecision.ASK_TO_RESUME -> ResumeNotifier.notify(context, reason)
             BootDecision.ASK_FOR_PERMISSION -> ResumeNotifier.notify(context, ResumeNotifier.Reason.PERMISSION)
         }
     }

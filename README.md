@@ -9,7 +9,7 @@ Live view in any browser, on-device face and motion detection, automatic Google 
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.0-7F52FF?logo=kotlin&logoColor=white)
 ![React](https://img.shields.io/badge/Web%20viewer-React%2019-61DAFB?logo=react&logoColor=black)
-![Tests](https://img.shields.io/badge/tests-326-brightgreen)
+![Tests](https://img.shields.io/badge/tests-291%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue)
 
 <br>
@@ -95,7 +95,7 @@ On first launch it asks for the phone's address, the token and the stream URL, a
 
 ## Tested, honestly
 
-**326 automated tests** — 100 Android unit, 35 on-device (instrumented), 191 web — plus a manual pass on a real **Pixel 10a (Android 16)**: database upgrade, segment rollover, camera flip, thermal throttling (fake 46 °C battery), another app taking the camera, Stop while the app is open, starting without the microphone, 480 concurrent API calls, and the WebRTC offer reaching a server. Details and the exact scenarios are in [docs/TESTING.md](docs/TESTING.md).
+**100 Android unit and 191 web tests pass on this build.** 35 on-device (instrumented) tests exist; the 28 older ones last passed on a real **Pixel 10a (Android 16)** on the previous build, and the 7 newest have not run yet. The manual pass on that phone (database upgrade, segment rollover, camera flip, thermal throttling with a fake 46 °C battery, another app taking the camera, Stop while the app is open, starting without the microphone, 480 concurrent API calls, the WebRTC offer reaching a server) was also done before the latest round of changes. Details are in [docs/TESTING.md](docs/TESTING.md).
 
 **Not yet verified end to end:** the live video path against a real MediaMTX server, and the Google sign-in flow (both need infrastructure/accounts the test pass didn't have). The logic around them is tested; the full round trip is the next thing to try.
 

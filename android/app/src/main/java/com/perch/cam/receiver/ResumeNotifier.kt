@@ -19,6 +19,7 @@ object ResumeNotifier {
 
     enum class Reason(val title: String, val text: String) {
         BOOT("Perch is not recording", "The phone restarted. Tap to resume 24/7 monitoring."),
+        UPDATED("Perch was updated", "Tap to resume monitoring with the new version."),
         RESTART_BLOCKED("Perch stopped recording", "Android stopped the camera in the background. Tap to resume."),
         PERMISSION("Perch needs the camera permission", "Tap to open Perch and allow camera access so it can record.")
     }

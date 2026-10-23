@@ -51,7 +51,7 @@ class AlertManager(
      * [snapshot] is only invoked when the alert actually fires (past the cooldown), on the caller's
      * thread, so it can read the camera frame while it is still open.
      */
-    fun onMotionDetected(changedRatio: Float, snapshot: () -> ByteArray? = { null }) {
+    fun onMotionDetected(changedRatio: Float, snapshot: () -> Snapshot? = { null }) {
         val now = System.currentTimeMillis()
         if (now - lastMotionAlertTime < alertCooldownMs) return
         lastMotionAlertTime = now
@@ -65,14 +65,14 @@ class AlertManager(
                 timestamp = now,
                 confidence = (changedRatio * 10).coerceAtMost(1.0f)
             ),
-            jpeg = takeSnapshot(snapshot),
+            snapshot = takeSnapshot(snapshot),
             notificationId = ID_MOTION,
             notificationTitle = "⚠️ Motion Detected",
             notificationText = "Perch detected movement in your camera zone."
         )
     }
 
-    fun onFaceDetected(faceCount: Int, snapshot: () -> ByteArray? = { null }) {
+    fun onFaceDetected(faceCount: Int, snapshot: () -> Snapshot? = { null }) {
         val now = System.currentTimeMillis()
         if (now - lastFaceAlertTime < alertCooldownMs) return
         lastFaceAlertTime = now
@@ -90,7 +90,7 @@ class AlertManager(
                 faceCount = faceCount,
                 confidence = 0.95f
             ),
-            jpeg = takeSnapshot(snapshot),
+            snapshot = takeSnapshot(snapshot),
             notificationId = ID_FACE,
             notificationTitle = "👤 $title",
             notificationText = "Perch camera identified $desc."
@@ -106,7 +106,7 @@ class AlertManager(
             "Recording resumes when space is freed."
         raise(
             event = AlertEvent(type = AlertType.SYSTEM, title = "Storage full", description = detail, timestamp = now),
-            jpeg = null,
+            snapshot = null,
             notificationId = ID_STORAGE,
             notificationTitle = "Perch stopped recording: storage full",
             notificationText = detail,
@@ -120,7 +120,7 @@ class AlertManager(
         val detail = "Perch was not recording for about $minutes min before it started again."
         raise(
             event = AlertEvent(type = AlertType.SYSTEM, title = "Camera was offline for $minutes min", description = detail, timestamp = endedAt),
-            jpeg = null,
+            snapshot = null,
             notificationId = ID_OFFLINE,
             notificationTitle = "Perch was offline for $minutes min",
             notificationText = detail,
@@ -135,7 +135,7 @@ class AlertManager(
             ?.forEach { it.delete() }
     }
 
-    private fun takeSnapshot(snapshot: () -> ByteArray?): ByteArray? = try {
+    private fun takeSnapshot(snapshot: () -> Snapshot?): Snapshot? = try {
         snapshot()
     } catch (e: Exception) {
         Log.w(tag, "Snapshot failed", e)
@@ -144,13 +144,15 @@ class AlertManager(
 
     private fun raise(
         event: AlertEvent,
-        jpeg: ByteArray?,
+        snapshot: Snapshot?,
         notificationId: Int,
         notificationTitle: String,
         notificationText: String,
         alwaysNotify: Boolean = false
     ) {
         coroutineScope.launch {
+            // Rotating the frame upright is the expensive part; it happens here, on IO.
+            val jpeg = snapshot?.let { SnapshotEncoder.upright(it) }
             val path = jpeg?.let { saveSnapshot(it, event) }
             saveAlert(event.copy(snapshotPath = path))
             sendNotification(notificationId, notificationTitle, notificationText, jpeg, alwaysNotify)

@@ -35,13 +35,19 @@ object Nv21 {
     }
 }
 
+/** A JPEG straight from the sensor plus the rotation needed to show it upright. */
+class Snapshot(val jpeg: ByteArray, val rotationDegrees: Int)
+
 /** Turns an analysis frame into an upright JPEG for alert notifications and the Alerts list. */
 object SnapshotEncoder {
     private const val TAG = "Perch:Snapshot"
     private const val QUALITY = 80
 
-    /** Must be called while [image] is still open. Returns null if encoding fails. */
-    fun encode(image: ImageProxy): ByteArray? = try {
+    /**
+     * Must be called while [image] is still open, so it runs on the camera's thread; it only does
+     * the cheap NV21 -> JPEG step. Call [upright] later on a background thread. Null on failure.
+     */
+    fun encode(image: ImageProxy): Snapshot? = try {
         val planes = image.planes
         val nv21 = Nv21.fromPlanes(
             image.width, image.height,
@@ -52,10 +58,18 @@ object SnapshotEncoder {
         val out = ByteArrayOutputStream()
         YuvImage(nv21, ImageFormat.NV21, image.width, image.height, null)
             .compressToJpeg(Rect(0, 0, image.width, image.height), QUALITY, out)
-        rotate(out.toByteArray(), image.imageInfo.rotationDegrees)
+        Snapshot(out.toByteArray(), image.imageInfo.rotationDegrees)
     } catch (e: Exception) {
         Log.w(TAG, "Could not encode snapshot", e)
         null
+    }
+
+    /** Decode, rotate and re-encode: tens of milliseconds at 720p, so never on the main thread. */
+    fun upright(snapshot: Snapshot): ByteArray = try {
+        rotate(snapshot.jpeg, snapshot.rotationDegrees)
+    } catch (e: Exception) {
+        Log.w(TAG, "Could not rotate snapshot", e)
+        snapshot.jpeg
     }
 
     private fun rotate(jpeg: ByteArray, degrees: Int): ByteArray {
