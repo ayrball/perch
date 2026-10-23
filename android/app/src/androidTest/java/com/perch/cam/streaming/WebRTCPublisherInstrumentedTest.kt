@@ -106,7 +106,7 @@ class WebRTCPublisherInstrumentedTest {
 
     @Test
     fun sendsAWellFormedSendOnlyVideoOffer() {
-        publisher.start(StreamConfig(whipUrl = url, bearerToken = "secret"))
+        publisher.start(StreamConfig(whipUrl = url, credential = "secret"))
 
         await(20_000, "first WHIP POST") { server.posts().isNotEmpty() }
         val post = server.posts().first()
@@ -198,10 +198,10 @@ class WebRTCPublisherInstrumentedTest {
     @Test
     fun restartingWithANewConfigReplacesTheOldSession() {
         server.status = 500
-        publisher.start(StreamConfig(whipUrl = url, bearerToken = "one"))
+        publisher.start(StreamConfig(whipUrl = url, credential = "one"))
         await(20_000, "first attempt") { server.posts().isNotEmpty() }
 
-        publisher.start(StreamConfig(whipUrl = url, bearerToken = "two"))
+        publisher.start(StreamConfig(whipUrl = url, credential = "two"))
         await(20_000, "attempt with the new token") { server.posts().any { it.headers["authorization"] == "Bearer two" } }
     }
 }

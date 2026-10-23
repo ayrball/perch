@@ -1,7 +1,7 @@
 export type CameraFacing = 'back' | 'front'
 export type VideoQuality = '720p' | '1080p' | '4K'
 export type BackupState = 'disconnected' | 'connected' | 'needs_auth'
-export type EventType = 'MOTION' | 'FACE_STRANGER' | 'FACE_RECOGNIZED' | 'TAMPER' | 'PET'
+export type EventType = 'MOTION' | 'FACE_STRANGER' | 'FACE_RECOGNIZED' | 'TAMPER' | 'PET' | 'SYSTEM'
 
 export const VIDEO_QUALITIES: readonly VideoQuality[] = ['720p', '1080p', '4K']
 

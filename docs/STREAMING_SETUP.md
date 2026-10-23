@@ -50,7 +50,16 @@ In the Perch app: **Settings → Live Streaming**
 2. Switch **Live Streaming** on (or tap **Stream** on the dashboard).
 3. The status line should change to **Live**. If the server is down it shows *Server unreachable, retrying…* and reconnects by itself (1 s, 2 s, 4 s … up to 15 s between tries).
 
-The **Publish token** field is optional. It is sent as `Authorization: Bearer <token>`, so only fill it in if you configured MediaMTX authentication that accepts bearer tokens. A default MediaMTX install accepts anyone on the network, so keep it on a network you trust.
+**Lock the stream down.** A default MediaMTX install lets *anyone on your network* publish and watch any stream, including your camera. Use the hardened config in [`mediamtx.yml`](mediamtx.yml): it creates a `publisher` user that may only publish `perch` and a `viewer` user that may only watch it, with no anonymous access.
+
+Then enter the credentials on both sides:
+
+| Where | Field | Value |
+|---|---|---|
+| Phone: Settings → Live Streaming | **Publish credentials** | `publisher:<publish password>` |
+| Web viewer: Settings dialog | **Stream credentials** | `viewer:<view password>` |
+
+Both sides use the same rule: a value containing `:` is sent as HTTP Basic auth (what MediaMTX's built-in users expect); anything else is sent as a bearer token (for MediaMTX's JWT auth). Leave it empty only on a network you fully trust. The phone shows a warning while the stream URL has no credentials.
 
 ## 3. Open the web viewer
 
@@ -62,6 +71,7 @@ npm run dev
 Open <http://localhost:3000>. In the settings dialog enter:
 
 - **Live stream (WHEP) URL**: `http://192.168.1.100:8889/perch/whep`
+- **Stream credentials**: `viewer:<view password>` if you used the hardened config
 - The phone's control address and token for the remote controls (see [CONTROL_API.md](CONTROL_API.md)).
 
 ## Troubleshooting

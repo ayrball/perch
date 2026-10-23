@@ -3,6 +3,7 @@ package com.perch.cam.control
 import com.perch.cam.camera.FaceBox
 import com.perch.cam.data.AlertEvent
 import com.perch.cam.data.AlertType
+import com.perch.cam.data.VideoQuality
 import com.perch.cam.util.MiniJson
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -56,7 +57,7 @@ class FakeBackend : ControlBackend {
     override fun startSiren(seconds: Int) { sirenSeconds = seconds }
     override fun stopSiren() { sirenStops++; sirenSeconds = null }
     override fun flipCamera() { flips++ }
-    override fun setQuality(quality: String) { currentQuality = quality }
+    override fun setQuality(quality: VideoQuality) { currentQuality = quality.label }
 }
 
 class ControlApiTest {

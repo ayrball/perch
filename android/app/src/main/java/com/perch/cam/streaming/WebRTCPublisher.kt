@@ -203,7 +203,7 @@ class WebRTCPublisher(
             withTimeoutOrNull(ICE_GATHER_TIMEOUT_MS) { gathered.await() }
 
             val localSdp = pc.localDescription?.description ?: throw IOException("No local SDP")
-            val session = withContext(Dispatchers.IO) { whip.publish(config.whipUrl, localSdp, config.bearerToken) }
+            val session = withContext(Dispatchers.IO) { whip.publish(config.whipUrl, localSdp, config.credential) }
             resourceUrl = session.resourceUrl
 
             pc.setRemoteDescriptionSuspend(SessionDescription(SessionDescription.Type.ANSWER, session.answerSdp))
@@ -216,7 +216,7 @@ class WebRTCPublisher(
             if (videoSource === source) videoSource = null
             sessionScope.cancel()
             withContext(NonCancellable) {
-                resourceUrl?.let { runCatching { whip.terminate(it, config.bearerToken) } }
+                resourceUrl?.let { runCatching { whip.terminate(it, config.credential) } }
                 runCatching { pc.close() }
                 runCatching { pc.dispose() }
                 runCatching { track.dispose() }

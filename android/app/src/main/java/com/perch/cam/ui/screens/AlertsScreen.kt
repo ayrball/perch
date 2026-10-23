@@ -1,6 +1,15 @@
 package com.perch.cam.ui.screens
 
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -177,6 +186,7 @@ fun AlertItemCard(alert: AlertEvent, timeFormat: SimpleDateFormat) {
             .clip(RoundedCornerShape(16.dp)),
         colors = CardDefaults.cardColors(containerColor = SlateCard)
     ) {
+      Column {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -228,5 +238,33 @@ fun AlertItemCard(alert: AlertEvent, timeFormat: SimpleDateFormat) {
                 )
             }
         }
+        alert.snapshotPath?.let { path ->
+            AlertSnapshot(path = path, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp))
+        }
+      }
+    }
+}
+
+/** The frame captured when the alert fired, decoded off the main thread at reduced size. */
+@Composable
+private fun AlertSnapshot(path: String, modifier: Modifier = Modifier) {
+    var image by remember(path) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(path) {
+        image = withContext(Dispatchers.IO) {
+            runCatching {
+                BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = 2 })?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    image?.let {
+        Image(
+            bitmap = it,
+            contentDescription = "Snapshot taken when the alert fired",
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(12.dp))
+        )
     }
 }

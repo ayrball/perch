@@ -3,6 +3,7 @@ package com.perch.cam.storage
 import android.util.Log
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.RecordingDao
+import com.perch.cam.data.RecordingItem
 import com.perch.cam.data.UploadStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -28,7 +29,6 @@ class RetentionManager(
         private val mutex = Mutex()
 
         private const val BYTES_PER_GB = 1024L * 1024L * 1024L
-        private const val MIN_FREE_BYTES = 1L * BYTES_PER_GB
         private val HISTORY_KEEP_MS = TimeUnit.DAYS.toMillis(90)
         private val ORPHAN_MIN_AGE_MS = TimeUnit.HOURS.toMillis(2)
     }
@@ -40,7 +40,7 @@ class RetentionManager(
             val settings = preferences.settingsFlow.value
             val policy = RetentionPolicy(
                 limitBytes = settings.maxStorageGb.coerceAtLeast(1) * BYTES_PER_GB,
-                minFreeBytes = MIN_FREE_BYTES,
+                minFreeBytes = StorageBudget.requiredFreeBytes(settings.videoQuality, settings.segmentDurationMinutes),
                 deleteAfterUpload = settings.deleteAfterUpload && settings.googleDriveConnected
             )
 
@@ -65,7 +65,7 @@ class RetentionManager(
                 }
             }
 
-            deleteOrphanFiles(local.map { File(it.filePath).absolutePath }.toSet())
+            recoverOrphanFiles(recordingDao.allFilePaths().map { File(it).absolutePath }.toSet())
             recordingDao.deleteHistoryOlderThan(System.currentTimeMillis() - HISTORY_KEEP_MS)
 
             if (deleted > 0) Log.d(tag, "Retention removed $deleted files (${freed / 1024 / 1024} MB)")
@@ -81,13 +81,42 @@ class RetentionManager(
         }
     }
 
-    /** Segments left behind by a crash mid-recording are never indexed; remove them once stale. */
-    private fun deleteOrphanFiles(known: Set<String>) {
+    /** Frees space if needed and reports whether [requiredBytes] are now free. */
+    suspend fun ensureFreeSpace(requiredBytes: Long): Boolean {
+        enforce()
+        return recordingDir.usableSpace >= requiredBytes
+    }
+
+    /**
+     * Segments without a database row (the app was killed mid-segment, or indexing failed) used to
+     * be deleted. They can hold the only footage of whatever happened, so they are indexed as
+     * "recovered" instead and handled like any other recording (upload, retention). Empty files
+     * carry nothing and are removed. Files younger than [ORPHAN_MIN_AGE_MS] are skipped: one of
+     * them is the segment being written right now.
+     */
+    private suspend fun recoverOrphanFiles(known: Set<String>) {
         val cutoff = System.currentTimeMillis() - ORPHAN_MIN_AGE_MS
-        recordingDir.listFiles { f -> f.isFile && f.extension.equals("mp4", ignoreCase = true) }
+        val bitrate = preferences.settingsFlow.value.videoQuality.bitrateBps
+        val orphans = recordingDir.listFiles { f -> f.isFile && f.extension.equals("mp4", ignoreCase = true) }
             ?.filter { it.absolutePath !in known && it.lastModified() < cutoff }
-            ?.forEach {
-                if (it.delete()) Log.d(tag, "Removed orphan segment ${it.name}")
+            .orEmpty()
+        for (file in orphans) {
+            if (file.length() == 0L) {
+                if (file.delete()) Log.d(tag, "Removed empty orphan ${file.name}")
+                continue
             }
+            recordingDao.insertRecording(
+                RecordingItem(
+                    filePath = file.absolutePath,
+                    fileName = file.name,
+                    // The real length is unknown without parsing the file; estimate from size.
+                    durationSeconds = file.length() * 8 / bitrate.coerceAtLeast(1),
+                    fileSizeBytes = file.length(),
+                    createdAtTimestamp = file.lastModified(),
+                    recovered = true
+                )
+            )
+            Log.w(tag, "Recovered unindexed segment ${file.name} (${file.length() / 1024 / 1024} MB)")
+        }
     }
 }

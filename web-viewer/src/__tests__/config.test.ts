@@ -27,7 +27,8 @@ const noLocation = { search: '', hash: '' }
 const valid: PerchConfig = {
   controlUrl: 'http://192.168.1.50:8080',
   token: 'abc123',
-  whepUrl: 'http://192.168.1.100:8889/perch/whep'
+  whepUrl: 'http://192.168.1.100:8889/perch/whep',
+  streamAuth: ''
 }
 
 describe('validateConfig', () => {
@@ -46,7 +47,8 @@ describe('validateConfig', () => {
     const errors = validateConfig({
       controlUrl: 'ftp://phone',
       token: 'has space',
-      whepUrl: 'not a url'
+      whepUrl: 'not a url',
+      streamAuth: ''
     })
     expect(errors.controlUrl).toMatch(/http/)
     expect(errors.token).toMatch(/ASCII/)
@@ -180,7 +182,8 @@ describe('URL overrides', () => {
     expect(loaded.prefill).toEqual({
       controlUrl: 'http://phone:8080',
       whepUrl: 'http://nas:8889/perch/whep',
-      token: ''
+      token: '',
+      streamAuth: ''
     })
   })
 

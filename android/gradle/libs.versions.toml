@@ -8,7 +8,6 @@ composeBom = "2024.12.01"
 camera = "1.4.1"
 mlkitFace = "16.1.7"
 workManager = "2.10.0"
-room = "2.6.1"
 playServicesAuth = "21.3.0"
 googleApiClient = "2.7.2"
 googleDriveApi = "v3-rev20241206-2.0.0"
@@ -49,10 +48,6 @@ google-mlkit-face-detection = { group = "com.google.mlkit", name = "face-detecti
 # WorkManager
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workManager" }
 
-# Room
-androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
-androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
-androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
 
 # Google Drive & Auth
 play-services-auth = { group = "com.google.android.gms", name = "play-services-auth", version.ref = "playServicesAuth" }

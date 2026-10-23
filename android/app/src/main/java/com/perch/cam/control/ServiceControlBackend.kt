@@ -11,6 +11,7 @@ import com.perch.cam.data.AlertEvent
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.RecordingDao
 import com.perch.cam.data.UploadStatus
+import com.perch.cam.data.VideoQuality
 import com.perch.cam.util.BatteryStatus
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -61,7 +62,7 @@ class ServiceControlBackend(
             faces = engine.faces,
             flashlight = engine.isFlashlightOn,
             camera = if (engine.isFrontCamera) "front" else "back",
-            videoQuality = settings.videoQuality,
+            videoQuality = settings.videoQuality.label,
             throttled = engine.isThermalThrottled,
             sirenActive = siren.active.value,
             battery = BatteryInfo(bat.levelPercentage, bat.isPluggedIn, bat.temperatureCelsius),
@@ -87,7 +88,7 @@ class ServiceControlBackend(
         val now = SystemClock.elapsedRealtime()
         cachedCounts?.takeIf { now - it.at < COUNTS_TTL_MS }?.let { return it }
         val fresh = DbCounts(
-            usedBytes = recordingDao.getLocalRecordings().sumOf { it.fileSizeBytes },
+            usedBytes = recordingDao.localBytesUsed(),
             pending = recordingDao.countByStatus(UploadStatus.PENDING) + recordingDao.countByStatus(UploadStatus.UPLOADING),
             uploaded = recordingDao.countByStatus(UploadStatus.UPLOADED),
             at = now
@@ -107,7 +108,7 @@ class ServiceControlBackend(
 
     override fun flipCamera() = cameraEngine.switchCamera()
 
-    override fun setQuality(quality: String) {
+    override fun setQuality(quality: VideoQuality) {
         preferences.updateSettings { it.copy(videoQuality = quality) }
     }
 

@@ -1,6 +1,7 @@
 package com.perch.cam.control
 
 import com.perch.cam.data.AlertEvent
+import com.perch.cam.data.VideoQuality
 import com.perch.cam.util.MiniJson
 import java.security.MessageDigest
 
@@ -14,7 +15,7 @@ interface ControlBackend {
     fun startSiren(seconds: Int)
     fun stopSiren()
     fun flipCamera()
-    fun setQuality(quality: String)
+    fun setQuality(quality: VideoQuality)
 }
 
 class ControlApi(
@@ -33,7 +34,6 @@ class ControlApi(
     data class Response(val status: Int, val body: String)
 
     companion object {
-        val QUALITIES = setOf("720p", "1080p", "4K")
         const val DEFAULT_SIREN_SECONDS = 10
         const val MAX_SIREN_SECONDS = 60
         const val DEFAULT_EVENT_LIMIT = 50
@@ -94,10 +94,10 @@ class ControlApi(
             "/api/quality" -> allow(method, "POST") {
                 val body = parseBody(request.body) ?: return@allow error(400, "Body must be a JSON object")
                 val quality = body["quality"] as? String
-                if (quality == null || quality !in QUALITIES) {
-                    return@allow error(400, "\"quality\" must be one of ${QUALITIES.joinToString()}")
+                if (VideoQuality.parseOrNull(quality) == null) {
+                    return@allow error(400, "\"quality\" must be one of ${VideoQuality.labels.joinToString()}")
                 }
-                backend.setQuality(quality)
+                backend.setQuality(VideoQuality.fromLabel(quality))
                 ok(backend.status().toJsonMap())
             }
             else -> error(404, "Not found")

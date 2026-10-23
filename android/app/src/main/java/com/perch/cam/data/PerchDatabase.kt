@@ -60,12 +60,13 @@ private fun Cursor.toRecording() = RecordingItem(
     durationSeconds = getLong(getColumnIndexOrThrow("durationSeconds")),
     fileSizeBytes = getLong(getColumnIndexOrThrow("fileSizeBytes")),
     createdAtTimestamp = getLong(getColumnIndexOrThrow("createdAtTimestamp")),
-    uploadStatus = UploadStatus.valueOf(getString(getColumnIndexOrThrow("uploadStatus"))),
+    uploadStatus = enumOrDefault(getString(getColumnIndexOrThrow("uploadStatus")), UploadStatus.PENDING),
     driveFileId = getString(getColumnIndexOrThrow("driveFileId")),
     thumbnailPath = getString(getColumnIndexOrThrow("thumbnailPath")),
     hasMotion = getInt(getColumnIndexOrThrow("hasMotion")) == 1,
     hasFace = getInt(getColumnIndexOrThrow("hasFace")) == 1,
-    localAvailable = getInt(getColumnIndexOrThrow("localAvailable")) == 1
+    localAvailable = getInt(getColumnIndexOrThrow("localAvailable")) == 1,
+    recovered = getInt(getColumnIndexOrThrow("recovered")) == 1
 )
 
 private fun RecordingItem.toValues() = ContentValues().apply {
@@ -80,11 +81,13 @@ private fun RecordingItem.toValues() = ContentValues().apply {
     put("hasMotion", if (hasMotion) 1 else 0)
     put("hasFace", if (hasFace) 1 else 0)
     put("localAvailable", if (localAvailable) 1 else 0)
+    put("recovered", if (recovered) 1 else 0)
 }
 
 private class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : RecordingDao {
 
     private val _recordingsFlow = MutableStateFlow<List<RecordingItem>>(emptyList())
+    private val _usedBytes = MutableStateFlow(0L)
 
     init {
         refreshFlow()
@@ -94,7 +97,14 @@ private class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : Recor
         // The UI only ever shows the newest rows; reloading the whole history on every write would
         // grow without bound (a segment every 5 minutes is ~100k rows a year).
         _recordingsFlow.value = query("SELECT * FROM recordings ORDER BY createdAtTimestamp DESC LIMIT $LIST_LIMIT")
+        // Summed in SQL: the list above is capped, so summing it would undercount after a few days.
+        _usedBytes.value = sumLocalBytes()
     }
+
+    private fun sumLocalBytes(): Long =
+        dbHelper.readableDatabase
+            .rawQuery("SELECT COALESCE(SUM(fileSizeBytes), 0) FROM recordings WHERE localAvailable = 1", null)
+            .use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
 
     private fun query(sql: String, vararg args: String): List<RecordingItem> {
         val list = mutableListOf<RecordingItem>()
@@ -171,9 +181,15 @@ private class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : Recor
         refreshFlow()
     }
 
-    override fun getTotalStorageUsed(): Flow<Long?> = _recordingsFlow.map { list ->
-        list.filter { it.localAvailable }.sumOf { it.fileSizeBytes }
+    override suspend fun allFilePaths(): Set<String> = withContext(Dispatchers.IO) {
+        dbHelper.readableDatabase.rawQuery("SELECT filePath FROM recordings", null).use { c ->
+            buildSet { while (c.moveToNext()) add(c.getString(0)) }
+        }
     }
+
+    override suspend fun localBytesUsed(): Long = withContext(Dispatchers.IO) { sumLocalBytes() }
+
+    override fun getTotalStorageUsed(): Flow<Long?> = _usedBytes.asStateFlow()
 }
 
 private class NativeAlertDao(private val dbHelper: SQLiteOpenHelper) : AlertDao {
@@ -195,7 +211,7 @@ private class NativeAlertDao(private val dbHelper: SQLiteOpenHelper) : AlertDao 
                 list.add(
                     AlertEvent(
                         id = c.getLong(c.getColumnIndexOrThrow("id")),
-                        type = AlertType.valueOf(c.getString(c.getColumnIndexOrThrow("type"))),
+                        type = enumOrDefault(c.getString(c.getColumnIndexOrThrow("type")), AlertType.MOTION),
                         title = c.getString(c.getColumnIndexOrThrow("title")),
                         description = c.getString(c.getColumnIndexOrThrow("description")),
                         timestamp = c.getLong(c.getColumnIndexOrThrow("timestamp")),

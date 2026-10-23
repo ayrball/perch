@@ -1,0 +1,53 @@
+# Hardened MediaMTX settings for Perch.
+#
+# MediaMTX's default config lets anyone on your network publish and watch any stream. With this
+# file only the phone can publish the "perch" stream and only someone with the viewer password
+# can watch it. Copy these keys into your mediamtx.yml (or use this file as a starting point).
+#
+# 1. Change BOTH passwords below.
+# 2. Phone:  Perch > Settings > Live Streaming > Publish credentials  =  publisher:<publish password>
+# 3. Viewer: Settings dialog > Stream credentials                     =  viewer:<view password>
+#
+# Written from MediaMTX's documentation (authInternalUsers, v1.x); check against your version.
+
+# Only what Perch uses.
+rtsp: no
+rtmp: no
+hls: no
+srt: no
+
+webrtc: yes
+webrtcAddress: :8889
+# The web viewer runs on another origin. Prefer its exact origin, e.g. http://192.168.1.10:3000
+webrtcAllowOrigin: '*'
+# The LAN IP of the computer running MediaMTX, so browsers can reach it for media.
+webrtcAdditionalHosts: [192.168.1.100]
+
+authMethod: internal
+authInternalUsers:
+  # The phone may only publish the "perch" stream.
+  - user: publisher
+    pass: CHANGE_ME_PUBLISH
+    ips: []
+    permissions:
+      - action: publish
+        path: perch
+
+  # The viewer may only watch it.
+  - user: viewer
+    pass: CHANGE_ME_VIEW
+    ips: []
+    permissions:
+      - action: read
+        path: perch
+
+  # Administration only from this computer. There is deliberately no anonymous video access.
+  - user: any
+    pass:
+    ips: ['127.0.0.1', '::1']
+    permissions:
+      - action: api
+      - action: metrics
+
+paths:
+  perch: {}

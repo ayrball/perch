@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { User, UserCheck, Activity, Dog, ShieldAlert } from 'lucide-react'
+import { User, UserCheck, Activity, Dog, ShieldAlert, ServerCog } from 'lucide-react'
 import type { EventType, PerchEvent } from '../lib/api'
 import { formatRelativeTime } from '../lib/format'
 import type { Connection } from '../hooks/usePerchStatus'
@@ -27,6 +27,7 @@ const EVENT_STYLES: Record<EventType, { icon: React.ReactNode; classes: string }
   FACE_RECOGNIZED: { icon: <UserCheck className="w-4 h-4" />, classes: 'bg-[#00E676]/15 text-[#00E676]' },
   MOTION: { icon: <Activity className="w-4 h-4" />, classes: 'bg-[#FF9100]/15 text-[#FF9100]' },
   PET: { icon: <Dog className="w-4 h-4" />, classes: 'bg-[#2979FF]/15 text-[#2979FF]' },
+  SYSTEM: { icon: <ServerCog className="w-4 h-4" />, classes: 'bg-[#8899AA]/15 text-[#8899AA]' },
   TAMPER: { icon: <ShieldAlert className="w-4 h-4" />, classes: 'bg-[#FF1744]/15 text-[#FF1744]' }
 }
 
@@ -104,7 +105,7 @@ export const EventFeed: React.FC<EventFeedProps> = ({ events, connection }) => {
                   </span>
                 </div>
                 <p className="text-xs text-[#8899AA] mt-0.5 truncate">{event.description}</p>
-                {event.confidence > 0 && (
+                {event.type !== 'SYSTEM' && event.confidence > 0 && (
                   <div className="flex items-center gap-2 mt-2">
                     <span className="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded bg-black/40 text-white/80">
                       Confidence: {Math.round(event.confidence * 100)}%

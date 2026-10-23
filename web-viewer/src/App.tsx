@@ -155,7 +155,7 @@ export function App() {
 
         {/* Left Column: Live Player (Takes 2 Columns on Large Screens) */}
         <div className="lg:col-span-2 space-y-6">
-          <LivePlayer whepUrl={active.whepUrl} status={status} connection={connection} />
+          <LivePlayer whepUrl={active.whepUrl} streamAuth={active.streamAuth} status={status} connection={connection} />
 
           {/* Camera Info and Quick Stats Banner */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">

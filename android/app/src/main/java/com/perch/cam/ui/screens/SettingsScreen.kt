@@ -1,6 +1,10 @@
 package com.perch.cam.ui.screens
 
+import android.Manifest
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.perch.cam.util.PermissionHelper
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -59,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.perch.cam.camera.CameraEngine
 import com.perch.cam.data.PerchPreferences
+import com.perch.cam.data.VideoQuality
 import com.perch.cam.ui.theme.ElectricBlue
 import com.perch.cam.ui.theme.NavyBackground
 import com.perch.cam.ui.theme.SlateCard
@@ -75,6 +80,11 @@ fun SettingsScreen(cameraEngine: CameraEngine? = null) {
     val context = LocalContext.current
     val prefs = remember { PerchPreferences(context) }
     val settings by prefs.settingsFlow.collectAsState()
+
+    // Audio is off by default; turning it on asks for the microphone first.
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) prefs.updateSettings { it.copy(recordAudio = true) }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -106,30 +116,43 @@ fun SettingsScreen(cameraEngine: CameraEngine? = null) {
                 Divider(color = SlateDivider, thickness = 1.dp)
 
                 SettingSwitchRow(
-                    title = "Audio Recording",
+                    title = "Record Sound",
                     checked = settings.recordAudio,
                     onCheckedChange = { checked ->
-                        prefs.updateSettings { it.copy(recordAudio = checked) }
+                        when {
+                            !checked -> prefs.updateSettings { it.copy(recordAudio = false) }
+                            PermissionHelper.hasAudioPermission(context) -> prefs.updateSettings { it.copy(recordAudio = true) }
+                            else -> micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                        }
                     }
+                )
+                Text(
+                    text = "Off by default. In many places recording conversations without the consent of " +
+                        "the people in them is illegal, even in your own home. Check local law and tell " +
+                        "people the camera records sound. Applies from the next segment.",
+                    fontSize = 12.sp,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(bottom = 10.dp)
                 )
                 Divider(color = SlateDivider, thickness = 1.dp)
 
                 SettingSelectRow(
                     title = "Video Quality",
-                    value = settings.videoQuality,
-                    options = listOf("720p", "1080p", "4K"),
+                    value = settings.videoQuality.label,
+                    options = VideoQuality.labels,
                     onSelected = { opt ->
-                        prefs.updateSettings { it.copy(videoQuality = opt) }
+                        prefs.updateSettings { it.copy(videoQuality = VideoQuality.fromLabel(opt)) }
                     }
                 )
                 Divider(color = SlateDivider, thickness = 1.dp)
 
                 SettingSelectRow(
                     title = "Segment Duration",
-                    value = "${settings.segmentDurationMinutes} minutes",
-                    options = listOf("5 minutes", "10 minutes", "15 minutes", "30 minutes"),
+                    value = if (settings.segmentDurationMinutes == 1) "1 minute" else "${settings.segmentDurationMinutes} minutes",
+                    options = listOf("1 minute", "2 minutes", "5 minutes", "10 minutes", "15 minutes", "30 minutes"),
                     onSelected = { opt ->
-                        val minutes = opt.replace(" minutes", "").toIntOrNull() ?: 5
+                        // Shorter segments lose less footage if the app is ever killed mid-segment.
+                        val minutes = opt.substringBefore(" ").toIntOrNull() ?: 5
                         prefs.updateSettings { it.copy(segmentDurationMinutes = minutes) }
                     }
                 )

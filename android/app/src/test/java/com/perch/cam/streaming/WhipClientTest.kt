@@ -70,7 +70,7 @@ class WhipClientTest {
 
     @Test
     fun publishesOfferAndReturnsAnswerAndAbsoluteSessionUrl() {
-        val session = WhipClient().publish("$base/perch/whip", "v=0\r\noffer", bearerToken = "tok")
+        val session = WhipClient().publish("$base/perch/whip", "v=0\r\noffer", credential = "tok")
 
         val seen = server.last("POST")
         assertEquals("/perch/whip", seen.path)
@@ -83,7 +83,7 @@ class WhipClientTest {
 
     @Test
     fun omitsAuthorizationWhenNoTokenIsConfigured() {
-        WhipClient().publish("$base/perch/whip", "offer", bearerToken = "")
+        WhipClient().publish("$base/perch/whip", "offer", credential = "")
         assertNull(server.last("POST").headers["authorization"])
     }
 
@@ -108,6 +108,24 @@ class WhipClientTest {
         val seen = server.last("DELETE")
         assertEquals("/perch/whip/session-1", seen.path)
         assertEquals("Bearer tok", seen.headers["authorization"])
+    }
+
+    @Test
+    fun userPasswordCredentialsAreSentAsBasicAuth() {
+        WhipClient().publish("$base/perch/whip", "offer", credential = "publisher:s3cr:et")
+        val expected = "Basic " + java.util.Base64.getEncoder().encodeToString("publisher:s3cr:et".toByteArray())
+        assertEquals(expected, server.last("POST").headers["authorization"])
+    }
+
+    @Test
+    fun authorizationHeaderRules() {
+        assertNull(WhipClient.authorizationHeader(null))
+        assertNull(WhipClient.authorizationHeader("   "))
+        assertEquals("Bearer abc.def", WhipClient.authorizationHeader(" abc.def "))
+        assertEquals(
+            "Basic " + java.util.Base64.getEncoder().encodeToString("üser:pä:ss".toByteArray(Charsets.UTF_8)),
+            WhipClient.authorizationHeader("üser:pä:ss")
+        )
     }
 
     @Test

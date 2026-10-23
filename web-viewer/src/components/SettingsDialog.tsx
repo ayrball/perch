@@ -183,8 +183,25 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ config, dismissi
             )}
           </Field>
 
+          <Field
+            label="Stream credentials (optional)"
+            error={errors.streamAuth}
+            hint="Only if your MediaMTX server requires them. Use user:password for MediaMTX's built-in users, or paste a token."
+          >
+            {id => (
+              <input
+                id={id}
+                type="password"
+                autoComplete="off"
+                value={draft.streamAuth}
+                onChange={update('streamAuth')}
+                className={INPUT_CLASSES}
+              />
+            )}
+          </Field>
+
           <p className="text-[11px] text-[#8899AA]">
-            Settings are saved in this browser only. The token is never sent anywhere except to the phone.
+            Settings are saved in this browser only. The token and stream credentials are only sent to the phone and stream server you entered.
           </p>
 
           {result && (
@@ -231,10 +248,11 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ config, dismissi
 interface FieldProps {
   label: string
   error?: string
+  hint?: string
   children: (id: string) => React.ReactNode
 }
 
-const Field: React.FC<FieldProps> = ({ label, error, children }) => {
+const Field: React.FC<FieldProps> = ({ label, error, hint, children }) => {
   const id = useId()
   return (
     <div className="space-y-1.5">
@@ -242,6 +260,7 @@ const Field: React.FC<FieldProps> = ({ label, error, children }) => {
         {label}
       </label>
       {children(id)}
+      {hint && <p className="text-[11px] text-[#8899AA]">{hint}</p>}
       {error && (
         <p role="alert" className="text-[11px] text-[#FF8A9B]">
           {error}

@@ -228,6 +228,9 @@ fun DashboardScreen(
                                     indicatorColor = StatusFace
                                 )
                             }
+                            if (engineState.isRecordingAudio) {
+                                StatusPill(text = "MIC", indicatorColor = StatusRecording)
+                            }
                             if (engineState.isThermalThrottled) {
                                 StatusPill(text = "HOT", indicatorColor = StatusMotion)
                             }

@@ -349,14 +349,24 @@ fun StreamingSection(prefs: PerchPreferences, settings: PerchSettings, cameraEng
         )
         Spacer(Modifier.height(8.dp))
         ApplyTextField(
-            label = "Publish token (optional)",
-            placeholder = "Only if your server requires one",
-            saved = settings.streamBearerToken,
+            label = "Publish credentials",
+            placeholder = "user:password, or a token",
+            saved = settings.streamCredential,
             keyboardType = KeyboardType.Password,
             visualTransformation = PasswordVisualTransformation(),
-            onApply = { value -> prefs.updateSettings { it.copy(streamBearerToken = value.trim()) } }
+            onApply = { value -> prefs.updateSettings { it.copy(streamCredential = value.trim()) } }
         )
         Spacer(Modifier.height(8.dp))
+        if (settings.streamWhipUrl.isNotBlank() && settings.streamCredential.isBlank()) {
+            Text(
+                "No credentials set. A MediaMTX server with default settings lets anyone on your network " +
+                    "watch this camera. Use the hardened config in docs/mediamtx.yml and enter the publisher " +
+                    "user here.",
+                fontSize = 12.sp,
+                color = StatusMotion,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+        }
         Text(
             "Video only. Streams to a MediaMTX server on your network; see docs/STREAMING_SETUP.md.",
             fontSize = 12.sp,

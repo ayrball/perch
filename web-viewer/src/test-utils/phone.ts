@@ -7,7 +7,8 @@ import type { Status } from '../lib/api'
 export const stored = {
   controlUrl: 'http://192.168.1.50:8080',
   token: 'tok',
-  whepUrl: 'http://192.168.1.100:8889/perch/whep'
+  whepUrl: 'http://192.168.1.100:8889/perch/whep',
+  streamAuth: ''
 }
 
 /** fetch mock serving the phone control API and the WHEP endpoint. */

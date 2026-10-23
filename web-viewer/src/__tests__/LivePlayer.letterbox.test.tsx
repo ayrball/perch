@@ -25,7 +25,7 @@ async function connect() {
 describe('LivePlayer face overlay alignment', () => {
   it('confines face boxes to the letterboxed picture of a portrait video in a 16:9 player', async () => {
     const status = makeStatus({ faces: [{ x: 0.5, y: 0.25, w: 0.2, h: 0.1 }] })
-    render(<LivePlayer whepUrl={WHEP_URL} status={status} connection="online" />)
+    render(<LivePlayer whepUrl={WHEP_URL} streamAuth="" status={status} connection="online" />)
     await connect()
 
     // A 9:16 phone stream inside a 1600x900 player leaves bars left and right.
@@ -49,7 +49,7 @@ describe('LivePlayer face overlay alignment', () => {
   })
 
   it('uses the whole player until the video size is known', async () => {
-    render(<LivePlayer whepUrl={WHEP_URL} status={makeStatus()} connection="online" />)
+    render(<LivePlayer whepUrl={WHEP_URL} streamAuth="" status={makeStatus()} connection="online" />)
     await connect()
 
     const layer = screen.getByTestId('face-box').parentElement as HTMLElement
@@ -58,7 +58,7 @@ describe('LivePlayer face overlay alignment', () => {
   })
 
   it('follows the player when it is resized', async () => {
-    render(<LivePlayer whepUrl={WHEP_URL} status={makeStatus()} connection="online" />)
+    render(<LivePlayer whepUrl={WHEP_URL} streamAuth="" status={makeStatus()} connection="online" />)
     await connect()
     const video = screen.getByLabelText('Live camera stream')
     Object.defineProperty(video, 'videoWidth', { configurable: true, value: 1920 })

@@ -9,9 +9,10 @@ import java.security.SecureRandom
 data class PerchSettings(
     // Recording
     val continuousRecording: Boolean = true,
-    val recordAudio: Boolean = true,
-    val videoQuality: String = "1080p", // "720p", "1080p", "4K"
-    val segmentDurationMinutes: Int = 5, // 5, 10, 15, 30
+    // Off by default: recording sound has consent rules that differ by country (see README).
+    val recordAudio: Boolean = false,
+    val videoQuality: VideoQuality = VideoQuality.DEFAULT,
+    val segmentDurationMinutes: Int = 5, // 1, 2, 5, 10, 15, 30
 
     // Local storage
     val maxStorageGb: Int = 8,
@@ -33,7 +34,8 @@ data class PerchSettings(
     // Live streaming (WHIP publish to a MediaMTX server)
     val streamingEnabled: Boolean = false,
     val streamWhipUrl: String = "", // e.g. http://192.168.1.100:8889/perch/whip
-    val streamBearerToken: String = "",
+    /** "user:password" for MediaMTX's built-in users (sent as Basic auth), or a bearer token. */
+    val streamCredential: String = "",
 
     // Remote control API (off by default: it exposes the camera on the local network)
     val controlServerEnabled: Boolean = false,
@@ -44,18 +46,129 @@ data class PerchSettings(
     val autoStartOnBoot: Boolean = true
 )
 
+/** Where settings are read from and written to: SharedPreferences in the app, a map in tests. */
+interface SettingsStore {
+    fun getBoolean(key: String, default: Boolean): Boolean
+    fun getInt(key: String, default: Int): Int
+    fun getFloat(key: String, default: Float): Float
+    fun getString(key: String, default: String): String
+    fun write(block: SettingsWriter.() -> Unit)
+}
+
+interface SettingsWriter {
+    fun putBoolean(key: String, value: Boolean)
+    fun putInt(key: String, value: Int)
+    fun putFloat(key: String, value: Float)
+    fun putString(key: String, value: String)
+}
+
+/**
+ * The single mapping between [PerchSettings] and stored keys. Keeping it pure (no Context) lets
+ * a JVM test prove that every field survives a save/load round trip, so a field added to the
+ * data class but forgotten here fails a test instead of silently resetting after a restart.
+ */
+object SettingsCodec {
+    const val LEGACY_PLACEHOLDER_ACCOUNT = "perch.backup@gmail.com"
+
+    /** Keys whose values are secrets and are stored encrypted. */
+    val SECRET_KEYS = setOf("stream_bearer_token", "control_token")
+
+    fun decode(store: SettingsStore, cipher: SecretCipher): PerchSettings {
+        val d = PerchSettings()
+        // Early builds shipped a placeholder account that was never really signed in.
+        val storedAccount = store.getString("drive_account", d.googleDriveAccount)
+        val account = if (storedAccount == LEGACY_PLACEHOLDER_ACCOUNT) "" else storedAccount
+        fun secret(key: String) = cipher.decrypt(store.getString(key, ""))
+        return PerchSettings(
+            continuousRecording = store.getBoolean("continuous_recording", d.continuousRecording),
+            recordAudio = store.getBoolean("record_audio", d.recordAudio),
+            videoQuality = VideoQuality.fromLabel(store.getString("video_quality", d.videoQuality.label)),
+            segmentDurationMinutes = store.getInt("segment_duration", d.segmentDurationMinutes),
+            maxStorageGb = store.getInt("max_storage_gb", d.maxStorageGb),
+            deleteAfterUpload = store.getBoolean("delete_after_upload", d.deleteAfterUpload),
+            googleDriveConnected = store.getBoolean("drive_connected", d.googleDriveConnected) && account.isNotEmpty(),
+            googleDriveAccount = account,
+            autoUpload = store.getBoolean("auto_upload", d.autoUpload),
+            uploadIntervalMinutes = store.getInt("upload_interval", d.uploadIntervalMinutes),
+            wifiOnly = store.getBoolean("wifi_only", d.wifiOnly),
+            motionDetectionEnabled = store.getBoolean("motion_detection", d.motionDetectionEnabled),
+            motionSensitivity = store.getFloat("motion_sensitivity", d.motionSensitivity),
+            faceDetectionEnabled = store.getBoolean("face_detection", d.faceDetectionEnabled),
+            pushNotificationsEnabled = store.getBoolean("push_notifications", d.pushNotificationsEnabled),
+            streamingEnabled = store.getBoolean("streaming_enabled", d.streamingEnabled),
+            streamWhipUrl = store.getString("stream_whip_url", d.streamWhipUrl),
+            streamCredential = secret("stream_bearer_token"),
+            controlServerEnabled = store.getBoolean("control_server_enabled", d.controlServerEnabled),
+            controlPort = store.getInt("control_port", d.controlPort),
+            controlToken = secret("control_token"),
+            autoStartOnBoot = store.getBoolean("auto_start_on_boot", d.autoStartOnBoot)
+        )
+    }
+
+    fun encode(s: PerchSettings, store: SettingsStore, cipher: SecretCipher) = store.write {
+        putBoolean("continuous_recording", s.continuousRecording)
+        putBoolean("record_audio", s.recordAudio)
+        putString("video_quality", s.videoQuality.label)
+        putInt("segment_duration", s.segmentDurationMinutes)
+        putInt("max_storage_gb", s.maxStorageGb)
+        putBoolean("delete_after_upload", s.deleteAfterUpload)
+        putBoolean("drive_connected", s.googleDriveConnected)
+        putString("drive_account", s.googleDriveAccount)
+        putBoolean("auto_upload", s.autoUpload)
+        putInt("upload_interval", s.uploadIntervalMinutes)
+        putBoolean("wifi_only", s.wifiOnly)
+        putBoolean("motion_detection", s.motionDetectionEnabled)
+        putFloat("motion_sensitivity", s.motionSensitivity)
+        putBoolean("face_detection", s.faceDetectionEnabled)
+        putBoolean("push_notifications", s.pushNotificationsEnabled)
+        putBoolean("streaming_enabled", s.streamingEnabled)
+        putString("stream_whip_url", s.streamWhipUrl)
+        putString("stream_bearer_token", cipher.encrypt(s.streamCredential))
+        putBoolean("control_server_enabled", s.controlServerEnabled)
+        putInt("control_port", s.controlPort)
+        putString("control_token", cipher.encrypt(s.controlToken))
+        putBoolean("auto_start_on_boot", s.autoStartOnBoot)
+    }
+
+    /** True when a secret is still stored in plaintext by an older build and should be re-saved. */
+    fun hasPlaintextSecrets(store: SettingsStore, cipher: SecretCipher): Boolean =
+        SECRET_KEYS.any { key ->
+            val raw = store.getString(key, "")
+            raw.isNotEmpty() && !cipher.isEncrypted(raw)
+        }
+}
+
+private class SharedPrefsStore(private val prefs: SharedPreferences) : SettingsStore {
+    override fun getBoolean(key: String, default: Boolean) = prefs.getBoolean(key, default)
+    override fun getInt(key: String, default: Int) = prefs.getInt(key, default)
+    override fun getFloat(key: String, default: Float) = prefs.getFloat(key, default)
+    override fun getString(key: String, default: String) = prefs.getString(key, default) ?: default
+    override fun write(block: SettingsWriter.() -> Unit) {
+        val editor = prefs.edit()
+        object : SettingsWriter {
+            override fun putBoolean(key: String, value: Boolean) { editor.putBoolean(key, value) }
+            override fun putInt(key: String, value: Int) { editor.putInt(key, value) }
+            override fun putFloat(key: String, value: Float) { editor.putFloat(key, value) }
+            override fun putString(key: String, value: String) { editor.putString(key, value) }
+        }.block()
+        editor.apply()
+    }
+}
+
 class PerchPreferences(context: Context) {
 
-    private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences("perch_settings", Context.MODE_PRIVATE)
+    private val store: SettingsStore = SharedPrefsStore(
+        context.applicationContext.getSharedPreferences("perch_settings", Context.MODE_PRIVATE)
+    )
 
     companion object {
         private val lock = Any()
         @Volatile
         private var sharedSettingsFlow: MutableStateFlow<PerchSettings>? = null
+        private val cipher: SecretCipher by lazy { KeystoreSecretCipher() }
 
         private const val TOKEN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
         private const val TOKEN_LENGTH = 32
-        private const val LEGACY_PLACEHOLDER_ACCOUNT = "perch.backup@gmail.com"
 
         fun generateToken(random: SecureRandom = SecureRandom()): String =
             buildString(TOKEN_LENGTH) {
@@ -67,73 +180,19 @@ class PerchPreferences(context: Context) {
 
     private fun getOrCreateFlow(): MutableStateFlow<PerchSettings> {
         return sharedSettingsFlow ?: synchronized(lock) {
-            sharedSettingsFlow ?: MutableStateFlow(loadSettings()).also {
+            sharedSettingsFlow ?: MutableStateFlow(SettingsCodec.decode(store, cipher)).also {
                 sharedSettingsFlow = it
+                // Tokens saved in plaintext by an older build are encrypted right away.
+                if (SettingsCodec.hasPlaintextSecrets(store, cipher)) SettingsCodec.encode(it.value, store, cipher)
             }
         }
-    }
-
-    private fun loadSettings(): PerchSettings {
-        val d = PerchSettings()
-        // Early builds shipped a placeholder account that was never really signed in.
-        val storedAccount = prefs.getString("drive_account", d.googleDriveAccount) ?: d.googleDriveAccount
-        val account = if (storedAccount == LEGACY_PLACEHOLDER_ACCOUNT) "" else storedAccount
-        return PerchSettings(
-            continuousRecording = prefs.getBoolean("continuous_recording", d.continuousRecording),
-            recordAudio = prefs.getBoolean("record_audio", d.recordAudio),
-            videoQuality = prefs.getString("video_quality", d.videoQuality) ?: d.videoQuality,
-            segmentDurationMinutes = prefs.getInt("segment_duration", d.segmentDurationMinutes),
-            maxStorageGb = prefs.getInt("max_storage_gb", d.maxStorageGb),
-            deleteAfterUpload = prefs.getBoolean("delete_after_upload", d.deleteAfterUpload),
-            googleDriveConnected = prefs.getBoolean("drive_connected", d.googleDriveConnected) && account.isNotEmpty(),
-            googleDriveAccount = account,
-            autoUpload = prefs.getBoolean("auto_upload", d.autoUpload),
-            uploadIntervalMinutes = prefs.getInt("upload_interval", d.uploadIntervalMinutes),
-            wifiOnly = prefs.getBoolean("wifi_only", d.wifiOnly),
-            motionDetectionEnabled = prefs.getBoolean("motion_detection", d.motionDetectionEnabled),
-            motionSensitivity = prefs.getFloat("motion_sensitivity", d.motionSensitivity),
-            faceDetectionEnabled = prefs.getBoolean("face_detection", d.faceDetectionEnabled),
-            pushNotificationsEnabled = prefs.getBoolean("push_notifications", d.pushNotificationsEnabled),
-            streamingEnabled = prefs.getBoolean("streaming_enabled", d.streamingEnabled),
-            streamWhipUrl = prefs.getString("stream_whip_url", d.streamWhipUrl) ?: d.streamWhipUrl,
-            streamBearerToken = prefs.getString("stream_bearer_token", d.streamBearerToken) ?: d.streamBearerToken,
-            controlServerEnabled = prefs.getBoolean("control_server_enabled", d.controlServerEnabled),
-            controlPort = prefs.getInt("control_port", d.controlPort),
-            controlToken = prefs.getString("control_token", d.controlToken) ?: d.controlToken,
-            autoStartOnBoot = prefs.getBoolean("auto_start_on_boot", d.autoStartOnBoot)
-        )
     }
 
     fun updateSettings(update: (PerchSettings) -> PerchSettings) {
         synchronized(lock) {
             val flow = getOrCreateFlow()
             val newSettings = update(flow.value)
-
-            prefs.edit().apply {
-                putBoolean("continuous_recording", newSettings.continuousRecording)
-                putBoolean("record_audio", newSettings.recordAudio)
-                putString("video_quality", newSettings.videoQuality)
-                putInt("segment_duration", newSettings.segmentDurationMinutes)
-                putInt("max_storage_gb", newSettings.maxStorageGb)
-                putBoolean("delete_after_upload", newSettings.deleteAfterUpload)
-                putBoolean("drive_connected", newSettings.googleDriveConnected)
-                putString("drive_account", newSettings.googleDriveAccount)
-                putBoolean("auto_upload", newSettings.autoUpload)
-                putInt("upload_interval", newSettings.uploadIntervalMinutes)
-                putBoolean("wifi_only", newSettings.wifiOnly)
-                putBoolean("motion_detection", newSettings.motionDetectionEnabled)
-                putFloat("motion_sensitivity", newSettings.motionSensitivity)
-                putBoolean("face_detection", newSettings.faceDetectionEnabled)
-                putBoolean("push_notifications", newSettings.pushNotificationsEnabled)
-                putBoolean("streaming_enabled", newSettings.streamingEnabled)
-                putString("stream_whip_url", newSettings.streamWhipUrl)
-                putString("stream_bearer_token", newSettings.streamBearerToken)
-                putBoolean("control_server_enabled", newSettings.controlServerEnabled)
-                putInt("control_port", newSettings.controlPort)
-                putString("control_token", newSettings.controlToken)
-                putBoolean("auto_start_on_boot", newSettings.autoStartOnBoot)
-            }.apply()
-
+            SettingsCodec.encode(newSettings, store, cipher)
             flow.value = newSettings
         }
     }

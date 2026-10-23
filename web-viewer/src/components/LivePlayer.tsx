@@ -23,6 +23,8 @@ import type { Connection } from '../hooks/usePerchStatus'
 interface LivePlayerProps {
   /** WHEP endpoint of the stream; empty when not configured. */
   whepUrl: string
+  /** Optional stream credentials ("user:password" or a token). */
+  streamAuth: string
   status: Status | null
   connection: Connection
 }
@@ -50,8 +52,8 @@ function formatStats(stats: StreamStats): string {
 const CONTROL_BUTTON =
   'w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-40 disabled:hover:bg-white/10 text-white flex items-center justify-center transition backdrop-blur-md'
 
-export const LivePlayer: React.FC<LivePlayerProps> = ({ whepUrl, status, connection }) => {
-  const { stream, state, stats, error } = useWhepStream(whepUrl || null)
+export const LivePlayer: React.FC<LivePlayerProps> = ({ whepUrl, streamAuth, status, connection }) => {
+  const { stream, state, stats, error } = useWhepStream(whepUrl || null, streamAuth)
   const [playing, setPlaying] = useState(false)
   const [muted, setMuted] = useState(true)
   const [videoSize, setVideoSize] = useState<Size>({ width: 0, height: 0 })

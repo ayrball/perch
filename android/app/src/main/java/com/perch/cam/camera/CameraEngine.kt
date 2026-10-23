@@ -27,7 +27,10 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import com.perch.cam.data.PerchPreferences
+import com.perch.cam.data.VideoQuality
 import com.perch.cam.detection.AlertManager
+import com.perch.cam.detection.AnalysisScheduler
+import com.perch.cam.detection.SnapshotEncoder
 import com.perch.cam.detection.FaceDetectionResult
 import com.perch.cam.detection.FaceDetectorWrapper
 import com.perch.cam.detection.MotionDetector
@@ -66,7 +69,9 @@ data class CameraEngineState(
     val isFlashlightOn: Boolean = false,
     val isFrontCamera: Boolean = false,
     /** The phone is overheating: analysis is reduced and recording drops to 720p. */
-    val isThermalThrottled: Boolean = false
+    val isThermalThrottled: Boolean = false,
+    /** The current segment includes sound from the microphone. */
+    val isRecordingAudio: Boolean = false
 )
 
 class CameraEngine(
@@ -125,7 +130,7 @@ class CameraEngine(
         cameraRetrying = state.error?.code in RECOVERABLE_CAMERA_ERRORS
         state.error?.let { Log.w(tag, "Camera state ${state.type} with error code ${it.code}") }
     }
-    private var appliedQualityPref: String = preferences.settingsFlow.value.videoQuality
+    private var appliedQualityPref: VideoQuality = preferences.settingsFlow.value.videoQuality
 
     @Volatile
     private var thermalThrottled = false
@@ -133,8 +138,11 @@ class CameraEngine(
     @Volatile
     var frameSink: FrameSink? = null
 
-    private var analysisFrameCounter = 0L
-    private var lastFaceScanMs = 0L
+    private val scheduler = AnalysisScheduler()
+
+    // Recording waits while retention frees space for the next segment.
+    private var makingRoom = false
+    private val storageBackoff = RestartBackoff(baseMs = 30_000L, maxMs = 10 * 60_000L)
 
     private val motionDetector = MotionDetector()
     private val faceDetector = FaceDetectorWrapper()
@@ -195,25 +203,14 @@ class CameraEngine(
         previewUseCase?.setSurfaceProvider(surfaceProvider)
     }
 
-    private fun targetQuality(): Quality {
-        val preferred = when (preferences.settingsFlow.value.videoQuality) {
-            "4K" -> Quality.UHD
-            "720p" -> Quality.HD
-            else -> Quality.FHD
-        }
-        // A hot phone drops to 720p: less encoder load, less heat.
-        return if (thermalThrottled) Quality.HD else preferred
-    }
+    /** The quality to record at right now: the user's choice, or 720p while the phone is hot. */
+    private fun effectiveQuality(): VideoQuality =
+        if (thermalThrottled) VideoQuality.HD else preferences.settingsFlow.value.videoQuality
 
-    /**
-     * The encoder's default is ~12 Mbps at 1080p (90 MB per minute on a Pixel 10a), far more than
-     * a fixed security camera needs and enough to fill the phone in about an hour and a half.
-     */
-    private fun targetBitrate(quality: Quality): Int = when (quality) {
-        Quality.UHD -> 20_000_000
-        Quality.FHD -> 6_000_000
-        Quality.HD -> 3_000_000
-        else -> 1_500_000
+    private fun VideoQuality.toCameraX(): Quality = when (this) {
+        VideoQuality.UHD -> Quality.UHD
+        VideoQuality.FHD -> Quality.FHD
+        VideoQuality.HD -> Quality.HD
     }
 
     private fun bindCameraUseCases(
@@ -235,13 +232,13 @@ class CameraEngine(
 
         // 2. Video Capture with high performance Recorder
         val qualitySelector = QualitySelector.fromOrderedList(
-            listOf(targetQuality(), Quality.FHD, Quality.HD, Quality.SD)
+            listOf(effectiveQuality().toCameraX(), Quality.FHD, Quality.HD, Quality.SD)
         )
         // No custom executor: CameraX's default IO executor keeps encoder/muxer work (and the
         // heavy Finalize step) off the main thread. Our own listener below still runs on main.
         val recorder = Recorder.Builder()
             .setQualitySelector(qualitySelector)
-            .setTargetVideoEncodingBitRate(targetBitrate(targetQuality()))
+            .setTargetVideoEncodingBitRate(effectiveQuality().bitrateBps)
             .build()
         videoCapture = VideoCapture.withOutput(recorder)
 
@@ -284,7 +281,7 @@ class CameraEngine(
             _engineState.update { it.copy(isFrontCamera = front, isFlashlightOn = torchWanted) }
             motionDetector.reset()
             useCasesBound = true
-            Log.d(tag, "Camera use cases bound (front=$front, quality=${targetQuality()})")
+            Log.d(tag, "Camera use cases bound (front=$front, quality=${effectiveQuality().label})")
         } catch (e: Exception) {
             Log.e(tag, "Use case binding failed; will retry in ${BIND_RETRY_MS / 1000}s", e)
             scheduleBindRetry()
@@ -413,31 +410,32 @@ class CameraEngine(
 
     private fun processFrameForAnalysis(imageProxy: ImageProxy) {
         try {
-            val frame = analysisFrameCounter++
             val state = _engineState.value
             val throttled = thermalThrottled
+            val now = SystemClock.elapsedRealtime()
 
             // 0. Live stream: convert synchronously, the frame is closed below.
             frameSink?.onFrame(imageProxy)
 
-            // 1. Motion detection on the raw Y plane. Every 3rd frame is plenty when hot.
-            if (state.isMotionDetectionActive && (!throttled || frame % 3 == 0L)) {
+            // 1. Motion detection on the raw Y plane, a few times a second (fewer when hot).
+            if (state.isMotionDetectionActive && scheduler.shouldCheckMotion(now, throttled)) {
                 val motionResult = motionDetector.processYPlane(imageProxy)
+                scheduler.onMotionResult(now, motionResult.hasMotion)
                 if (motionResult.hasMotion) {
                     segmentHadMotion = true
-                    _engineState.update { it.copy(motionDetected = true) }
-                    alertManager.onMotionDetected(motionResult.changedPixelRatio)
-                } else {
-                    _engineState.update { it.copy(motionDetected = false) }
+                    alertManager.onMotionDetected(motionResult.changedPixelRatio) { SnapshotEncoder.encode(imageProxy) }
+                }
+                if (state.motionDetected != motionResult.hasMotion) {
+                    _engineState.update { it.copy(motionDetected = motionResult.hasMotion) }
                 }
             }
 
-            // 2. Face detection is the most expensive step: ~5 scans/s, 1/s when hot.
-            val now = SystemClock.elapsedRealtime()
-            val scanInterval = if (throttled) FACE_SCAN_INTERVAL_HOT_MS else FACE_SCAN_INTERVAL_MS
-            if (state.isFaceDetectionActive && now - lastFaceScanMs >= scanInterval) {
-                lastFaceScanMs = now
-                faceDetector.processImageProxy(imageProxy) { result -> onFaceResult(result) } // closes the frame
+            // 2. Face detection is the most expensive step: full rate only right after activity.
+            if (state.isFaceDetectionActive &&
+                scheduler.shouldScanFaces(now, throttled, state.isMotionDetectionActive)
+            ) {
+                // The callback runs before the detector closes the frame, so a snapshot can still read it.
+                faceDetector.processImageProxy(imageProxy) { result -> onFaceResult(result, imageProxy) }
                 return
             }
             if (!state.isFaceDetectionActive && state.activeFaceCount > 0) {
@@ -452,10 +450,11 @@ class CameraEngine(
         }
     }
 
-    private fun onFaceResult(result: FaceDetectionResult) {
+    private fun onFaceResult(result: FaceDetectionResult, frame: ImageProxy) {
+        scheduler.onFaceResult(SystemClock.elapsedRealtime(), result.faceCount)
         if (result.faceCount > 0) {
             segmentHadFace = true
-            alertManager.onFaceDetected(result.faceCount)
+            alertManager.onFaceDetected(result.faceCount) { SnapshotEncoder.encode(frame) }
         }
         val boxes = if (result.frameWidth > 0 && result.frameHeight > 0) {
             result.faces.map { face ->
@@ -468,7 +467,10 @@ class CameraEngine(
                 )
             }
         } else emptyList()
-        _engineState.update { it.copy(activeFaceCount = result.faceCount, faces = boxes) }
+        val current = _engineState.value
+        if (current.activeFaceCount != result.faceCount || current.faces != boxes) {
+            _engineState.update { it.copy(activeFaceCount = result.faceCount, faces = boxes) }
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -478,6 +480,13 @@ class CameraEngine(
 
         isContinuousRecordingActive = true
         lastRecordingEventMs = SystemClock.elapsedRealtime()
+
+        // Never start a segment that cannot fit: free space first, and wait if that is impossible.
+        val required = segmentedRecorder.requiredFreeBytes()
+        if (segmentedRecorder.freeBytes() < required) {
+            makeRoomThenRecord(required)
+            return
+        }
         segmentHadMotion = false
         segmentHadFace = false
 
@@ -500,7 +509,7 @@ class CameraEngine(
             when (event) {
                 is VideoRecordEvent.Start -> {
                     lastRecordingEventMs = SystemClock.elapsedRealtime()
-                    _engineState.update { it.copy(isRecording = true) }
+                    _engineState.update { it.copy(isRecording = true, isRecordingAudio = enableAudio) }
                     Log.d(tag, "Recording segment started: ${nextFile.name}")
                 }
                 is VideoRecordEvent.Status -> {
@@ -521,6 +530,10 @@ class CameraEngine(
                 is VideoRecordEvent.Finalize -> {
                     val durationSec = (System.currentTimeMillis() - segmentStartTime) / 1000L
                     if (event.hasError()) Log.e(tag, "Video recording ended with error ${event.error}")
+                    if (event.error == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE) {
+                        // The next start checks space and frees it, or waits and raises an alert.
+                        Log.w(tag, "Segment ${nextFile.name} stopped: storage full")
+                    }
                     // Errors such as SOURCE_INACTIVE (camera re-bound or taken by another app)
                     // still leave a playable file; onSegmentCompleted skips empty/missing ones.
                     Log.d(tag, "Recording segment finalized: ${nextFile.name} ($durationSec s, error=${event.hasError()})")
@@ -536,7 +549,7 @@ class CameraEngine(
                     if (activeRecording == recordingHandle) {
                         activeRecording = null
                     }
-                    _engineState.update { it.copy(isRecording = false, currentRecordingSeconds = 0L) }
+                    _engineState.update { it.copy(isRecording = false, isRecordingAudio = false, currentRecordingSeconds = 0L) }
 
                     // Camera/quality/thermal changes wait for a segment boundary
                     rebindIfPending()
@@ -562,6 +575,30 @@ class CameraEngine(
         }
         recordingHandle = newRecording
         activeRecording = newRecording
+    }
+
+    private fun makeRoomThenRecord(required: Long) {
+        if (makingRoom) return
+        makingRoom = true
+        coroutineScope.launch {
+            val ok = try {
+                segmentedRecorder.makeRoomForNextSegment()
+            } catch (e: Exception) {
+                Log.e(tag, "Freeing space failed", e)
+                false
+            }
+            if (ok) {
+                storageBackoff.onSuccess()
+            } else {
+                val free = segmentedRecorder.freeBytes()
+                Log.w(tag, "Not enough space for the next segment ($free free, $required needed)")
+                alertManager.onStorageFull(free, required)
+                // Still "making room" while waiting, so the watchdog does not retry early.
+                delay(storageBackoff.onFailure())
+            }
+            makingRoom = false
+            if (isContinuousRecordingActive && activeRecording == null) startContinuousRecording()
+        }
     }
 
     fun stopRecording() {
@@ -647,7 +684,5 @@ class CameraEngine(
         // CameraState.StateError: MAX_CAMERAS_IN_USE, CAMERA_IN_USE, OTHER_RECOVERABLE_ERROR
         val RECOVERABLE_CAMERA_ERRORS = setOf(1, 2, 3)
         const val MIN_HEALTHY_SEGMENT_SECONDS = 2L
-        const val FACE_SCAN_INTERVAL_MS = 200L
-        const val FACE_SCAN_INTERVAL_HOT_MS = 1_000L
     }
 }

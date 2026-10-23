@@ -4,7 +4,7 @@ import { RATE_LIMIT_PAUSE_MS, usePerchStatus } from '../hooks/usePerchStatus'
 import type { PerchConfig } from '../lib/config'
 import { jsonResponse, makeEvent, makeStatus } from '../test-utils/fixtures'
 
-const config: PerchConfig = { controlUrl: 'http://phone:8080', token: 'tok', whepUrl: '' }
+const config: PerchConfig = { controlUrl: 'http://phone:8080', token: 'tok', whepUrl: '', streamAuth: '' }
 
 function urlsCalled(fetchMock: ReturnType<typeof vi.fn>): string[] {
   return (fetchMock.mock.calls as unknown as [string][]).map(([url]) => url.replace('http://phone:8080', ''))
@@ -25,7 +25,7 @@ describe('usePerchStatus', () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
 
-    const { result } = renderHook(() => usePerchStatus({ controlUrl: '', token: '', whepUrl: '' }))
+    const { result } = renderHook(() => usePerchStatus({ controlUrl: '', token: '', whepUrl: '', streamAuth: '' }))
 
     expect(result.current.connection).toBe('unconfigured')
     expect(result.current.client).toBeNull()
@@ -218,7 +218,7 @@ describe('usePerchStatus', () => {
     const { result, rerender } = renderHook(({ cfg }) => usePerchStatus(cfg), { initialProps: { cfg: config } })
     await tick(0)
 
-    rerender({ cfg: { controlUrl: '', token: '', whepUrl: '' } })
+    rerender({ cfg: { controlUrl: '', token: '', whepUrl: '', streamAuth: '' } })
     const before = fetchMock.mock.calls.length
     act(() => result.current.refresh())
     await tick(10_000)

@@ -8,6 +8,7 @@ import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.RecordingItem
 import com.perch.cam.data.UploadStatus
 import com.perch.cam.storage.RetentionManager
+import com.perch.cam.storage.StorageBudget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,6 +25,9 @@ class SegmentedRecorder(
     private val tag = "Perch:SegmentedRecorder"
     private val coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val recordingDir = recordingDirectory(context)
+    private val retention by lazy {
+        RetentionManager(PerchApp.instance.database.recordingDao(), PerchPreferences(context), recordingDir)
+    }
     private val dateFormat = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US) // ms: two segments can start within a second
 
     companion object {
@@ -83,7 +87,7 @@ class SegmentedRecorder(
                 }
 
                 // Keep the phone from filling up, whether or not backup is working.
-                RetentionManager(database.recordingDao(), prefs, recordingDir).enforce()
+                retention.enforce()
             } catch (e: Exception) {
                 Log.e(tag, "Could not index segment ${file.name}", e)
             }
@@ -91,4 +95,15 @@ class SegmentedRecorder(
     }
 
     fun getRecordingsDirectory(): File = recordingDir
+
+    fun freeBytes(): Long = recordingDir.usableSpace
+
+    /** Space a new segment needs before it may start, for the current quality and length. */
+    fun requiredFreeBytes(): Long {
+        val s = PerchPreferences(context).settingsFlow.value
+        return StorageBudget.requiredFreeBytes(s.videoQuality, s.segmentDurationMinutes)
+    }
+
+    /** Runs retention now and reports whether there is room for the next segment. */
+    suspend fun makeRoomForNextSegment(): Boolean = retention.ensureFreeSpace(requiredFreeBytes())
 }

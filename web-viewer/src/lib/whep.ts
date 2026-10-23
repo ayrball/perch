@@ -4,6 +4,12 @@ const BACKOFF_MAX_MS = 15000
 
 export class WhepError extends Error {}
 
+export class WhepAuthError extends WhepError {
+  constructor(status: number) {
+    super(`The stream server rejected the credentials (HTTP ${status}). Check Stream credentials in Settings.`)
+  }
+}
+
 export function describeWhepError(error: unknown): string {
   return error instanceof WhepError ? error.message : 'Could not start the stream.'
 }
@@ -35,6 +41,10 @@ export interface WhepSession {
   resourceUrl: string | null
 }
 
+function authHeaders(authorization: string | null | undefined, base: Record<string, string> = {}): Record<string, string> {
+  return authorization ? { ...base, Authorization: authorization } : base
+}
+
 /** Resolves the session resource, treating a missing or unparsable Location as "no resource". */
 function resolveResource(location: string | null, base: string): string | null {
   if (!location) return null
@@ -52,7 +62,7 @@ function resolveResource(location: string | null, base: string): string | null {
 export async function whepConnect(
   pc: RTCPeerConnection,
   whepUrl: string,
-  options: { iceTimeoutMs?: number; signal?: AbortSignal } = {},
+  options: { iceTimeoutMs?: number; signal?: AbortSignal; authorization?: string | null } = {},
 ): Promise<WhepSession> {
   pc.addTransceiver('video', { direction: 'recvonly' })
   pc.addTransceiver('audio', { direction: 'recvonly' })
@@ -67,7 +77,7 @@ export async function whepConnect(
   try {
     response = await fetch(whepUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/sdp' },
+      headers: authHeaders(options.authorization, { 'Content-Type': 'application/sdp' }),
       body: offerSdp,
       signal: options.signal,
     })
@@ -76,6 +86,7 @@ export async function whepConnect(
     throw new WhepError('Cannot reach the stream server.')
   }
 
+  if (response.status === 401 || response.status === 403) throw new WhepAuthError(response.status)
   if (response.status !== 201) {
     throw new WhepError(`Stream server returned HTTP ${response.status}.`)
   }
@@ -86,7 +97,7 @@ export async function whepConnect(
     const answerSdp = await response.text()
     await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp })
   } catch {
-    if (resourceUrl) await whepDisconnect(resourceUrl)
+    if (resourceUrl) await whepDisconnect(resourceUrl, options.authorization)
     throw new WhepError('The stream server sent an invalid answer.')
   }
 
@@ -94,9 +105,9 @@ export async function whepConnect(
 }
 
 /** Best-effort DELETE of the WHEP session resource. */
-export async function whepDisconnect(resourceUrl: string): Promise<void> {
+export async function whepDisconnect(resourceUrl: string, authorization?: string | null): Promise<void> {
   try {
-    await fetch(resourceUrl, { method: 'DELETE', keepalive: true })
+    await fetch(resourceUrl, { method: 'DELETE', keepalive: true, headers: authHeaders(authorization) })
   } catch {
     // The server expires abandoned sessions on its own.
   }

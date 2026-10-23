@@ -29,7 +29,7 @@ beforeEach(() => {
 
 describe('LivePlayer without a stream URL', () => {
   it('shows a not-configured state instead of fake content', () => {
-    render(<LivePlayer whepUrl="" status={null} connection="unconfigured" />)
+    render(<LivePlayer whepUrl="" streamAuth="" status={null} connection="unconfigured" />)
 
     expect(screen.getByText('NOT CONFIGURED')).toBeDefined()
     expect(screen.getByText('No live stream configured')).toBeDefined()
@@ -38,7 +38,7 @@ describe('LivePlayer without a stream URL', () => {
   })
 
   it('disables snapshot and play controls while there is no video', () => {
-    render(<LivePlayer whepUrl="" status={null} connection="unconfigured" />)
+    render(<LivePlayer whepUrl="" streamAuth="" status={null} connection="unconfigured" />)
 
     expect((screen.getByRole('button', { name: /snapshot/i }) as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: 'Play' }) as HTMLButtonElement).disabled).toBe(true)
@@ -47,7 +47,7 @@ describe('LivePlayer without a stream URL', () => {
 
 describe('LivePlayer with a WHEP stream', () => {
   it('goes from CONNECTING to LIVE and attaches the stream to the video element', async () => {
-    render(<LivePlayer whepUrl={WHEP_URL} status={null} connection="connecting" />)
+    render(<LivePlayer whepUrl={WHEP_URL} streamAuth="" status={null} connection="connecting" />)
     expect(screen.getByText('CONNECTING')).toBeDefined()
 
     await connectStream()
@@ -67,7 +67,7 @@ describe('LivePlayer with a WHEP stream', () => {
       throttled: true,
       faces: [{ x: 0.38, y: 0.25, w: 0.22, h: 0.32 }]
     })
-    render(<LivePlayer whepUrl={WHEP_URL} status={status} connection="online" />)
+    render(<LivePlayer whepUrl={WHEP_URL} streamAuth="" status={status} connection="online" />)
     await connectStream()
 
     expect(screen.getByText('REC 04:12')).toBeDefined()
@@ -81,7 +81,7 @@ describe('LivePlayer with a WHEP stream', () => {
   })
 
   it('omits status overlays when the phone is not online', async () => {
-    render(<LivePlayer whepUrl={WHEP_URL} status={makeStatus({ motion: true })} connection="offline" />)
+    render(<LivePlayer whepUrl={WHEP_URL} streamAuth="" status={makeStatus({ motion: true })} connection="offline" />)
     await connectStream()
 
     expect(screen.queryByText(/REC/)).toBeNull()
@@ -90,14 +90,14 @@ describe('LivePlayer with a WHEP stream', () => {
   })
 
   it('does not show REC when the phone is not recording', async () => {
-    render(<LivePlayer whepUrl={WHEP_URL} status={makeStatus({ recording: false })} connection="online" />)
+    render(<LivePlayer whepUrl={WHEP_URL} streamAuth="" status={makeStatus({ recording: false })} connection="online" />)
     await connectStream()
 
     expect(screen.queryByText(/REC/)).toBeNull()
   })
 
   it('toggles mute on the video element', async () => {
-    render(<LivePlayer whepUrl={WHEP_URL} status={null} connection="connecting" />)
+    render(<LivePlayer whepUrl={WHEP_URL} streamAuth="" status={null} connection="connecting" />)
     await connectStream()
     const video = screen.getByLabelText('Live camera stream') as HTMLVideoElement
 
@@ -109,7 +109,7 @@ describe('LivePlayer with a WHEP stream', () => {
 
   it('saves a local snapshot and reports the file name', async () => {
     vi.mocked(saveSnapshot).mockResolvedValue('perch-20260105-070809.png')
-    render(<LivePlayer whepUrl={WHEP_URL} status={null} connection="connecting" />)
+    render(<LivePlayer whepUrl={WHEP_URL} streamAuth="" status={null} connection="connecting" />)
     await connectStream()
 
     await act(async () => {
@@ -123,7 +123,7 @@ describe('LivePlayer with a WHEP stream', () => {
 
   it('reports snapshot failures inline', async () => {
     vi.mocked(saveSnapshot).mockRejectedValue(new Error('No video frame to capture yet.'))
-    render(<LivePlayer whepUrl={WHEP_URL} status={null} connection="connecting" />)
+    render(<LivePlayer whepUrl={WHEP_URL} streamAuth="" status={null} connection="connecting" />)
     await connectStream()
 
     await act(async () => {
@@ -135,7 +135,7 @@ describe('LivePlayer with a WHEP stream', () => {
 
   it('shows the reconnecting state when the stream request fails', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 404 })))
-    render(<LivePlayer whepUrl={WHEP_URL} status={null} connection="connecting" />)
+    render(<LivePlayer whepUrl={WHEP_URL} streamAuth="" status={null} connection="connecting" />)
 
     await act(async () => {
       await Promise.resolve()

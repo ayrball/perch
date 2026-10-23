@@ -15,9 +15,9 @@ Enter both in the web viewer's settings dialog.
 ### Security model
 - Every request except CORS preflights needs `Authorization: Bearer <token>`. The token is compared in constant time.
 - After 5 wrong tokens from one address in a minute that address gets `429` until the minute is up.
-- It is plain HTTP on your local network. Anyone on that network who has the token can see camera status and events and trigger the flashlight, siren, camera flip and video quality. They **cannot** download recordings or the live video through this API.
+- It is plain HTTP on your local network. Anyone on that network who has the token can see camera status and events and trigger the flashlight, siren, camera flip and video quality. They **cannot** download recordings or the live video through this API. The live video is protected separately, by the media server: see the hardened [`mediamtx.yml`](mediamtx.yml). Without it, anyone on the network can watch the stream.
 - Do not port-forward it to the internet. Use a VPN (Tailscale/WireGuard) to reach it from outside.
-- The token is stored in the app's private settings and is excluded from Android backups.
+- The token is encrypted with a key held in the phone's Android Keystore, and app backups are disabled, so a copied settings file does not reveal it.
 
 ## Endpoints
 
@@ -67,7 +67,7 @@ Newest first, `limit` 1–200 (default 50).
 [{ "id": 7, "type": "MOTION", "title": "Motion Detected", "description": "…",
    "timestamp": 1730000000000, "faceCount": 0, "confidence": 0.8 }]
 ```
-`type` is `MOTION`, `FACE_STRANGER`, `FACE_RECOGNIZED`, `TAMPER` or `PET`.
+`type` is `MOTION`, `FACE_STRANGER` or `SYSTEM` (problems with the camera itself, e.g. "Storage full" or "Camera was offline for 12 min"; `confidence` is 0). `FACE_RECOGNIZED`, `TAMPER` and `PET` are reserved for future use and not produced yet.
 
 ### Actions
 Each returns the updated status object.

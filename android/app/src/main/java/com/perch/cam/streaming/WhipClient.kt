@@ -3,6 +3,7 @@ package com.perch.cam.streaming
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Base64
 
 /**
  * Minimal WHIP (WebRTC-HTTP ingestion protocol) client: publish an SDP offer over HTTP, receive
@@ -16,9 +17,9 @@ class WhipClient(
 
     data class Session(val answerSdp: String, val resourceUrl: String?)
 
-    fun publish(whipUrl: String, offerSdp: String, bearerToken: String?): Session {
+    fun publish(whipUrl: String, offerSdp: String, credential: String?): Session {
         val url = parseHttpUrl(whipUrl)
-        val conn = open(url, "POST", bearerToken)
+        val conn = open(url, "POST", credential)
         try {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/sdp")
@@ -42,8 +43,8 @@ class WhipClient(
     }
 
     /** Ends the session on the server. Failures are ignored by callers: the server also times out. */
-    fun terminate(resourceUrl: String, bearerToken: String?) {
-        val conn = open(parseHttpUrl(resourceUrl), "DELETE", bearerToken)
+    fun terminate(resourceUrl: String, credential: String?) {
+        val conn = open(parseHttpUrl(resourceUrl), "DELETE", credential)
         try {
             conn.responseCode // sends the request
         } finally {
@@ -51,13 +52,13 @@ class WhipClient(
         }
     }
 
-    private fun open(url: URL, method: String, bearerToken: String?): HttpURLConnection {
+    private fun open(url: URL, method: String, credential: String?): HttpURLConnection {
         val conn = url.openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = connectTimeoutMs
         conn.readTimeout = readTimeoutMs
         conn.instanceFollowRedirects = false // a redirected POST would silently become a GET
-        if (!bearerToken.isNullOrBlank()) conn.setRequestProperty("Authorization", "Bearer $bearerToken")
+        authorizationHeader(credential)?.let { conn.setRequestProperty("Authorization", it) }
         return conn
     }
 
@@ -67,6 +68,21 @@ class WhipClient(
     }
 
     companion object {
+        /**
+         * The same rule the web viewer uses for WHEP: "user:password" becomes HTTP Basic auth
+         * (what MediaMTX's built-in users expect), anything else is sent as a bearer token
+         * (MediaMTX's JWT auth). Blank means no header.
+         */
+        fun authorizationHeader(credential: String?): String? {
+            val c = credential?.trim().orEmpty()
+            if (c.isEmpty()) return null
+            return if (':' in c) {
+                "Basic " + Base64.getEncoder().encodeToString(c.toByteArray(Charsets.UTF_8))
+            } else {
+                "Bearer $c"
+            }
+        }
+
         fun parseHttpUrl(raw: String): URL {
             val url = try {
                 URL(raw.trim())

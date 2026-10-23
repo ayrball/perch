@@ -1,0 +1,50 @@
+package com.perch.cam.receiver
+
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import androidx.core.app.NotificationCompat
+import com.perch.cam.MainActivity
+import com.perch.cam.PerchApp
+import com.perch.cam.R
+
+/**
+ * The one-tap "resume monitoring" notification. Used whenever Android will not let Perch start
+ * the camera on its own: after a reboot, after the system restarted a killed service, or when a
+ * permission is missing. Opening the app from it starts recording again.
+ */
+object ResumeNotifier {
+    private const val NOTIFICATION_ID = 1005
+
+    enum class Reason(val title: String, val text: String) {
+        BOOT("Perch is not recording", "The phone restarted. Tap to resume 24/7 monitoring."),
+        RESTART_BLOCKED("Perch stopped recording", "Android stopped the camera in the background. Tap to resume."),
+        PERMISSION("Perch needs the camera permission", "Tap to open Perch and allow camera access so it can record.")
+    }
+
+    fun notify(context: Context, reason: Reason) {
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context, NOTIFICATION_ID, openIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notification = NotificationCompat.Builder(context, PerchApp.CHANNEL_ALERTS_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(reason.title)
+            .setContentText(reason.text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(reason.text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setOngoing(reason != Reason.PERMISSION) // stays until monitoring actually resumes
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIFICATION_ID, notification)
+    }
+
+    fun cancel(context: Context) {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIFICATION_ID)
+    }
+}

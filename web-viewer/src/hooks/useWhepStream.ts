@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { readInboundVideo, toStreamStats, type InboundVideoSample, type StreamStats } from '../lib/rtcStats'
+import { streamAuthHeader } from '../lib/streamAuth'
 import { backoffDelay, describeWhepError, whepConnect, whepDisconnect } from '../lib/whep'
 
 export type StreamState = 'unconfigured' | 'connecting' | 'live' | 'reconnecting'
@@ -15,7 +16,8 @@ export interface WhepStream {
   error: string | null
 }
 
-export function useWhepStream(whepUrl: string | null): WhepStream {
+export function useWhepStream(whepUrl: string | null, streamAuth = ''): WhepStream {
+  const authorization = streamAuthHeader(streamAuth)
   const [stream, setStream] = useState<MediaStream | null>(null)
   const [state, setState] = useState<StreamState>(whepUrl ? 'connecting' : 'unconfigured')
   const [stats, setStats] = useState<StreamStats | null>(null)
@@ -56,7 +58,7 @@ export function useWhepStream(whepUrl: string | null): WhepStream {
         pc.onconnectionstatechange = null
         pc.ontrack = null
         pc.close()
-        if (resourceUrl) void whepDisconnect(resourceUrl)
+        if (resourceUrl) void whepDisconnect(resourceUrl, authorization)
       }
 
       const fail = (message: string) => {
@@ -105,11 +107,11 @@ export function useWhepStream(whepUrl: string | null): WhepStream {
         }
       }
 
-      whepConnect(pc, whepUrl, { signal: abort.signal })
+      whepConnect(pc, whepUrl, { signal: abort.signal, authorization })
         .then(session => {
           resourceUrl = session.resourceUrl
           // The page may have been torn down while the answer was in flight.
-          if (finished && resourceUrl) void whepDisconnect(resourceUrl)
+          if (finished && resourceUrl) void whepDisconnect(resourceUrl, authorization)
         })
         .catch(err => fail(describeWhepError(err)))
     }
@@ -126,7 +128,7 @@ export function useWhepStream(whepUrl: string | null): WhepStream {
       clearTimeout(retryTimer)
       teardownCurrent()
     }
-  }, [whepUrl])
+  }, [whepUrl, authorization])
 
   return { stream, state, stats, error }
 }

@@ -23,7 +23,8 @@ object PerchMigrations {
             thumbnailPath TEXT,
             hasMotion INTEGER NOT NULL,
             hasFace INTEGER NOT NULL,
-            localAvailable INTEGER NOT NULL DEFAULT 1
+            localAvailable INTEGER NOT NULL DEFAULT 1,
+            recovered INTEGER NOT NULL DEFAULT 0
         )
         """.trimIndent(),
         """
@@ -49,6 +50,10 @@ object PerchMigrations {
             "ALTER TABLE recordings ADD COLUMN localAvailable INTEGER NOT NULL DEFAULT 1",
             "CREATE INDEX IF NOT EXISTS idx_recordings_status ON recordings(uploadStatus, createdAtTimestamp)",
             "CREATE INDEX IF NOT EXISTS idx_alert_events_timestamp ON alert_events(timestamp)"
+        ),
+        // 2 -> 3: mark segments that were found on disk and indexed after a crash.
+        listOf(
+            "ALTER TABLE recordings ADD COLUMN recovered INTEGER NOT NULL DEFAULT 0"
         )
     )
 

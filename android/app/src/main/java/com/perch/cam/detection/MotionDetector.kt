@@ -8,9 +8,12 @@ class MotionDetector(
     var sensitivity: Float = 0.70f // 0.0 (low) to 1.0 (high)
 ) {
     private val tag = "Perch:MotionDetector"
-    private var previousFrameGray: IntArray? = null
-    private val sampleWidth = 80
-    private val sampleHeight = 60
+    // Two fixed buffers swapped every frame: a camera running 24/7 should not allocate per frame.
+    private var current = IntArray(SAMPLE_COUNT)
+    private var previous = IntArray(SAMPLE_COUNT)
+    private var hasPrevious = false
+    private val sampleWidth = SAMPLE_WIDTH
+    private val sampleHeight = SAMPLE_HEIGHT
 
     data class MotionResult(
         val hasMotion: Boolean,
@@ -41,7 +44,7 @@ class MotionDetector(
         rowStride: Int,
         pixelStride: Int
     ): MotionResult {
-        val currentGray = IntArray(sampleWidth * sampleHeight)
+        val currentGray = current
         val xStep = (width / sampleWidth).coerceAtLeast(1)
         val yStep = (height / sampleHeight).coerceAtLeast(1)
 
@@ -58,10 +61,13 @@ class MotionDetector(
             }
         }
 
-        val prev = previousFrameGray
-        previousFrameGray = currentGray
+        val prev = previous
+        // Swap: this frame becomes the reference for the next one.
+        previous = currentGray
+        current = prev
 
-        if (prev == null || prev.size != currentGray.size) {
+        if (!hasPrevious) {
+            hasPrevious = true
             return MotionResult(hasMotion = false, changedPixelRatio = 0f)
         }
 
@@ -87,6 +93,12 @@ class MotionDetector(
     }
 
     fun reset() {
-        previousFrameGray = null
+        hasPrevious = false
+    }
+
+    private companion object {
+        const val SAMPLE_WIDTH = 80
+        const val SAMPLE_HEIGHT = 60
+        const val SAMPLE_COUNT = SAMPLE_WIDTH * SAMPLE_HEIGHT
     }
 }

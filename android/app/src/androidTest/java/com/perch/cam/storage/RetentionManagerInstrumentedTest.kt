@@ -55,6 +55,8 @@ private class InMemoryRecordingDao : RecordingDao {
     override suspend fun deleteRecording(item: RecordingItem) {
         rows.value = rows.value.filterNot { it.id == item.id }
     }
+    override suspend fun allFilePaths(): Set<String> = rows.value.map { it.filePath }.toSet()
+    override suspend fun localBytesUsed(): Long = rows.value.filter { it.localAvailable }.sumOf { it.fileSizeBytes }
     override fun getTotalStorageUsed(): Flow<Long?> = rows.map { l -> l.filter { it.localAvailable }.sumOf { it.fileSizeBytes } }
 }
 
@@ -179,20 +181,52 @@ class RetentionManagerInstrumentedTest {
     }
 
     @Test
-    fun removesStaleUnindexedSegmentsButNotFreshOnesOrIndexedOnes() = runBlocking {
+    fun staleUnindexedSegmentsAreRecoveredNotDeleted() = runBlocking {
         settings { it.copy(maxStorageGb = 8) }
         val indexed = recording("indexed.mp4", UploadStatus.PENDING)
         File(indexed.filePath).setLastModified(now - TimeUnit.HOURS.toMillis(5))
         val staleOrphan = file("crashed.mp4", ageMs = TimeUnit.HOURS.toMillis(3))
+        val emptyOrphan = File(dir, "empty.mp4").apply { createNewFile(); setLastModified(now - TimeUnit.HOURS.toMillis(3)) }
         val freshOrphan = file("recording-now.mp4", ageMs = TimeUnit.MINUTES.toMillis(5))
         val notVideo = file("notes.txt", ageMs = TimeUnit.HOURS.toMillis(9))
 
         manager.enforce()
 
-        assertFalse(staleOrphan.exists())
+        assertTrue("a cut-off segment may hold the only footage: keep it", staleOrphan.exists())
+        val recovered = dao.rows.value.single { it.filePath == staleOrphan.absolutePath }
+        assertTrue(recovered.recovered)
+        assertEquals(UploadStatus.PENDING, recovered.uploadStatus)
+        assertEquals(staleOrphan.length(), recovered.fileSizeBytes)
+
+        assertFalse("an empty file carries nothing", emptyOrphan.exists())
         assertTrue("the segment currently being written must not be touched", freshOrphan.exists())
+        assertTrue(dao.rows.value.none { it.filePath == freshOrphan.absolutePath })
         assertTrue(File(indexed.filePath).exists())
         assertTrue(notVideo.exists())
+
+        manager.enforce()
+        assertEquals("recovering twice must not duplicate rows", 1, dao.rows.value.count { it.filePath == staleOrphan.absolutePath })
+    }
+
+    @Test
+    fun aFileWhoseRowSaysItIsGoneLocallyIsNotRecoveredAgain() = runBlocking {
+        settings { it.copy(maxStorageGb = 8) }
+        val f = file("uploaded.mp4", ageMs = TimeUnit.HOURS.toMillis(3))
+        dao.add(
+            RecordingItem(
+                filePath = f.absolutePath, fileName = f.name, durationSeconds = 1, fileSizeBytes = 5,
+                createdAtTimestamp = now, uploadStatus = UploadStatus.UPLOADED, localAvailable = false
+            )
+        )
+        manager.enforce()
+        assertEquals(1, dao.rows.value.size)
+    }
+
+    @Test
+    fun ensureFreeSpaceReportsWhetherTheNextSegmentFits() = runBlocking {
+        settings { it.copy(maxStorageGb = 8) }
+        assertTrue(manager.ensureFreeSpace(1024L))
+        assertFalse(manager.ensureFreeSpace(Long.MAX_VALUE / 2))
     }
 
     @Test

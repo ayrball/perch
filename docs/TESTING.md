@@ -20,7 +20,7 @@ Note: `connectedDebugAndroidTest` **uninstalls the app from the device afterward
 
 ## What each suite covers
 
-### Android unit tests — 67
+### Android unit tests — 100
 | Area | Examples |
 |---|---|
 | Control API | Auth (missing / wrong / malformed token), every endpoint, input validation, clamping, error codes |
@@ -28,16 +28,22 @@ Note: `connectedDebugAndroidTest` **uninstalls the app from the device afterward
 | Retention | Which recordings are deleted, in what order, never an in-flight upload |
 | Migrations | v1 → v2 SQL, never drops data, rejects downgrades |
 | Streaming | WHIP client against a fake server, frame-rate limiter averages, restart backoff |
-| Misc | Thermal hysteresis, JSON reader/writer, byte formatting, token generation, motion detector |
+| Settings | Every settings field survives a save/load round trip (a reflection check fails if a new field is not covered), secrets never stored in plaintext, legacy plaintext tokens re-encrypted, unknown values fall back safely |
+| Detection scheduling | An empty room gets ~8 motion checks/s and one face scan every 2 s; motion or a face restores full-rate face scanning for 5 s; a hot phone does less |
+| Boot and downtime | Every combination of boot action, settings, camera permission and Android version; when a gap counts as downtime |
+| Storage budget | The free-space margin scales with quality and segment length (a 30-minute 4K segment needs > 5 GB) |
+| Misc | Thermal hysteresis, JSON reader/writer, byte formatting, token generation, motion detector (incl. buffer reuse across frames), NV21 conversion for snapshots, Basic/Bearer stream credentials |
 
-### Android on-device tests — 28
+### Android on-device tests — 35
 These need Android's real SQLite, real files and the native WebRTC libraries:
 - **Migration** — the real v1 → v2 SQL on SQLite, including rollback of a failed step and "migrated schema equals fresh install".
-- **Retention manager** — real files in a scratch directory: delete-after-upload only with Drive connected, oldest-first eviction, never an uploading file, stale orphan cleanup that spares the segment being written, history pruning.
+- **Retention manager** — real files in a scratch directory: delete-after-upload only with Drive connected, oldest-first eviction, never an uploading file, stale unindexed segments recovered (not deleted) while the segment being written is left alone, no duplicate recovery, history pruning, the free-space check for the next segment.
+- **Keystore secrets** — round trip on the real Android Keystore, a fresh IV per write, legacy plaintext passes through, a tampered value reads as unset instead of crashing.
+- **Snapshots** — NV21 built from camera planes encodes to a JPEG of the right size and colour.
 - **I420 converter** — pixel-exact checks of rotation (90/180/270), chroma planes, row padding, interleaved chroma and odd sizes on the real libyuv.
 - **WebRTC publisher** — against a scripted WHIP server: a well-formed send-only video offer with ICE candidates and the bearer token, retry with backoff, cleanup (DELETE) of a half-open session, unreachable server, malformed URL, and 8 rapid start/stop cycles without leaking threads.
 
-### Web viewer — 172
+### Web viewer — 191
 API client (auth header, timeouts including a stalled body, 401 and 429 handling), WHEP signalling and reconnect races (unmount mid-negotiation, StrictMode, transient disconnects), config and URL-override security (a saved token is never sent to a different origin), the Settings dialog (focus trap, Escape), remote-control behaviour, letterbox geometry for portrait video, formatting edge cases, and an error boundary for malformed phone responses.
 
 ## Manual pass on real hardware
@@ -62,6 +68,9 @@ Device: **Google Pixel 10a, Android 16** (debug build, USB connected). Control A
 Recordings at twice the needed size; a recorder that reported "recording" while receiving no video after the camera was preempted; Stop leaving a zombie service while the app was bound; a foreground-service crash on Android 14+ without the microphone; errored segments being discarded and a possible tight restart loop; uploads that cancelled and duplicated themselves; a control server that one slow client could stall; a native-memory race on shutdown; and several web-viewer issues (token sent to arbitrary `?control=` hosts, requests that could stall forever).
 
 ## Not covered yet
+- **The 7 on-device tests added in the latest round have not been run yet**: the phone was disconnected. The previous 28 passed on the Pixel 10a; run `./gradlew :app:connectedDebugAndroidTest` with a device attached.
+- Snapshot capture, storage-full pause, downtime alert and the microphone opt-in on a real phone.
+- The hardened `docs/mediamtx.yml` against a real MediaMTX server.
 - The live video path **end to end** against a real MediaMTX server.
 - The Google sign-in and upload round trip (needs a Google Cloud OAuth client and account).
 - Behaviour across a real reboot, and long soak runs (hours/days).

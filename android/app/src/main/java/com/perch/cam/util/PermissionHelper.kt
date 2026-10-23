@@ -8,9 +8,9 @@ import androidx.core.content.ContextCompat
 
 object PermissionHelper {
 
+    // The microphone is not required: audio recording is opt-in and asks when turned on.
     val REQUIRED_PERMISSIONS: Array<String> = buildList {
         add(Manifest.permission.CAMERA)
-        add(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             add(Manifest.permission.POST_NOTIFICATIONS)
         }

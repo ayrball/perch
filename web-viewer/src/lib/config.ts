@@ -2,13 +2,15 @@ export interface PerchConfig {
   controlUrl: string
   token: string
   whepUrl: string
+  /** Optional MediaMTX credentials: "user:password" (Basic) or a token (Bearer). */
+  streamAuth: string
 }
 
 export type ConfigErrors = Partial<Record<keyof PerchConfig, string>>
 
 export const STORAGE_KEY = 'perch.viewer.config.v1'
 
-export const EMPTY_CONFIG: PerchConfig = { controlUrl: '', token: '', whepUrl: '' }
+export const EMPTY_CONFIG: PerchConfig = { controlUrl: '', token: '', whepUrl: '', streamAuth: '' }
 
 const TOKEN_PATTERN = /^[\x21-\x7E]+$/
 
@@ -54,6 +56,7 @@ export function sanitizeConfig(config: PerchConfig): PerchConfig {
     controlUrl: normalizeControlUrl(config.controlUrl),
     token: config.token.trim(),
     whepUrl: config.whepUrl.trim(),
+    streamAuth: config.streamAuth.trim(),
   }
 }
 
@@ -96,7 +99,7 @@ function readStored(storage: StorageLike | null): PerchConfig {
     if (typeof parsed !== 'object' || parsed === null) return EMPTY_CONFIG
     const record = parsed as Record<string, unknown>
     const text = (key: string) => (typeof record[key] === 'string' ? (record[key] as string) : '')
-    return { controlUrl: text('controlUrl'), token: text('token'), whepUrl: text('whepUrl') }
+    return { controlUrl: text('controlUrl'), token: text('token'), whepUrl: text('whepUrl'), streamAuth: text('streamAuth') }
   } catch {
     return EMPTY_CONFIG
   }
@@ -135,7 +138,17 @@ export function loadConfig(
   if (unchanged) return { config, prefill: null }
 
   const sameOrigin = config.controlUrl !== '' && originOf(controlUrl) === originOf(config.controlUrl)
-  return { config, prefill: { controlUrl, whepUrl, token: sameOrigin ? config.token : '' } }
+  // Like the token, the stream credential only travels with an unchanged origin.
+  const sameWhepOrigin = config.whepUrl !== '' && originOf(whepUrl) === originOf(config.whepUrl)
+  return {
+    config,
+    prefill: {
+      controlUrl,
+      whepUrl,
+      token: sameOrigin ? config.token : '',
+      streamAuth: sameWhepOrigin ? config.streamAuth : '',
+    },
+  }
 }
 
 /** Removes control/whep (and any stray token) from the address bar without adding a history entry. */

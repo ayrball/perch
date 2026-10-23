@@ -25,6 +25,7 @@ import com.perch.cam.control.ServiceControlBackend
 import com.perch.cam.control.SirenPlayer
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.detection.AlertManager
+import com.perch.cam.receiver.ResumeNotifier
 import com.perch.cam.storage.RetentionManager
 import com.perch.cam.streaming.StreamConfig
 import com.perch.cam.streaming.StreamState
@@ -68,6 +69,8 @@ class RecordingService : Service() {
     private var timerJob: Job? = null
     private var serviceStartTime = 0L
     private var shutDown = false
+    private var foregroundStarted = false
+    private lateinit var heartbeat: Heartbeat
 
     inner class LocalBinder : Binder() {
         fun getService(): RecordingService = this@RecordingService
@@ -97,6 +100,7 @@ class RecordingService : Service() {
         backupScheduler = BackupScheduler(this)
         segmentedRecorder = SegmentedRecorder(this, backupScheduler)
         alertManager = AlertManager(this, database.alertDao(), preferences)
+        heartbeat = Heartbeat(this)
         cameraEngine = CameraEngine(this, segmentedRecorder, alertManager, preferences)
         retention = RetentionManager(database.recordingDao(), preferences, SegmentedRecorder.recordingDirectory(this))
         publisher = WebRTCPublisher(this, serviceScope)
@@ -125,11 +129,11 @@ class RecordingService : Service() {
         // Live stream follows the settings: toggling it on the dashboard or in Settings starts/stops it.
         serviceScope.launch {
             preferences.settingsFlow
-                .map { Triple(it.streamingEnabled, it.streamWhipUrl.trim(), it.streamBearerToken) }
+                .map { Triple(it.streamingEnabled, it.streamWhipUrl.trim(), it.streamCredential) }
                 .distinctUntilChanged()
                 .collect { (enabled, url, token) ->
                     if (enabled && url.isNotEmpty()) {
-                        publisher.start(StreamConfig(whipUrl = url, bearerToken = token))
+                        publisher.start(StreamConfig(whipUrl = url, credential = token))
                         if (cameraEngine.engineState.value.isThermalThrottled) {
                             publisher.setFrameRateLimit(HOT_STREAM_FPS)
                         }
@@ -156,6 +160,15 @@ class RecordingService : Service() {
                 .collect { enabled ->
                     if (enabled) cameraEngine.startContinuousRecording() else cameraEngine.stopRecording()
                 }
+        }
+
+        // Turning audio on or off changes which foreground-service types the service may claim.
+        serviceScope.launch {
+            preferences.settingsFlow
+                .map { it.recordAudio }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { if (foregroundStarted && !shutDown) startForegroundCompat() }
         }
 
         // The "Silence siren" action must appear as soon as the siren starts.
@@ -206,8 +219,9 @@ class RecordingService : Service() {
             while (isActive) {
                 try {
                     retention.enforce()
-                    PerchApp.instance.database.alertDao()
-                        .pruneOldAlerts(System.currentTimeMillis() - ALERT_KEEP_MS)
+                    val cutoff = System.currentTimeMillis() - ALERT_KEEP_MS
+                    PerchApp.instance.database.alertDao().pruneOldAlerts(cutoff)
+                    alertManager.pruneSnapshots(cutoff)
                 } catch (e: Exception) {
                     Log.e(tag, "Retention pass failed", e)
                 }
@@ -230,7 +244,23 @@ class RecordingService : Service() {
 
         when (action) {
             ACTION_START_MONITORING -> {
-                startForegroundServiceWithNotification()
+                if (!foregroundStarted) {
+                    // A sticky restart after the process was killed happens in the background,
+                    // where Android may refuse a camera foreground service. Ask the user to tap
+                    // instead of crashing (and being restarted, and crashing again).
+                    try {
+                        startForegroundServiceWithNotification()
+                    } catch (e: Exception) {
+                        Log.e(tag, "Could not enter the foreground; asking the user to resume", e)
+                        ResumeNotifier.notify(this, ResumeNotifier.Reason.RESTART_BLOCKED)
+                        shutdown()
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                    ResumeNotifier.cancel(this)
+                    val now = System.currentTimeMillis()
+                    heartbeat.onServiceStarted(now)?.let { alertManager.onCameraWasOffline(it, now) }
+                }
                 wakeLockManager.acquireWakeLock()
                 startTimer()
                 if (cameraEngine.engineState.value.isInitialized &&
@@ -240,6 +270,7 @@ class RecordingService : Service() {
                 }
             }
             ACTION_STOP_MONITORING -> {
+                heartbeat.markCleanStop()
                 shutdown()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -252,12 +283,22 @@ class RecordingService : Service() {
 
     private fun startForegroundServiceWithNotification() {
         serviceStartTime = System.currentTimeMillis()
-        // On Android 14+ a declared foreground-service type whose permission is missing makes
-        // startForeground throw, so only claim the microphone when it was actually granted.
+        startForegroundCompat()
+        foregroundStarted = true
+    }
+
+    /**
+     * On Android 14+ a declared foreground-service type whose permission is missing makes
+     * startForeground throw, and claiming the microphone while not using it shows a misleading
+     * privacy indicator, so the microphone type is only claimed when audio is on and granted.
+     */
+    private fun startForegroundCompat() {
         var type = 0
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-            if (PermissionHelper.hasAudioPermission(this)) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (preferences.settingsFlow.value.recordAudio && PermissionHelper.hasAudioPermission(this)) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, buildOngoingNotification(), type)
     }
@@ -268,6 +309,7 @@ class RecordingService : Service() {
         timerJob = serviceScope.launch {
             while (isActive) {
                 updateNotification()
+                heartbeat.beat()
                 delay(NOTIFICATION_REFRESH_MS)
             }
         }
@@ -280,6 +322,7 @@ class RecordingService : Service() {
         val engine = cameraEngine.engineState.value
         val details = buildList {
             add(if (engine.isRecording) "Recording" else "Monitoring")
+            if (engine.isRecordingAudio) add("with sound")
             when (engine.streamState) {
                 StreamState.LIVE -> add("streaming live")
                 StreamState.CONNECTING, StreamState.RECONNECTING -> add("connecting stream")

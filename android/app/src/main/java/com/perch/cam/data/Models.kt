@@ -1,8 +1,5 @@
 package com.perch.cam.data
 
-import androidx.room.Entity
-import androidx.room.PrimaryKey
-
 enum class UploadStatus {
     PENDING,
     UPLOADING,
@@ -15,12 +12,12 @@ enum class AlertType {
     FACE_STRANGER,
     FACE_RECOGNIZED,
     TAMPER,
-    PET
+    PET,
+    /** Something about the camera itself: storage full, offline for a while, etc. */
+    SYSTEM
 }
 
-@Entity(tableName = "recordings")
 data class RecordingItem(
-    @PrimaryKey(autoGenerate = true)
     val id: Long = 0,
     val filePath: String,
     val fileName: String,
@@ -33,12 +30,15 @@ data class RecordingItem(
     val hasMotion: Boolean = false,
     val hasFace: Boolean = false,
     /** False once the local mp4 was removed by the retention policy (the history row is kept). */
-    val localAvailable: Boolean = true
+    val localAvailable: Boolean = true,
+    /**
+     * Found on disk without a database row (the app was killed mid-segment, or indexing failed)
+     * and indexed afterwards instead of deleted. It may not play back if it was cut off.
+     */
+    val recovered: Boolean = false
 )
 
-@Entity(tableName = "alert_events")
 data class AlertEvent(
-    @PrimaryKey(autoGenerate = true)
     val id: Long = 0,
     val type: AlertType,
     val title: String,

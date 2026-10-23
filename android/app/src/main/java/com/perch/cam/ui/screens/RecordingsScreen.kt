@@ -308,7 +308,11 @@ fun RecordingCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (recording.localAvailable) "${sizeMb} MB" else "${sizeMb} MB · Drive only",
+                        text = buildString {
+                            append("${sizeMb} MB")
+                            if (!recording.localAvailable) append(" · Drive only")
+                            if (recording.recovered) append(" · Recovered")
+                        },
                         fontSize = 12.sp,
                         color = TextSecondary
                     )

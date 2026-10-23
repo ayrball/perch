@@ -26,7 +26,8 @@ class PerchMigrationsTest {
     fun freshInstallSchemaMatchesTheMigratedSchema() {
         val create = PerchMigrations.CREATE_STATEMENTS.joinToString("\n")
         assertTrue(create.contains("localAvailable INTEGER NOT NULL DEFAULT 1"))
-        assertEquals(2, PerchMigrations.VERSION)
+        assertEquals(3, PerchMigrations.VERSION)
+        assertTrue(create.contains("recovered INTEGER NOT NULL DEFAULT 0"))
     }
 
     @Test
