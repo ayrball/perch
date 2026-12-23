@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.perch.cam"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.perch.cam"
@@ -35,8 +35,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
+    kotlin {
+        compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 }
     }
     buildFeatures {
         compose = true
@@ -99,6 +99,8 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.video)
     implementation(libs.androidx.camera.view)
+
+    implementation(libs.mediapipe.tasks.vision)
 
     // ML Kit Face Detection
     implementation(libs.google.mlkit.face.detection)
