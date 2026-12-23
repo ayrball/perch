@@ -46,7 +46,7 @@ class SettingsCodecTest {
         continuousRecording = false,
         recordAudio = true,
         videoQuality = VideoQuality.UHD,
-        segmentDurationMinutes = 2,
+        segmentDurationMinutes = 10,
         maxStorageGb = 32,
         deleteAfterUpload = true,
         googleDriveConnected = true,
