@@ -1,8 +1,10 @@
 package com.perch.cam.viewer
 
 import com.perch.cam.control.RemoteSettings
-import com.perch.cam.control.RemoteSettingsChange
 import com.perch.cam.util.MiniJson
+import com.perch.cam.voice.SavedMessage
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -114,25 +116,66 @@ class CameraClient(private val connectTimeoutMs: Int = 3_000, private val camera
 
     suspend fun settings(): RemoteSettings = parseSettings(request(currentHost(), "GET", "/api/settings"))
 
-    suspend fun changeSettings(change: RemoteSettingsChange): RemoteSettings {
-        val body = buildMap<String, Any?> {
-            change.cameraName?.let { put("cameraName", it) }
-            change.recordMode?.let { put("recordMode", it.name) }
-            change.motionSensitivity?.let { put("motionSensitivity", it) }
-            change.videoQuality?.let { put("videoQuality", it.label) }
-            change.driveKeepDays?.let { put("driveKeepDays", it) }
-            change.driveMaxGb?.let { put("driveMaxGb", it) }
-            change.alertsPeopleOnly?.let { put("alertsPeopleOnly", it) }
-        }
-        return parseSettings(request(currentHost(), "POST", "/api/settings", MiniJson.stringify(body)))
-    }
+    /** [change] comes from [RemoteSettings.difference]. */
+    suspend fun changeSettings(change: Map<String, Any?>): RemoteSettings =
+        parseSettings(request(currentHost(), "POST", "/api/settings", MiniJson.stringify(change)))
 
     private fun parseSettings(json: String) =
-        MiniJson.parseObject(json)?.let(::remoteSettingsFrom) ?: throw IOException("Unreadable answer")
+        MiniJson.parseObject(json)?.let(RemoteSettings::fromJson) ?: throw IOException("Unreadable answer")
+
+    suspend fun messages(): List<SavedMessage> =
+        rows(request(currentHost(), "GET", "/api/messages")).mapNotNull(SavedMessage::fromMap)
+
+    suspend fun addTextMessage(text: String) {
+        request(currentHost(), "POST", "/api/messages", MiniJson.stringify(mapOf("text" to text)))
+    }
+
+    suspend fun addVoiceMessage(name: String, audio: ByteArray, seconds: Int) {
+        val body = mapOf("name" to name, "seconds" to seconds, "audio" to java.util.Base64.getEncoder().encodeToString(audio))
+        request(currentHost(), "POST", "/api/messages", MiniJson.stringify(body))
+    }
+
+    suspend fun removeMessage(id: String) { request(currentHost(), "DELETE", "/api/messages/$id") }
+    suspend fun playMessage(id: String) = action("/api/messages/$id/play", "")
+    suspend fun say(text: String) = action("/api/say", MiniJson.stringify(mapOf("text" to text)))
+
+    private fun rows(json: String): List<Map<*, *>> =
+        (MiniJson.parseObject("{\"rows\":$json}")?.get("rows") as? List<*>)?.filterIsInstance<Map<*, *>>()
+            ?: throw IOException("Unreadable answer")
+
+    /**
+     * Waits for new events and hands over each one. Returns or throws when the connection ends.
+     * [onOpen] runs when the camera has accepted it.
+     */
+    suspend fun watchEvents(onOpen: suspend () -> Unit, onEvent: suspend (CameraEvent) -> Unit) = withContext(Dispatchers.IO) {
+        val conn = open(currentHost(), "GET", "/api/events/stream")
+        // Reading blocks its thread; only closing the connection ends it early.
+        val closer = launch { try { awaitCancellation() } finally { conn.disconnect() } }
+        try {
+            conn.readTimeout = STREAM_SILENCE_MS
+            failOnError(conn)
+            onOpen()
+            conn.inputStream.bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    ensureActive()
+                    if (!line.startsWith("data: ")) continue
+                    MiniJson.parseObject(line.removePrefix("data: "))?.let { CameraEvent.from(camera().id, it) }?.let { onEvent(it) }
+                }
+            }
+        } finally {
+            closer.cancel()
+            conn.disconnect()
+        }
+    }
 
     suspend fun flashlight(on: Boolean) = action("/api/flashlight", """{"on":$on}""")
     suspend fun siren(on: Boolean) = action(if (on) "/api/siren" else "/api/siren/stop", "")
     suspend fun flipCamera() = action("/api/camera/flip", "")
+    suspend fun restartCamera() = action("/api/camera/restart", "")
+    suspend fun setRecording(on: Boolean) = action("/api/recording", """{"on":$on}""")
+    suspend fun setZoom(zoom: Float) = action("/api/camera", """{"zoom":$zoom}""")
+    suspend fun setExposure(steps: Int) = action("/api/camera", """{"exposure":$steps}""")
+    suspend fun focusAt(x: Float, y: Float) = action("/api/camera", """{"focus":{"x":$x,"y":$y}}""")
     private suspend fun action(path: String, body: String) { request(currentHost(), "POST", path, body) }
 
     /** Sends a WebRTC offer; returns the answer and the path that ends the session. */
@@ -151,8 +194,12 @@ class CameraClient(private val connectTimeoutMs: Int = 3_000, private val camera
 
     suspend fun closeLive(path: String) { request(currentHost(), "DELETE", path) }
 
-    suspend fun snapshot(eventId: Long): ByteArray = withContext(Dispatchers.IO) {
-        val conn = open(currentHost(), "GET", "/api/events/$eventId/snapshot")
+    suspend fun snapshot(eventId: Long): ByteArray = bytes("/api/events/$eventId/snapshot")
+    suspend fun visitorMessage(eventId: Long): ByteArray = bytes("/api/events/$eventId/audio")
+    suspend fun messageAudio(id: String): ByteArray = bytes("/api/messages/$id/audio")
+
+    private suspend fun bytes(path: String): ByteArray = withContext(Dispatchers.IO) {
+        val conn = open(currentHost(), "GET", path)
         try {
             failOnError(conn)
             conn.inputStream.use { it.readBytes() }
@@ -237,6 +284,8 @@ class CameraClient(private val connectTimeoutMs: Int = 3_000, private val camera
 
     private companion object {
         const val READ_TIMEOUT_MS = 8_000
+        /** The camera sends something at least every 50 s. */
+        const val STREAM_SILENCE_MS = 120_000
         const val REFUSED_WAIT_NS = 60_000_000_000L
         const val PAGE_SIZE = 500
         const val MAX_PAGES = 12

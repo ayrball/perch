@@ -10,6 +10,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.perch.cam.R
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -53,10 +63,27 @@ private val DarkPalette = Palette(
 
 /** Behind live pictures and clips, whatever the phone's own theme is. */
 private val VideoPalette = Palette(
-    dark = true, background = Color(0xFF111111), ink = Color.White, muted = Color(0xFFB5B5B5),
-    line = Color(0xFF333333), accent = Color(0xFFFFD02E), onAccent = Color(0xFF2B2200), quiet = Color(0xFF333333),
-    selected = Color(0xFF5A5A5A), bar = Color(0xFF5A5A5A), danger = Color(0xFFF2998F)
+    dark = true, background = Color(0xFF0C0D0C), ink = Color.White, muted = Color(0xFFAEB3B0),
+    line = Color(0xFF2B2E2C), accent = Color(0xFFFFD02E), onAccent = Color(0xFF2B2200), quiet = Color(0xFF222523),
+    selected = Color(0xFF454A47), bar = Color(0xFF454A47), danger = Color(0xFFF2998F)
 )
+
+/** The same letters on every phone, whatever the maker's own font is. */
+@OptIn(ExperimentalTextApi::class)
+private val Figtree = FontFamily(
+    listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold).map {
+        Font(R.font.figtree, it, variationSettings = FontVariation.Settings(FontVariation.weight(it.weight)))
+    }
+)
+
+private val PerchType = Typography().run {
+    fun TextStyle.own() = copy(fontFamily = Figtree, letterSpacing = 0.sp)
+    Typography(
+        displayLarge.own(), displayMedium.own(), displaySmall.own(), headlineLarge.own(), headlineMedium.own(), headlineSmall.own(),
+        titleLarge.own(), titleMedium.own(), titleSmall.own(), bodyLarge.own(), bodyMedium.own(), bodySmall.own(),
+        labelLarge.own(), labelMedium.own(), labelSmall.own()
+    )
+}
 
 private val LocalPalette = staticCompositionLocalOf { LightPalette }
 
@@ -83,10 +110,10 @@ fun Screen(video: Boolean = false, content: @Composable ColumnScope.() -> Unit) 
     val scheme = base.copy(
         primary = p.accent, onPrimary = p.onAccent, background = p.background, onBackground = p.ink,
         surface = p.background, onSurface = p.ink, onSurfaceVariant = p.muted, outline = p.muted, outlineVariant = p.line,
-        surfaceContainer = p.background, surfaceContainerHigh = p.background, surfaceContainerHighest = p.quiet, error = p.danger
+        surfaceContainer = p.background, surfaceContainerLow = p.background, surfaceContainerHigh = p.background, surfaceContainerHighest = p.quiet, error = p.danger
     )
-    MaterialTheme(colorScheme = scheme) {
-        CompositionLocalProvider(LocalPalette provides p, LocalContentColor provides p.ink) {
+    MaterialTheme(colorScheme = scheme, typography = PerchType) {
+        CompositionLocalProvider(LocalPalette provides p, LocalContentColor provides p.ink, LocalTextStyle provides PerchType.bodyLarge) {
             Column(
                 Modifier.fillMaxSize().background(p.background).windowInsetsPadding(WindowInsets.safeDrawing),
                 content = content

@@ -33,7 +33,7 @@ object ResumeNotifier {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val notification = NotificationCompat.Builder(context, PerchApp.CHANNEL_ALERTS_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(reason.title)
             .setContentText(reason.text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(reason.text))

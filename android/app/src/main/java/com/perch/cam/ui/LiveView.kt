@@ -16,7 +16,15 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
@@ -54,7 +62,11 @@ fun <T> StateFlow<T>.whileVisible(): State<T> {
 
 /** One camera's live picture. [fill] crops it to the space; otherwise all of it shows. */
 @Composable
-fun LiveView(link: CameraLink, state: LinkState, modifier: Modifier = Modifier, fill: Boolean = true, onLive: (Boolean) -> Unit = {}) {
+fun LiveView(
+    link: CameraLink, state: LinkState, modifier: Modifier = Modifier, fill: Boolean = true, corner: Dp = 0.dp,
+    onLive: (Boolean) -> Unit = {}, overlay: @Composable BoxScope.() -> Unit = {}
+) {
+    val around = palette.background
     val context = LocalContext.current
     val renderer = remember(link) {
         SurfaceViewRenderer(context).apply {
@@ -76,7 +88,9 @@ fun LiveView(link: CameraLink, state: LinkState, modifier: Modifier = Modifier, 
     LaunchedEffect(online, problem) { onLive(online && problem == null) }
 
     Box(modifier.clipToBounds().background(Color.Black), contentAlignment = Alignment.Center) {
-        AndroidView(
+        // Without cropping, this box is exactly as large as the picture, and so is what lies over it.
+        Box(if (fill) Modifier.fillMaxSize() else Modifier) {
+          AndroidView(
             factory = { renderer },
             update = {
                 it.setScalingType(
@@ -84,7 +98,9 @@ fun LiveView(link: CameraLink, state: LinkState, modifier: Modifier = Modifier, 
                 )
             },
             modifier = if (fill) Modifier.fillMaxSize() else Modifier
-        )
+          )
+          if (online && problem == null) overlay()
+        }
         val message = when (state) {
             LinkState.Connecting -> "Connecting"
             LinkState.Unreachable -> "Can't reach ${link.name}.\nPerch keeps trying."
@@ -92,9 +108,14 @@ fun LiveView(link: CameraLink, state: LinkState, modifier: Modifier = Modifier, 
             is LinkState.Online -> problem
         }
         if (message != null) {
-            Box(Modifier.fillMaxSize().background(Color(0xFF1C1C1C)), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().background(Color(0xFF191B1A)), contentAlignment = Alignment.Center) {
                 Text(message, Modifier.padding(16.dp), color = Color(0xFFCFCFCF), fontSize = 15.sp, lineHeight = 21.sp, textAlign = TextAlign.Center)
             }
+        }
+        // Video has its own layer that cannot be cut, so the corners are painted over it.
+        if (corner > 0.dp) Canvas(Modifier.fillMaxSize()) {
+            val round = Path().apply { addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(corner.toPx()))) }
+            clipPath(round, ClipOp.Difference) { drawRect(around) }
         }
     }
 }

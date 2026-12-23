@@ -34,6 +34,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +65,8 @@ fun ClipScreen(links: List<CameraLink>, events: List<CameraEvent>, first: Camera
     Screen(video = true) {
         KeepScreenOn()
         val context = LocalContext.current
+        val voice = rememberVoicePlayer()
+        val voiceScope = rememberCoroutineScope()
         val playable = remember(events) { events.filter { it.kind != EventKind.SYSTEM } } // newest first
         var index by remember { mutableIntStateOf(playable.indexOfFirst { it.key == first.key }.coerceAtLeast(0)) }
         val listed = playable[index]
@@ -135,6 +138,20 @@ fun ClipScreen(links: List<CameraLink>, events: List<CameraEvent>, first: Camera
                 if (event.clipBackedUp && event.driveFileId != null) "Saved to Drive" else if (event.clipState == ClipState.READY) "On the camera phone" else "",
                 Modifier.weight(1f), color = palette.muted, fontSize = 15.sp
             )
+            if (event.kind == EventKind.MESSAGE && link != null) {
+                val playing = voice.playing == event.key
+                QuietButton(if (playing) "Stop" else "Hear message") {
+                    if (playing) voice.stop() else voiceScope.launch {
+                        try {
+                            voice.play(event.key, link.client.visitorMessage(event.id))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "The message can't be played now.", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
             if (event.clipState == ClipState.READY) QuietButton("Download") {
                 save.launch("${link?.name ?: "Camera"} ${clockTime(context, event.timestamp)}.mp4".replace(Regex("[\\\\/:*?\"<>|]"), "-"))
             } else event.driveFileId?.takeIf { event.clipState == ClipState.DRIVE_ONLY }?.let { id ->

@@ -35,12 +35,11 @@ object BootPolicy {
         action: String?,
         autoStartOnBoot: Boolean,
         isCamera: Boolean,
-        continuousRecording: Boolean,
         hasCameraPermission: Boolean,
         sdkInt: Int
     ): BootDecision = when {
         action !in TRIGGER_ACTIONS -> BootDecision.IGNORE
-        !isCamera || !autoStartOnBoot || !continuousRecording -> BootDecision.IGNORE
+        !isCamera || !autoStartOnBoot -> BootDecision.IGNORE
         !hasCameraPermission -> BootDecision.ASK_FOR_PERMISSION
         sdkInt < SDK_BACKGROUND_FGS_RESTRICTED -> BootDecision.START_SERVICE
         else -> BootDecision.ASK_TO_RESUME

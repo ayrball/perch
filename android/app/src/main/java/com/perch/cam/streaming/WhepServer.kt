@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageProxy
+import com.perch.cam.camera.Brightening
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +21,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
 import org.webrtc.PeerConnection
 import org.webrtc.SessionDescription
 import org.webrtc.VideoFrame
@@ -41,8 +44,16 @@ class BadOfferException(message: String) : IOException(message)
  * Serves live video straight from the phone: each viewer sends a WebRTC offer (WHEP) and gets the
  * camera over its own peer connection, so no media server is needed. All viewers share one video
  * source, and frames are only converted while somebody is watching.
+ *
+ * Sound uses a connection of its own: an offer with only audio. It exists while a viewer listens or
+ * talks, so the microphone is never open for somebody who only watches.
  */
-class WhepServer(context: Context, private val maxViewers: Int = MAX_VIEWERS) : FrameSink {
+class WhepServer(
+    context: Context,
+    private val maxViewers: Int = MAX_VIEWERS,
+    /** Whether viewers may hear this phone's microphone now. */
+    private val micAllowed: () -> Boolean = { false }
+) : FrameSink {
 
     private val tag = "Perch:WhepServer"
     private val appContext = context.applicationContext
@@ -51,7 +62,7 @@ class WhepServer(context: Context, private val maxViewers: Int = MAX_VIEWERS) : 
     private val converter = I420Converter()
     private val limiter = FrameRateLimiter(StreamConfig.DEFAULT_FPS)
 
-    private class Viewer(val pc: PeerConnection) {
+    private class Viewer(val pc: PeerConnection, val isCall: Boolean) {
         @Volatile var connected = false
         /** While the offer is being answered nothing else may dispose the connection. */
         var negotiating = true
@@ -62,6 +73,8 @@ class WhepServer(context: Context, private val maxViewers: Int = MAX_VIEWERS) : 
     // Guarded by [mutex].
     private val viewers = LinkedHashMap<String, Viewer>()
     private var track: VideoTrack? = null
+    private var microphone: AudioTrack? = null
+    private var microphoneSource: AudioSource? = null
     private var released = false
 
     // Guarded by [frameLock]: the camera thread must never feed a source that is being disposed.
@@ -71,14 +84,23 @@ class WhepServer(context: Context, private val maxViewers: Int = MAX_VIEWERS) : 
     private val _viewerCount = MutableStateFlow(0)
     val viewerCount: StateFlow<Int> = _viewerCount.asStateFlow()
 
+    private val _callCount = MutableStateFlow(0)
+    /** Viewers who listen or talk now. */
+    val callCount: StateFlow<Int> = _callCount.asStateFlow()
+
+    private fun count() {
+        _viewerCount.value = viewers.values.count { !it.isCall }
+        _callCount.value = viewers.values.count { it.isCall }
+    }
+
     fun setFrameRateLimit(fps: Int) = limiter.setFps(fps)
 
-    override fun onFrame(image: ImageProxy) {
+    override fun onFrame(image: ImageProxy, brighten: Brightening?) {
         if (_viewerCount.value == 0) return
         val now = SystemClock.elapsedRealtimeNanos()
         if (!limiter.accept(now)) return
         val buffer = try {
-            converter.convert(image)
+            converter.convert(image, brighten)
         } catch (e: Exception) {
             Log.w(tag, "Dropping frame: conversion failed", e)
             return
@@ -99,10 +121,11 @@ class WhepServer(context: Context, private val maxViewers: Int = MAX_VIEWERS) : 
     suspend fun open(offerSdp: String): WhepAnswer {
         val id = UUID.randomUUID().toString()
         val gathered = CompletableDeferred<Unit>()
+        val isCall = "m=audio" in offerSdp && "m=video" !in offerSdp
 
         val viewer = mutex.withLock {
             if (released) throw IOException("The camera is stopping")
-            if (viewers.size >= maxViewers) throw TooManyViewersException()
+            if (viewers.values.count { it.isCall == isCall } >= (if (isCall) MAX_CALLS else maxViewers)) throw TooManyViewersException()
             val factory = PeerFactory.get(appContext)
             val rtcConfig = PeerConnection.RTCConfiguration(emptyList()).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
@@ -110,9 +133,9 @@ class WhepServer(context: Context, private val maxViewers: Int = MAX_VIEWERS) : 
             }
             val pc = factory.createPeerConnection(rtcConfig, observerFor(id, gathered))
                 ?: throw IOException("Could not create peer connection")
-            Viewer(pc).also {
+            Viewer(pc, isCall).also {
                 viewers[id] = it
-                _viewerCount.value = viewers.size
+                count()
             }
         }
 
@@ -125,7 +148,8 @@ class WhepServer(context: Context, private val maxViewers: Int = MAX_VIEWERS) : 
             // Added after the offer, the track attaches to the viewer's receive-only video section.
             mutex.withLock {
                 if (released || viewers[id] !== viewer) throw IOException("The camera is stopping")
-                viewer.pc.addTrack(sharedTrack(), listOf("perch"))
+                if (!isCall) viewer.pc.addTrack(sharedTrack(), listOf("perch"))
+                else if (micAllowed()) viewer.pc.addTrack(sharedMicrophone(), listOf("perch"))
             }
             viewer.pc.setLocalDescriptionSuspend(viewer.pc.createAnswerSuspend())
             // Non-trickle: the answer carries every address this phone can be reached on.
@@ -160,16 +184,22 @@ class WhepServer(context: Context, private val maxViewers: Int = MAX_VIEWERS) : 
     /** Ends a session. Returns false when there is no such session. */
     suspend fun close(id: String): Boolean = mutex.withLock {
         val viewer = viewers.remove(id) ?: return@withLock false
-        _viewerCount.value = viewers.size
+        count()
         viewer.graceJob?.cancel()
         if (viewer.negotiating) viewer.closeRequested = true else runCatching { viewer.pc.dispose() }
-        Log.d(tag, "Viewer left, ${viewers.size} watching")
+        if (viewers.values.none { it.isCall }) closeMicrophone()
+        Log.d(tag, "Viewer left, ${viewers.size} connected")
         true
     }
 
     /** Ends every session, e.g. when the access token changes. */
     suspend fun closeAll() {
         mutex.withLock { viewers.keys.toList() }.forEach { close(it) }
+    }
+
+    /** Ends live sound only. */
+    suspend fun closeCalls() {
+        mutex.withLock { viewers.filterValues { it.isCall }.keys.toList() }.forEach { close(it) }
     }
 
     /** Frees all native memory. Call after the camera stopped handing out frames. */
@@ -180,12 +210,27 @@ class WhepServer(context: Context, private val maxViewers: Int = MAX_VIEWERS) : 
         mutex.withLock {
             runCatching { track?.dispose() }
             track = null
+            closeMicrophone()
             synchronized(frameLock) {
                 runCatching { source?.dispose() }
                 source = null
             }
         }
         converter.release()
+    }
+
+    private fun sharedMicrophone(): AudioTrack = microphone ?: run {
+        val factory = PeerFactory.get(appContext)
+        val created = factory.createAudioSource(speechConstraints())
+        microphoneSource = created
+        factory.createAudioTrack("perch-mic", created).also { microphone = it }
+    }
+
+    private fun closeMicrophone() {
+        runCatching { microphone?.dispose() }
+        microphone = null
+        runCatching { microphoneSource?.dispose() }
+        microphoneSource = null
     }
 
     private fun sharedTrack(): VideoTrack = track ?: run {
@@ -236,6 +281,7 @@ class WhepServer(context: Context, private val maxViewers: Int = MAX_VIEWERS) : 
     companion object {
         /** Each viewer costs one video encode, which is what an old phone runs out of first. */
         const val MAX_VIEWERS = 4
+        const val MAX_CALLS = 2
         private const val MAX_BITRATE_BPS = 2_000_000
         private const val ICE_GATHER_TIMEOUT_MS = 2_000L
         private const val CONNECT_TIMEOUT_MS = 15_000L

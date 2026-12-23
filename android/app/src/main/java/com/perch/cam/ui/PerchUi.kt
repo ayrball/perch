@@ -19,7 +19,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.PhoneRole
+import com.perch.cam.data.ViewerAlerts
 import com.perch.cam.data.ViewerMode
+import com.perch.cam.util.PermissionHelper
+import com.perch.cam.viewer.ViewerAlertService
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.Manifest
 import com.perch.cam.service.RecordingService
 import com.perch.cam.streaming.StreamState
 import com.perch.cam.viewer.CameraEvent
@@ -35,9 +41,13 @@ private sealed interface Page {
     object AddCamera : Page
     object OwnClips : Page
     data class CameraSettings(val id: String) : Page
+    data class Messages(val id: String) : Page
     data class Live(val id: String) : Page
     data class Clip(val events: List<CameraEvent>, val event: CameraEvent) : Page
 }
+
+/** Which camera a tapped alert is about. [day] shows what happened instead of the live picture. */
+data class OpenCamera(val id: String, val day: Boolean)
 
 /** What the screens need from the activity. */
 class PhoneActions(
@@ -54,6 +64,8 @@ fun PerchUi(
     hasCamera: Boolean,
     openSettings: Boolean,
     onSettingsOpened: () -> Unit,
+    openCamera: OpenCamera?,
+    onCameraOpened: () -> Unit,
     appScope: CoroutineScope,
     actions: PhoneActions
 ) {
@@ -75,6 +87,21 @@ fun PerchUi(
         }
     }
 
+    LaunchedEffect(openCamera, role) {
+        if (openCamera == null || role != PhoneRole.VIEWER) return@LaunchedEffect
+        pages.clear()
+        if (openCamera.day) prefs.updateSettings { it.copy(viewerMode = ViewerMode.DAY) } else pages.add(Page.Live(openCamera.id))
+        onCameraOpened()
+    }
+
+    val alerts by remember { prefs.settingsFlow.map { it.viewerAlerts } }.collectAsState(prefs.settingsFlow.value.viewerAlerts)
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(role, cameras.isEmpty(), alerts) {
+        if (role != PhoneRole.VIEWER || cameras.isEmpty() || alerts == ViewerAlerts.OFF) return@LaunchedEffect
+        if (!PermissionHelper.hasNotificationPermission(context)) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        ViewerAlertService.startIfWanted(context)
+    }
+
     val becomeCamera = {
         prefs.becomeCamera(Build.MODEL ?: "Camera")
         actions.startCamera()
@@ -91,6 +118,9 @@ fun PerchUi(
             when (val page = pages.lastOrNull()) {
                 Page.Settings -> CameraSettingsScreen(
                     prefs, service?.cameraEngine?.engineState?.collectAsState()?.value?.streamState ?: StreamState.IDLE,
+                    supported = service?.cameraEngine?.engineState?.collectAsState()?.value?.supportedQualities.orEmpty().map { it.label },
+                    onMicrophone = { service?.onMicrophoneAllowed() },
+                    onMessages = { pages.add(Page.Messages(own.id)) },
                     onBecomeViewer = {
                         actions.stopCamera()
                         prefs.updateSettings { it.copy(role = PhoneRole.VIEWER, controlServerEnabled = false) }
@@ -98,6 +128,7 @@ fun PerchUi(
                     onBack = back
                 )
                 Page.ShowCode -> ShowCodeScreen(prefs, back)
+                is Page.Messages -> MessagesScreen(own, back)
                 Page.OwnClips -> Screen {
                     TopBar("Clips", back)
                     DayView(listOf(own), live = false) { all, e -> pages.add(Page.Clip(all, e)) }
@@ -116,13 +147,14 @@ fun PerchUi(
 
         PhoneRole.VIEWER -> when (val page = pages.lastOrNull()) {
             Page.Settings -> ViewerSettingsScreen(
-                links, { pages.add(Page.CameraSettings(it.id)) }, { pages.add(Page.AddCamera) }, becomeCamera, back
+                prefs, links, { pages.add(Page.CameraSettings(it.id)) }, { pages.add(Page.AddCamera) }, becomeCamera, back
             )
             Page.AddCamera -> AddCameraScreen({ store.add(it); back() }, back)
             is Page.CameraSettings -> links.firstOrNull { it.id == page.id }
-                ?.let { RemoteSettingsScreen(it, onRemove = { back(); store.remove(page.id) }, onBack = back) }
+                ?.let { RemoteSettingsScreen(it, { pages.add(Page.Messages(page.id)) }, onRemove = { back(); store.remove(page.id) }, onBack = back) }
                 ?: LaunchedEffect(page) { back() }
-            is Page.Live -> links.firstOrNull { it.id == page.id }?.let { LiveScreen(it, back) } ?: LaunchedEffect(page) { back() }
+            is Page.Messages -> links.firstOrNull { it.id == page.id }?.let { MessagesScreen(it, back) } ?: LaunchedEffect(page) { back() }
+            is Page.Live -> links.firstOrNull { it.id == page.id }?.let { LiveScreen(it, { pages.add(Page.CameraSettings(page.id)) }, back) } ?: LaunchedEffect(page) { back() }
             is Page.Clip -> ClipScreen(links, page.events, page.event, appScope, back)
             else -> if (links.isEmpty()) NoCameras({ pages.add(Page.AddCamera) }) {
                 prefs.updateSettings { it.copy(role = PhoneRole.UNSET) }
@@ -146,7 +178,7 @@ private fun ViewerHome(prefs: PerchPreferences, links: List<CameraLink>, open: (
     Screen(video = s.viewerMode == ViewerMode.WALL) {
         when (s.viewerMode) {
             ViewerMode.WALL -> Wall(links) { open(Page.Live(it.id)) }
-            ViewerMode.DAY -> DayView(links, live = true) { all, e -> open(Page.Clip(all, e)) }
+            ViewerMode.DAY -> DayView(links, live = true, onLive = { open(Page.Live(it.id)) }) { all, e -> open(Page.Clip(all, e)) }
         }
         ModeBar(s.viewerMode, { m -> prefs.updateSettings { it.copy(viewerMode = m) } }, { open(Page.Settings) })
     }

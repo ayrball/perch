@@ -15,6 +15,11 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
+        // -Pphones leaves out the libraries that only emulators need, for a much smaller file.
+        ndk {
+            abiFilters += if (project.hasProperty("phones")) listOf("arm64-v8a", "armeabi-v7a") else listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
@@ -100,10 +105,8 @@ dependencies {
     implementation(libs.androidx.camera.video)
     implementation(libs.androidx.camera.view)
 
+    // Finds people, pets and vehicles on the phone
     implementation(libs.mediapipe.tasks.vision)
-
-    // ML Kit Face Detection
-    implementation(libs.google.mlkit.face.detection)
 
     // WorkManager (Background Cloud Backup)
     implementation(libs.androidx.work.runtime.ktx)

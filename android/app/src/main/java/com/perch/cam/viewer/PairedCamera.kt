@@ -1,6 +1,6 @@
 package com.perch.cam.viewer
 
-import com.perch.cam.control.RemoteSettingsChange
+import com.perch.cam.control.RemoteSettings
 import com.perch.cam.util.MiniJson
 import java.util.Base64
 
@@ -49,7 +49,7 @@ object PairingCode {
         val port = (m["port"] as? Long)?.takeIf { it in 1..65535 }?.toInt() ?: return null
         val hosts = (m["hosts"] as? List<*>)?.map { h -> (h as? String)?.takeIf(::isHost) ?: return null }.orEmpty()
         if (hosts.isEmpty() || hosts.size > 8) return null
-        val name = (m["name"] as? String)?.let(RemoteSettingsChange::cleanName) ?: "Camera"
+        val name = (m["name"] as? String)?.let(RemoteSettings::cleanName) ?: "Camera"
         return PairedCamera(id, name, port, token, hosts.distinct())
     }
 

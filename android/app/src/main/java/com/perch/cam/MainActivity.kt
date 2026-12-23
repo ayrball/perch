@@ -19,6 +19,7 @@ import androidx.lifecycle.lifecycleScope
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.PhoneRole
 import com.perch.cam.service.RecordingService
+import com.perch.cam.ui.OpenCamera
 import com.perch.cam.ui.PerchUi
 import com.perch.cam.ui.PhoneActions
 import com.perch.cam.util.PermissionHelper
@@ -66,15 +67,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Set when an alert is tapped: the camera, and whether to show its day instead of its picture.
+    private val openCameraRequest = mutableStateOf<OpenCamera?>(null)
+
+    private fun readRequest(intent: Intent) {
+        if (intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) openSettingsRequest.value = true
+        intent.getStringExtra(EXTRA_CAMERA_ID)?.let { openCameraRequest.value = OpenCamera(it, intent.getBooleanExtra(EXTRA_SHOW_DAY, false)) }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) openSettingsRequest.value = true
+        readRequest(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        openSettingsRequest.value = intent?.getBooleanExtra(EXTRA_OPEN_SETTINGS, false) == true
+        // After a rotation the same intent is still there, but it has been handled.
+        if (savedInstanceState == null) intent?.let(::readRequest)
 
         preferences = PerchPreferences(this)
         hasCamera.value = PermissionHelper.hasCameraPermission(this)
@@ -97,6 +107,8 @@ class MainActivity : ComponentActivity() {
                 hasCamera = hasCamera.value,
                 openSettings = openSettingsRequest.value,
                 onSettingsOpened = { openSettingsRequest.value = false },
+                openCamera = openCameraRequest.value,
+                onCameraOpened = { openCameraRequest.value = null },
                 appScope = lifecycleScope,
                 actions = actions
             )
@@ -105,11 +117,13 @@ class MainActivity : ComponentActivity() {
 
     private fun startCamera() {
         if (PermissionHelper.hasCameraPermission(this)) startAndBindRecordingService()
-        else requestPermissionLauncher.launch(PermissionHelper.REQUIRED_PERMISSIONS)
+        else requestPermissionLauncher.launch(PermissionHelper.SETUP_PERMISSIONS)
     }
 
     companion object {
         const val EXTRA_OPEN_SETTINGS = "com.perch.cam.extra.OPEN_SETTINGS"
+        const val EXTRA_CAMERA_ID = "com.perch.cam.extra.CAMERA_ID"
+        const val EXTRA_SHOW_DAY = "com.perch.cam.extra.SHOW_DAY"
     }
 
     private fun checkAndRequestBatteryOptimization() {

@@ -1,12 +1,17 @@
 package com.perch.cam.control
 
-import com.perch.cam.camera.FaceBox
+import com.perch.cam.camera.CameraEngine
+import com.perch.cam.detection.Box
+import com.perch.cam.detection.DetectedObject
+import com.perch.cam.detection.ObjectKind
+import com.perch.cam.voice.MessageStore
+import com.perch.cam.voice.SavedMessage
+import java.io.File
 import com.perch.cam.data.AlertEvent
 import com.perch.cam.data.AlertType
 import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.RecordMode
 import com.perch.cam.data.RecordingItem
-import com.perch.cam.data.VideoQuality
 import com.perch.cam.streaming.BadOfferException
 import com.perch.cam.streaming.TooManyViewersException
 import com.perch.cam.streaming.WhepAnswer
@@ -25,7 +30,14 @@ class FakeBackend : ControlBackend {
     var sirenSeconds: Int? = null
     var sirenStops = 0
     var flips = 0
-    var currentQuality = "1080p"
+    var zoom = 1f
+    var exposure = 0
+    var focus: Pair<Float, Float>? = null
+    var fixedFocus = false
+    var restarts = 0
+    val said = mutableListOf<SavedMessage>()
+    val store = MessageStore(File(System.getProperty("java.io.tmpdir"), "perch-test-${System.nanoTime()}").apply { deleteOnExit() })
+    var visitorAudio: File? = null
     var lastEventLimit = -1
 
     override suspend fun status() = StatusSnapshot(
@@ -44,11 +56,22 @@ class FakeBackend : ControlBackend {
         streaming = false,
         streamState = "IDLE",
         motion = false,
-        faceCount = 1,
-        faces = listOf(FaceBox(0.1f, 0.2f, 0.3f, 0.4f)),
+        objects = listOf(
+            DetectedObject(ObjectKind.PERSON, Box(0.1f, 0.2f, 0.3f, 0.4f), 0.9f),
+            DetectedObject(ObjectKind.VEHICLE, Box(0.5f, 0.5f, 0.3f, 0.4f), 0.9f)
+        ),
         flashlight = flashlight,
         camera = "back",
-        videoQuality = currentQuality,
+        videoQuality = perchSettings.videoQuality.label,
+        supportedQualities = listOf("720p", "1080p"),
+        paused = !perchSettings.continuousRecording,
+        night = false,
+        zoom = zoom,
+        exposure = exposure,
+        limits = CameraEngine.Limits(1f, 8f, -12, 12, true),
+        canHear = true,
+        inCall = false,
+        speaking = false,
         throttled = false,
         sirenActive = sirenSeconds != null,
         battery = BatteryInfo(92, true, 33.4f),
@@ -70,8 +93,8 @@ class FakeBackend : ControlBackend {
     override suspend fun clips(from: Long, to: Long) = clipList
     override suspend fun clip(id: Long) = clipList.firstOrNull { it.id == id }
     override fun currentClipStart(): Long? = null
-    override fun settings() = RemoteSettings.from(perchSettings)
-    override fun updateSettings(change: RemoteSettingsChange) { perchSettings = change.applyTo(perchSettings) }
+    override fun settings() = RemoteSettings(perchSettings, micAllowed = true, driveConnected = false)
+    override fun updateSettings(change: (PerchSettings) -> PerchSettings) { perchSettings = change(perchSettings) }
     override suspend fun openLive(offerSdp: String) = openLiveResult()
     override suspend fun closeLive(sessionId: String) = (sessionId == "s1").also { if (it) closedSessions.add(sessionId) }
 
@@ -84,7 +107,16 @@ class FakeBackend : ControlBackend {
     override fun startSiren(seconds: Int) { sirenSeconds = seconds }
     override fun stopSiren() { sirenStops++; sirenSeconds = null }
     override fun flipCamera() { flips++ }
-    override fun setQuality(quality: VideoQuality) { currentQuality = quality.label }
+    override fun adjustCamera(zoom: Float?, exposure: Int?) { zoom?.let { this.zoom = it }; exposure?.let { this.exposure = it } }
+    override fun focusAt(x: Float, y: Float): Boolean { focus = x to y; return !fixedFocus }
+    override fun restartCamera() { restarts++ }
+    override fun messages() = store.all()
+    override fun addTextMessage(text: String) = store.addText(text)
+    override fun addVoiceMessage(name: String, audio: ByteArray, seconds: Int) = store.addVoice(name, audio, seconds)
+    override fun removeMessage(id: String) = store.remove(id)
+    override fun messageAudio(id: String) = store.audio(id)
+    override fun play(message: SavedMessage) { said += message }
+    override fun visitorMessage(event: AlertEvent) = visitorAudio
 }
 
 class ControlApiTest {
@@ -142,9 +174,11 @@ class ControlApiTest {
         assertNull(backup["quotaTotalBytes"])
         assertTrue(backup.containsKey("quotaTotalBytes"))
         @Suppress("UNCHECKED_CAST")
-        val faces = status["faces"] as List<Map<String, Any?>>
-        assertEquals(1, faces.size)
-        assertNotNull(faces[0]["w"])
+        val objects = status["objects"] as List<Map<String, Any?>>
+        assertEquals(1L, status["people"])
+        assertEquals(listOf("person", "vehicle"), objects.map { it["kind"] })
+        assertNotNull(objects[0]["w"])
+        assertEquals(8.0, ((status["limits"] as Map<*, *>)["maxZoom"] as Number).toDouble(), 0.0)
     }
 
     @Test
@@ -199,15 +233,68 @@ class ControlApiTest {
     }
 
     @Test
-    fun flipAndQualityValidateInput() {
+    fun theCameraCanBeFlippedRestartedAndPaused() {
         assertEquals(200, call("POST", "/api/camera/flip").status)
         assertEquals(1, backend.flips)
 
-        assertEquals(200, call("POST", "/api/quality", """{"quality":"720p"}""").status)
-        assertEquals("720p", backend.currentQuality)
-        assertEquals(400, call("POST", "/api/quality", """{"quality":"8K"}""").status)
-        assertEquals(400, call("POST", "/api/quality", "{}").status)
-        assertEquals("720p", backend.currentQuality)
+        assertEquals(200, call("POST", "/api/camera/restart").status)
+        assertEquals(1, backend.restarts)
+        assertEquals(true, json(call("POST", "/api/recording", """{"on":false}"""))["paused"])
+        assertEquals(400, call("POST", "/api/recording", "{}").status)
+        assertEquals(false, json(call("POST", "/api/recording", """{"on":true}"""))["paused"])
+    }
+
+    @Test
+    fun zoomExposureAndFocusTakeAnySubset() {
+        assertEquals(200, call("POST", "/api/camera", """{"zoom":2.5}""").status)
+        assertEquals(200, call("POST", "/api/camera", """{"exposure":-3,"focus":{"x":0.25,"y":1}}""").status)
+        assertEquals(2.5f, backend.zoom)
+        assertEquals(-3, backend.exposure)
+        assertEquals(0.25f to 1f, backend.focus)
+        for (bad in listOf("""{"zoom":"2"}""", """{"focus":{"x":2,"y":0}}""", """{"focus":5}""", "[]")) {
+            assertEquals(bad, 400, call("POST", "/api/camera", bad).status)
+        }
+        backend.fixedFocus = true
+        assertEquals(409, call("POST", "/api/camera", """{"focus":{"x":0.5,"y":0.5}}""").status)
+    }
+
+    @Test
+    fun messagesCanBeStoredPlayedAndDeleted() {
+        val added = call("POST", "/api/messages", """{"text":" The gate is open. "}""")
+        assertEquals(201, added.status)
+        val id = json(added)["id"] as String
+        assertEquals("The gate is open.", json(added)["text"])
+        assertEquals(200, call("POST", "/api/messages/$id/play").status)
+        assertEquals(id, backend.said.single().id)
+        assertEquals(404, call("GET", "/api/messages/$id/audio").status) // a text has no recording
+        assertEquals(200, call("DELETE", "/api/messages/$id").status)
+        assertEquals(404, call("POST", "/api/messages/$id/play").status)
+
+        val audio = ByteArray(200).also { "ftyp".toByteArray().copyInto(it, 4) }
+        val encoded = java.util.Base64.getEncoder().encodeToString(audio)
+        val voice = json(call("POST", "/api/messages", """{"name":"Come in","seconds":3,"audio":"$encoded"}"""))
+        assertNull(voice["text"])
+        assertEquals(200L, call("GET", "/api/messages/${voice["id"]}/audio").file!!.length())
+        for (bad in listOf("""{"text":""}""", """{"audio":"%%%"}""", """{"audio":"AAAA"}""", """{"text":"${"x".repeat(301)}"}""")) {
+            assertEquals(bad.take(20), 400, call("POST", "/api/messages", bad).status)
+        }
+        assertEquals(404, call("GET", "/api/messages/..%2F..%2Fsecret/audio").status)
+    }
+
+    @Test
+    fun sayingSomethingOnceStoresNothing() {
+        val before = backend.messages().size
+        assertEquals(200, call("POST", "/api/say", """{"text":"Hello"}""").status)
+        assertEquals("Hello", backend.said.single().text)
+        assertEquals(400, call("POST", "/api/say", """{"text":"  "}""").status)
+        assertEquals(before, backend.messages().size)
+    }
+
+    @Test
+    fun aVisitorsMessageIsPlayedByItsEvent() {
+        assertEquals(404, call("GET", "/api/events/7/audio").status)
+        backend.visitorAudio = File.createTempFile("visitor", ".m4a").apply { deleteOnExit() }
+        assertEquals("audio/mp4", call("GET", "/api/events/7/audio").contentType)
     }
 
     @Test
@@ -274,7 +361,9 @@ class LiveClipAndSettingsRoutesTest {
     fun everyNewRouteNeedsTheToken() {
         for ((m, p) in listOf(
             "POST" to "/api/whep", "DELETE" to "/api/whep/s1", "GET" to "/api/settings", "POST" to "/api/settings",
-            "GET" to "/api/events/7/snapshot", "GET" to "/api/clips/1/video"
+            "GET" to "/api/events/7/snapshot", "GET" to "/api/clips/1/video", "GET" to "/api/events/stream", "GET" to "/api/events/7/audio",
+            "GET" to "/api/messages", "POST" to "/api/messages", "POST" to "/api/messages/hello/play", "POST" to "/api/say",
+            "POST" to "/api/camera", "POST" to "/api/recording"
         )) assertEquals("$m $p", 401, call(m, p, "v=0", auth = null).status)
         assertTrue(backend.closedSessions.isEmpty())
     }
@@ -293,6 +382,24 @@ class LiveClipAndSettingsRoutesTest {
         assertEquals(30, backend.perchSettings.driveKeepDays)
         assertEquals("Porch", backend.perchSettings.cameraName)
         assertEquals("secret", backend.perchSettings.controlToken)
+    }
+
+    @Test
+    fun everySettingSurvivesTheTripToAViewerAndBack() {
+        val start = PerchSettings(cameraName = "Porch")
+        val changed = start.copy(
+            cameraName = "Gate", recordMode = RecordMode.CONTINUOUS, motionDetectionEnabled = false, motionSensitivity = 0.4f, objectDetectionEnabled = false,
+            videoQuality = com.perch.cam.data.VideoQuality.UHD, nightMode = com.perch.cam.camera.NightMode.OFF, nightLight = true, driveKeepDays = 0, driveMaxGb = 25,
+            maxStorageGb = 64, alertsPeopleOnly = false, pushNotificationsEnabled = false, recordAudio = true, viewersCanHear = false, speakerVolume = 30,
+            greetingEnabled = true, greetingDelaySeconds = 5, greetingMessageId = "coming", takeMessages = true
+        )
+        val difference = RemoteSettings.difference(start, changed)
+        assertEquals("every field is in the fixture", RemoteSettings.FIELDS.map { it.name }.toSet(), difference.keys)
+        val sent = RemoteSettings.parse(MiniJson.parseObject(MiniJson.stringify(difference))!!) as RemoteSettings.Parsed.Valid
+        assertEquals(changed, sent.change(start))
+        val read = RemoteSettings.fromJson(MiniJson.parseObject(MiniJson.stringify(RemoteSettings(changed, true, true).toJsonMap()))!!)!!
+        assertEquals(changed, read.values)
+        assertTrue(read.micAllowed && read.driveConnected)
     }
 
     @Test

@@ -37,7 +37,9 @@ import com.perch.cam.backup.ConnectOutcome
 import com.perch.cam.backup.DriveApiHelper
 import com.perch.cam.backup.DriveConnector
 import com.perch.cam.control.RemoteSettings
-import com.perch.cam.control.RemoteSettingsChange
+import com.perch.cam.camera.NightMode
+import com.perch.cam.data.ViewerAlerts
+import com.perch.cam.voice.SavedMessage
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.RecordMode
@@ -48,7 +50,11 @@ import com.perch.cam.util.formatBytes
 import com.perch.cam.viewer.CameraHttpException
 import com.perch.cam.viewer.CameraLink
 import com.perch.cam.viewer.LinkState
+import com.perch.cam.voice.MessageStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -57,9 +63,18 @@ import kotlin.math.roundToInt
 /** Settings on a viewer phone: the cameras. */
 @Composable
 fun ViewerSettingsScreen(
-    links: List<CameraLink>, onCamera: (CameraLink) -> Unit, onAdd: () -> Unit, onBecomeCamera: () -> Unit, onBack: () -> Unit
+    prefs: PerchPreferences, links: List<CameraLink>, onCamera: (CameraLink) -> Unit, onAdd: () -> Unit, onBecomeCamera: () -> Unit, onBack: () -> Unit
 ) = Screen {
+    val context = LocalContext.current
+    val s by prefs.settingsFlow.collectAsState()
     var askCamera by remember { mutableStateOf(false) }
+    var allowed by remember { mutableStateOf(true) }
+    var unrestricted by remember { mutableStateOf(true) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> allowed = ok; if (!ok) openNotificationSettings(context) }
+    WhileVisible {
+        allowed = PermissionHelper.hasNotificationPermission(context) && NotificationManagerCompat.from(context).areNotificationsEnabled()
+        unrestricted = isUnrestricted(context)
+    }
     TopBar("Settings", onBack)
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
         GroupTitle("Cameras")
@@ -78,6 +93,21 @@ fun ViewerSettingsScreen(
             Line()
         }
         QuietButton("Add a camera", Modifier.padding(16.dp), onClick = onAdd)
+        GroupTitle("Alerts on this phone")
+        ChoiceRow(
+            "Tell me about", listOf(ViewerAlerts.ALL to "People and motion", ViewerAlerts.PEOPLE to "People only", ViewerAlerts.OFF to "Nothing"), s.viewerAlerts
+        ) { choice -> prefs.updateSettings { it.copy(viewerAlerts = choice) } }
+        Note("Visitor messages and camera problems are always included. Away from home, this needs Tailscale on both phones.", Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp))
+        if (s.viewerAlerts != ViewerAlerts.OFF && !allowed) {
+            Line()
+            ValueRow("Notifications", "Blocked. Allow") {
+                if (PermissionHelper.hasNotificationPermission(context)) openNotificationSettings(context) else ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (s.viewerAlerts != ViewerAlerts.OFF && !unrestricted) {
+            Line()
+            ValueRow("Battery saving", "Can delay alerts. Change") { askUnrestricted(context) }
+        }
         GroupTitle("This phone")
         ValueRow("Use it as", "Viewer") { askCamera = true }
         Spacer(Modifier.height(24.dp))
@@ -89,18 +119,21 @@ fun ViewerSettingsScreen(
 
 /** One camera's settings, changed from a viewer phone. */
 @Composable
-fun RemoteSettingsScreen(link: CameraLink, onRemove: () -> Unit, onBack: () -> Unit) = Screen {
+fun RemoteSettingsScreen(link: CameraLink, onMessages: () -> Unit, onRemove: () -> Unit, onBack: () -> Unit) = Screen {
     val state by link.state.whileVisible()
     val scope = rememberCoroutineScope()
     var settings by remember(link) { mutableStateOf<RemoteSettings?>(null) }
     var problem by remember(link) { mutableStateOf<String?>(null) }
     var askRemove by remember { mutableStateOf(false) }
+    var messages by remember(link) { mutableStateOf<List<SavedMessage>>(emptyList()) }
 
     WhileVisible(link) {
-        while (settings == null) {
+        while (true) {
             try {
                 settings = link.client.settings()
+                messages = link.client.messages()
                 problem = null
+                break
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -118,10 +151,10 @@ fun RemoteSettingsScreen(link: CameraLink, onRemove: () -> Unit, onBack: () -> U
         if (s == null) {
             if (problem == null) Note("Loading", Modifier.padding(16.dp))
         } else {
-            SharedSettings(s) { change ->
+            SharedSettings(s, (state as? LinkState.Online)?.status?.supportedQualities.orEmpty(), messages, onMessages) { wanted ->
                 scope.launch {
                     try {
-                        settings = link.client.changeSettings(change)
+                        settings = link.client.changeSettings(RemoteSettings.difference(s.values, wanted))
                         problem = null
                     } catch (e: CancellationException) {
                         throw e
@@ -131,13 +164,23 @@ fun RemoteSettingsScreen(link: CameraLink, onRemove: () -> Unit, onBack: () -> U
                     }
                 }
             }
-            ValueRow("Sound", if (s.recordAudio) "On" else "Off")
-            Line()
-            ValueRow("Google Drive", if (s.driveConnected) "Connected" else "Not connected")
-            Note("Change sound and Google Drive on the camera phone.", Modifier.padding(horizontal = 16.dp))
+            ValueRow("Account", if (s.driveConnected) "Connected" else "Not connected")
+            Note("Connect Google Drive on the camera phone.", Modifier.padding(horizontal = 16.dp))
         }
         (state as? LinkState.Online)?.status?.let {
             GroupTitle("Camera phone")
+            SwitchRow("Alerts on the camera phone too", settings?.values?.pushNotificationsEnabled == true) { on ->
+                scope.launch {
+                    try {
+                        settings = link.client.changeSettings(mapOf("cameraNotifications" to on))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        problem = "Not saved. Can't reach ${link.name}."
+                    }
+                }
+            }
+            Line()
             ValueRow("Battery", "${it.batteryPercent}%, ${it.batteryTemperature.roundToInt()} °C")
             Line()
             ValueRow("Clips on the phone", "${formatBytes(it.storageUsed)} of ${formatBytes(it.storageLimit)}")
@@ -151,80 +194,149 @@ fun RemoteSettingsScreen(link: CameraLink, onRemove: () -> Unit, onBack: () -> U
 
 /** The settings that a camera phone and its viewers can both change. */
 @Composable
-private fun SharedSettings(s: RemoteSettings, onChange: (RemoteSettingsChange) -> Unit) {
+private fun SharedSettings(
+    remote: RemoteSettings, supported: List<String>, messages: List<SavedMessage>, onMessages: () -> Unit, onChange: (PerchSettings) -> Unit
+) {
+    val s = remote.values
+    var askSound by remember { mutableStateOf(false) }
     TextRow(
-        "Name", s.cameraName, check = { if (RemoteSettingsChange.cleanName(it) == null) "Type a name" else null }
-    ) { onChange(RemoteSettingsChange(cameraName = RemoteSettingsChange.cleanName(it))) }
+        "Name", s.cameraName, check = { if (RemoteSettings.cleanName(it) == null) "Type a name" else null }
+    ) { name -> RemoteSettings.cleanName(name)?.let { onChange(s.copy(cameraName = it)) } }
+
     GroupTitle("Recording")
-    ChoiceRow("Save", listOf(RecordMode.MOTION to "Motion clips only", RecordMode.CONTINUOUS to "Everything"), s.recordMode) {
-        onChange(RemoteSettingsChange(recordMode = it))
+    ChoiceRow("Save", listOf(RecordMode.MOTION to "Motion clips only", RecordMode.CONTINUOUS to "Everything"), s.recordMode) { onChange(s.copy(recordMode = it)) }
+    Line()
+    val qualities = VideoQuality.entries.filter { supported.isEmpty() || it.label in supported || it == s.videoQuality }
+    ChoiceRow("Video quality", qualities.map { it to "${it.label}, ${megabytes(it)} MB a minute" }, s.videoQuality, shown = s.videoQuality.label) {
+        onChange(s.copy(videoQuality = it))
+    }
+    if (s.driveMaxGb > 0 && s.videoQuality > VideoQuality.FHD) Note(
+        "${s.videoQuality.label} fills ${s.driveMaxGb} GB in Google Drive after about ${playLength(s.driveMaxGb * 1_000L / megabytes(s.videoQuality))} of clips. Then the oldest are deleted.",
+        Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp)
+    )
+    Line()
+    ChoiceRow(
+        "Space for clips on the phone", listOf(2, 4, 8, 16, 32, 64).map { it to "$it GB" }, s.maxStorageGb, shown = "${s.maxStorageGb} GB"
+    ) { onChange(s.copy(maxStorageGb = it)) }
+
+    GroupTitle("What it notices")
+    SwitchRow("Motion", s.motionDetectionEnabled) { onChange(s.copy(motionDetectionEnabled = it)) }
+    if (s.motionDetectionEnabled) {
+        Line()
+        val levels = listOf(0.4f to "Low", 0.7f to "Medium", 0.9f to "High")
+        ChoiceRow("Sensitivity", levels, levels.minBy { abs(it.first - s.motionSensitivity) }.first) { onChange(s.copy(motionSensitivity = it)) }
+        Line()
+        SwitchRow("People, pets and vehicles", s.objectDetectionEnabled, "The camera phone works this out itself. No picture leaves it.") {
+            onChange(s.copy(objectDetectionEnabled = it))
+        }
+    }
+
+    GroupTitle("Night")
+    ChoiceRow("Night view", listOf(NightMode.AUTO to "Automatic", NightMode.ON to "Always on", NightMode.OFF to "Off"), s.nightMode) { onChange(s.copy(nightMode = it)) }
+    Line()
+    SwitchRow("Light for people", s.nightLight, "In the dark, the flashlight goes on while a person is in view.") { onChange(s.copy(nightLight = it)) }
+
+    GroupTitle("Greeting")
+    SwitchRow("Speak to people who stay", s.greetingEnabled) { onChange(s.copy(greetingEnabled = it)) }
+    if (s.greetingEnabled) {
+        Line()
+        val delays = listOf(5, 10, 15, 30, 60, 120)
+        ChoiceRow("After", delays.map { it to seconds(it) }, s.greetingDelaySeconds, shown = seconds(s.greetingDelaySeconds)) { onChange(s.copy(greetingDelaySeconds = it)) }
+        Line()
+        ChoiceRow("It says", messages.map { it.id to it.name }, s.greetingMessageId, shown = messages.firstOrNull { it.id == s.greetingMessageId }?.name ?: "Choose") {
+            onChange(s.copy(greetingMessageId = it))
+        }
+        Line()
+        SwitchRow(
+            "Visitors can leave a message", s.takeMessages,
+            if (remote.micAllowed) "After the greeting and a tone, it records for up to 30 seconds." else "Allow the microphone on the camera phone first."
+        ) { onChange(s.copy(takeMessages = it)) }
     }
     Line()
-    val levels = listOf(0.4f to "Low", 0.7f to "Medium", 0.9f to "High")
-    ChoiceRow("Motion sensitivity", levels, levels.minBy { abs(it.first - s.motionSensitivity) }.first) {
-        onChange(RemoteSettingsChange(motionSensitivity = it))
-    }
+    ValueRow("Stored messages", if (messages.isEmpty()) "Open" else "${messages.size}", onClick = onMessages)
+
+    GroupTitle("Sound")
+    if (!remote.micAllowed) Note("The microphone is not allowed on the camera phone, so it cannot send or record sound.", Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp), danger = true)
+    SwitchRow("Viewers can listen", s.viewersCanHear) { onChange(s.copy(viewersCanHear = it)) }
     Line()
-    ChoiceRow("Video quality", VideoQuality.entries.map { it to it.label }, s.videoQuality) { onChange(RemoteSettingsChange(videoQuality = it)) }
+    SwitchRow("Record sound in clips", s.recordAudio) { on -> if (on) askSound = true else onChange(s.copy(recordAudio = false)) }
     Line()
-    ChoiceRow("Alerts", listOf(true to "People only", false to "People and motion"), s.alertsPeopleOnly) {
-        onChange(RemoteSettingsChange(alertsPeopleOnly = it))
-    }
+    var volume by remember(s.speakerVolume) { mutableStateOf(s.speakerVolume.toFloat()) }
+    SliderRow("Speaker volume", volume, 10f..100f, "${volume.roundToInt()}%", onDone = { onChange(s.copy(speakerVolume = volume.roundToInt())) }) { volume = it }
+
     GroupTitle("Google Drive")
     ChoiceRow(
         "Delete clips after", listOf(7 to "7 days", 14 to "14 days", 30 to "30 days", 0 to "Never"), s.driveKeepDays,
         shown = if (s.driveKeepDays == 0) "Never" else "${s.driveKeepDays} days"
-    ) { onChange(RemoteSettingsChange(driveKeepDays = it)) }
+    ) { onChange(s.copy(driveKeepDays = it)) }
     Line()
     ChoiceRow(
         "Space limit", listOf(5 to "5 GB", 10 to "10 GB", 25 to "25 GB", 50 to "50 GB", 0 to "No limit"), s.driveMaxGb,
         shown = if (s.driveMaxGb == 0) "No limit" else "${s.driveMaxGb} GB"
-    ) { onChange(RemoteSettingsChange(driveMaxGb = it)) }
+    ) { onChange(s.copy(driveMaxGb = it)) }
     Line()
+
+    if (askSound) Confirm(
+        "Record sound?",
+        "In many places it is against the law to record people's conversations without their consent, even at home. Tell people that this camera records sound.",
+        "Record sound", { askSound = false }
+    ) { onChange(s.copy(recordAudio = true)) }
 }
+
+private fun megabytes(q: VideoQuality): Int = (q.bytesPerSegment(1) / 1_000_000).toInt()
+
+private fun seconds(s: Int): String = if (s < 60) "$s seconds" else if (s == 60) "1 minute" else "${s / 60} minutes"
+
+private fun playLength(minutes: Long): String = if (minutes < 120) "$minutes minutes" else "${minutes / 60} hours"
 
 /** Settings on the camera phone itself. */
 @SuppressLint("BatteryLife") // a camera that Android puts to sleep is not a camera
 @Composable
-fun CameraSettingsScreen(prefs: PerchPreferences, streamState: StreamState, onBecomeViewer: () -> Unit, onBack: () -> Unit) = Screen {
+fun CameraSettingsScreen(
+    prefs: PerchPreferences, streamState: StreamState, supported: List<String>, onMicrophone: () -> Unit, onMessages: () -> Unit,
+    onBecomeViewer: () -> Unit, onBack: () -> Unit
+) = Screen {
     val context = LocalContext.current
     val s by prefs.settingsFlow.collectAsState()
     var askViewer by remember { mutableStateOf(false) }
-    var askSound by remember { mutableStateOf(false) }
+    var micAllowed by remember { mutableStateOf(PermissionHelper.hasAudioPermission(context)) }
+    var messages by remember { mutableStateOf<List<SavedMessage>>(emptyList()) }
     var advanced by remember { mutableStateOf(false) }
     val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) prefs.updateSettings { it.copy(recordAudio = true) }
+        micAllowed = ok
+        if (ok) onMicrophone() else openAppSettings(context)
     }
     val used by remember { PerchApp.instance.database.recordingDao().getTotalStorageUsed() }.collectAsState(0L)
     var unrestricted by remember { mutableStateOf(true) }
     WhileVisible {
-        unrestricted = (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(context.packageName)
+        unrestricted = isUnrestricted(context)
+        micAllowed = PermissionHelper.hasAudioPermission(context)
+        messages = withContext(Dispatchers.IO) { MessageStore.of(context).all() }
     }
 
     TopBar("Settings", onBack)
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-        SharedSettings(RemoteSettings.from(s)) { change -> prefs.updateSettings(change::applyTo) }
+        if (!micAllowed) {
+            Note("Allow the microphone to hear visitors and talk with them.", Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+            MainButton("Allow microphone", Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) { microphone.launch(Manifest.permission.RECORD_AUDIO) }
+        }
+        SharedSettings(RemoteSettings(s, micAllowed, s.googleDriveConnected), supported, messages, onMessages) { wanted ->
+            // Only what was changed here: a viewer can change something else at the same moment.
+            when (val change = RemoteSettings.parse(RemoteSettings.difference(s, wanted))) {
+                is RemoteSettings.Parsed.Valid -> prefs.updateSettings(change.change)
+                is RemoteSettings.Parsed.Invalid -> Unit
+            }
+        }
         DriveSection(prefs, s)
 
         GroupTitle("This phone")
-        SwitchRow("Record sound", s.recordAudio) { on ->
-            if (on) askSound = true else prefs.updateSettings { it.copy(recordAudio = false) }
-        }
-        Line()
-        ChoiceRow(
-            "Space for clips", listOf(2, 4, 8, 16, 32, 64).map { it to "$it GB" }, s.maxStorageGb,
-            shown = "${formatBytes(used ?: 0)} of ${s.maxStorageGb} GB"
-        ) { gb -> prefs.updateSettings { it.copy(maxStorageGb = gb) } }
+        ValueRow("Clips on this phone", "${formatBytes(used ?: 0)} of ${s.maxStorageGb} GB")
         Note("When it is full, Perch deletes the oldest clips from this phone. Clips that are already in Drive go first.", Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp))
         Line()
         SwitchRow("Start after a restart", s.autoStartOnBoot) { on -> prefs.updateSettings { it.copy(autoStartOnBoot = on) } }
         if (!unrestricted) {
             Line()
-            ValueRow("Battery saving", "Can stop Perch") {
-                runCatching {
-                    context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}")))
-                }.onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } }
-            }
+            ValueRow("Battery saving", "Can stop Perch") { askUnrestricted(context) }
         }
         Line()
         ValueRow("Use it as", "Camera") { askViewer = true }
@@ -234,14 +346,6 @@ fun CameraSettingsScreen(prefs: PerchPreferences, streamState: StreamState, onBe
         Spacer(Modifier.height(24.dp))
     }
 
-    if (askSound) Confirm(
-        "Record sound?",
-        "In many places it is against the law to record people's conversations without their consent, even at home. Tell people that this camera records sound.",
-        "Record sound", { askSound = false }
-    ) {
-        if (PermissionHelper.hasAudioPermission(context)) prefs.updateSettings { it.copy(recordAudio = true) }
-        else microphone.launch(Manifest.permission.RECORD_AUDIO)
-    }
     if (askViewer) Confirm(
         "Stop being a camera?", "Recording stops. The clips stay on this phone and in Drive.", "Use as viewer", { askViewer = false }, onBecomeViewer
     )
@@ -326,14 +430,14 @@ private fun AdvancedSection(prefs: PerchPreferences, s: PerchSettings, streamSta
         prefs.updateSettings { it.copy(segmentDurationMinutes = m) }
     }
     Line()
-    SwitchRow("Notice motion", s.motionDetectionEnabled) { on -> prefs.updateSettings { it.copy(motionDetectionEnabled = on) } }
-    Line()
-    SwitchRow("Notice people", s.faceDetectionEnabled, "Perch sees a person when their face is visible.") { on ->
-        prefs.updateSettings { it.copy(faceDetectionEnabled = on) }
-    }
-    Line()
     SwitchRow("Show alerts on this phone", s.pushNotificationsEnabled) { on -> prefs.updateSettings { it.copy(pushNotificationsEnabled = on) } }
     Line()
+    if (s.pushNotificationsEnabled) {
+        ChoiceRow("Alerts on this phone", listOf(true to "People only", false to "People and motion"), s.alertsPeopleOnly) { v ->
+            prefs.updateSettings { it.copy(alertsPeopleOnly = v) }
+        }
+        Line()
+    }
     SwitchRow("Delete from phone after saving to Drive", s.deleteAfterUpload, "Viewers can then open those clips only in Google Drive.") { on ->
         prefs.updateSettings { it.copy(deleteAfterUpload = on) }
     }
@@ -363,5 +467,25 @@ private fun AdvancedSection(prefs: PerchPreferences, s: PerchSettings, streamSta
             transformation = PasswordVisualTransformation()
         ) { c -> prefs.updateSettings { it.copy(streamCredential = c) } }
         if (s.streamCredential.isBlank()) Note("Without a password, anyone on your network may be able to watch from that server.", Modifier.padding(horizontal = 16.dp), danger = true)
+    }
+}
+
+private fun isUnrestricted(context: Context): Boolean =
+    (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(context.packageName)
+
+@SuppressLint("BatteryLife") // a phone that sleeps through alerts is no use
+private fun askUnrestricted(context: Context) {
+    runCatching {
+        context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}")))
+    }.onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } }
+}
+
+private fun openAppSettings(context: Context) {
+    runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))) }
+}
+
+private fun openNotificationSettings(context: Context) {
+    runCatching {
+        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
     }
 }

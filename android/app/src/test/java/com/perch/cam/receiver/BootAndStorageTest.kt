@@ -13,11 +13,10 @@ class BootPolicyTest {
     private fun decide(
         action: String? = BootPolicy.ACTION_BOOT_COMPLETED,
         autoStart: Boolean = true,
-        continuous: Boolean = true,
         camera: Boolean = true,
         sdk: Int = 36,
         isCamera: Boolean = true
-    ) = BootPolicy.decide(action, autoStart, isCamera, continuous, camera, sdk)
+    ) = BootPolicy.decide(action, autoStart, isCamera, camera, sdk)
 
     @Test
     fun everyTriggerActionIsHandledAndNothingElse() {
@@ -43,7 +42,6 @@ class BootPolicyTest {
     @Test
     fun theUsersChoiceWins() {
         assertEquals(BootDecision.IGNORE, decide(autoStart = false))
-        assertEquals(BootDecision.IGNORE, decide(continuous = false))
         assertEquals(BootDecision.IGNORE, decide(autoStart = false, camera = false))
     }
 

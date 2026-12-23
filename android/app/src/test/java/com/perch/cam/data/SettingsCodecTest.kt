@@ -1,5 +1,7 @@
 package com.perch.cam.data
 
+import com.perch.cam.camera.NightMode
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -56,7 +58,19 @@ class SettingsCodecTest {
         wifiOnly = false,
         motionDetectionEnabled = false,
         motionSensitivity = 0.25f,
-        faceDetectionEnabled = false,
+        objectDetectionEnabled = false,
+        viewerAlerts = ViewerAlerts.PEOPLE,
+        zoom = 2.5f,
+        exposure = -3,
+        frontCamera = true,
+        nightMode = NightMode.ON,
+        nightLight = true,
+        viewersCanHear = false,
+        speakerVolume = 40,
+        greetingEnabled = true,
+        greetingDelaySeconds = 60,
+        greetingMessageId = "package",
+        takeMessages = true,
         pushNotificationsEnabled = false,
         streamingEnabled = true,
         streamWhipUrl = "http://10.0.0.2:8889/perch/whip",
@@ -164,7 +178,7 @@ class VideoQualityTest {
     @Test
     fun labelsRoundTrip() {
         for (q in VideoQuality.entries) assertEquals(q, VideoQuality.fromLabel(q.label))
-        assertEquals(listOf("720p", "1080p", "4K"), VideoQuality.labels)
+        assertEquals(listOf("720p", "1080p", "1440p", "4K"), VideoQuality.labels)
     }
 
     @Test

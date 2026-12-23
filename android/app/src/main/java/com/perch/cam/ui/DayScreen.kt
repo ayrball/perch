@@ -28,7 +28,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Pets
+import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Sensors
+import androidx.compose.material.icons.outlined.StopCircle
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import android.widget.Toast
+import kotlinx.coroutines.launch
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -94,7 +113,7 @@ private suspend fun load(links: List<CameraLink>, day: Day): DayEvents = corouti
 
 /** One large camera and what happened that day. [live] is off when the camera phone looks at itself. */
 @Composable
-fun ColumnScope.DayView(links: List<CameraLink>, live: Boolean, onOpen: (List<CameraEvent>, CameraEvent) -> Unit) {
+fun ColumnScope.DayView(links: List<CameraLink>, live: Boolean, onLive: (CameraLink) -> Unit = {}, onOpen: (List<CameraEvent>, CameraEvent) -> Unit) {
     var selectedId by rememberSaveable { mutableStateOf(links.first().id) }
     val selected = links.firstOrNull { it.id == selectedId } ?: links.first()
     var daysBack by rememberSaveable { mutableStateOf(0) }
@@ -129,21 +148,21 @@ fun ColumnScope.DayView(links: List<CameraLink>, live: Boolean, onOpen: (List<Ca
         Row(Modifier.weight(1f)) {
             Column(Modifier.weight(1f)) {
                 CameraPicker(links, selected, isLive) { selectedId = it.id }
-                LiveOf(selected, Modifier.weight(1f).fillMaxWidth()) { isLive = it }
+                LiveOf(selected, Modifier.weight(1f).fillMaxWidth().padding(start = 16.dp, bottom = 8.dp), { onLive(selected) }) { isLive = it }
             }
             events(Modifier.weight(1f).fillMaxHeight())
         }
     } else {
         CameraPicker(links, selected, isLive) { selectedId = it.id }
-        LiveOf(selected, Modifier.fillMaxWidth().aspectRatio(16f / 9f)) { isLive = it }
+        LiveOf(selected, Modifier.fillMaxWidth().padding(horizontal = 16.dp).aspectRatio(16f / 9f), { onLive(selected) }) { isLive = it }
         events(Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun LiveOf(link: CameraLink, modifier: Modifier, onLive: (Boolean) -> Unit) {
+private fun LiveOf(link: CameraLink, modifier: Modifier, onOpen: () -> Unit, onLive: (Boolean) -> Unit) {
     val state by link.state.whileVisible()
-    LiveView(link, state, modifier, onLive = onLive)
+    LiveView(link, state, modifier.clickable(onClickLabel = "Open ${link.name}", onClick = onOpen), corner = 18.dp, onLive = onLive)
 }
 
 @Composable
@@ -153,10 +172,10 @@ private fun CameraPicker(links: List<CameraLink>, selected: CameraLink, isLive: 
         Box(Modifier.weight(1f)) {
             Row(
                 Modifier.then(if (links.size > 1) Modifier.clickable(onClickLabel = "Choose a camera") { open = true } else Modifier)
-                    .heightIn(min = 52.dp).padding(horizontal = 16.dp),
+                    .heightIn(min = 56.dp).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(selected.name, fontSize = 20.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                Text(selected.name, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 if (links.size > 1) Icon(Icons.Outlined.ExpandMore, null, Modifier.padding(start = 4.dp))
             }
             DropdownMenu(open, { open = false }) {
@@ -171,8 +190,8 @@ private fun CameraPicker(links: List<CameraLink>, selected: CameraLink, isLive: 
 
 @Composable
 private fun DayHeader(title: String, canGoForward: Boolean, onBack: () -> Unit, onForward: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), fontSize = 17.sp, fontWeight = FontWeight.Medium)
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         IconButton(onBack) { Icon(Icons.Outlined.ChevronLeft, "Day before") }
         IconButton(onForward, enabled = canGoForward) { Icon(Icons.Outlined.ChevronRight, "Day after") }
     }
@@ -209,6 +228,17 @@ private fun HourBars(hours: List<Day.Hour>, modifier: Modifier) {
 @Composable
 private fun EventList(links: List<CameraLink>, loaded: DayEvents?, isToday: Boolean, onOpen: (List<CameraEvent>, CameraEvent) -> Unit) {
     val names = links.associateBy { it.id }
+    val player = rememberVoicePlayer()
+    var filter by rememberSaveable { mutableStateOf<EventKind?>(null) }
+    val kinds = EventKind.entries.filter { k -> k != EventKind.SYSTEM && loaded?.events.orEmpty().any { it.kind == k } }
+    val shown = loaded?.events.orEmpty().filter { filter !in kinds || it.kind == filter }
+    if (kinds.size > 1) Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp).selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Chip("All", filter !in kinds) { filter = null }
+        kinds.forEach { k -> Chip(k.plural(), filter == k) { filter = k } }
+    }
     LazyColumn(Modifier.fillMaxSize()) {
         if (loaded == null) {
             item { Note("Loading", Modifier.padding(16.dp)) }
@@ -220,34 +250,77 @@ private fun EventList(links: List<CameraLink>, loaded: DayEvents?, isToday: Bool
         if (loaded.events.isEmpty() && loaded.missing.size < links.size) item {
             Note(if (isToday) "Nothing has happened today." else "Nothing happened on this day.", Modifier.padding(16.dp))
         }
-        items(loaded.events, key = { it.key }) { e ->
-            EventRow(e, names[e.cameraId], showCamera = links.size > 1) { onOpen(loaded.events, e) }
+        items(shown, key = { it.key }) { e ->
+            EventRow(e, names[e.cameraId], showCamera = links.size > 1, player) { onOpen(shown, e) }
         }
     }
 }
 
-fun CameraEvent.label(): String = when (kind) {
-    EventKind.PERSON -> "Person"
+@Composable
+private fun Chip(text: String, on: Boolean, onClick: () -> Unit) = Box(
+    Modifier.heightIn(min = 40.dp).clip(CircleShape).background(if (on) palette.ink else palette.quiet)
+        .selectable(on, role = Role.RadioButton, onClick = onClick).padding(horizontal = 16.dp),
+    contentAlignment = Alignment.Center
+) { Text(text, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = if (on) palette.background else palette.ink) }
+
+private fun EventKind.plural(): String = when (this) {
+    EventKind.PERSON -> "People"
     EventKind.MOTION -> "Motion"
-    EventKind.SYSTEM -> title.ifBlank { "Camera message" }
+    EventKind.PET -> "Pets"
+    EventKind.VEHICLE -> "Vehicles"
+    EventKind.MESSAGE -> "Messages"
+    EventKind.SYSTEM -> "Camera"
+}
+
+private fun CameraEvent.icon(): ImageVector = when (kind) {
+    EventKind.PERSON -> Icons.Outlined.Person
+    EventKind.MOTION -> Icons.Outlined.Sensors
+    EventKind.PET -> Icons.Outlined.Pets
+    EventKind.VEHICLE -> Icons.Outlined.DirectionsCar
+    EventKind.MESSAGE -> Icons.Outlined.Mic
+    EventKind.SYSTEM -> if (isGreeting) Icons.Outlined.RecordVoiceOver else Icons.Outlined.Info
+}
+
+fun CameraEvent.label(): String = when (kind) {
+    EventKind.PERSON -> title.takeIf { it.endsWith("people") } ?: "Person"
+    EventKind.MOTION -> "Motion"
+    else -> title.ifBlank { "Camera message" }
 }
 
 @Composable
-private fun EventRow(event: CameraEvent, link: CameraLink?, showCamera: Boolean, onClick: () -> Unit) {
+private fun EventRow(event: CameraEvent, link: CameraLink?, showCamera: Boolean, player: VoicePlayer, onClick: () -> Unit) {
     val context = LocalContext.current
     val system = event.kind == EventKind.SYSTEM
-    Column(if (system) Modifier else Modifier.clickable(onClickLabel = "Play clip", onClick = onClick)) {
-        Line()
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(clockTime(context, event.timestamp), Modifier.width(72.dp), fontSize = 14.sp, color = palette.muted)
-            if (!system) Snapshot(event, link)
-            Column(Modifier.weight(1f)) {
-                Text(event.label(), fontSize = 16.sp, fontWeight = if (event.kind == EventKind.PERSON) FontWeight.Medium else FontWeight.Normal)
-                if (system) Note(event.description) else if (showCamera && link != null) Note(link.name)
+    val scope = rememberCoroutineScope()
+    val strong = event.kind == EventKind.PERSON || event.kind == EventKind.MESSAGE
+    Row(
+        (if (system) Modifier else Modifier.clickable(onClickLabel = "Play clip", onClick = onClick))
+            .fillMaxWidth().padding(horizontal = 16.dp, vertical = if (system) 10.dp else 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (system) Box(Modifier.width(128.dp), contentAlignment = Alignment.CenterEnd) { Icon(event.icon(), null, Modifier.size(20.dp), tint = palette.muted) }
+        else Snapshot(event, link)
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!system) Icon(event.icon(), null, Modifier.padding(end = 6.dp).size(18.dp), tint = if (strong) palette.accent else palette.muted)
+                Text(event.label(), fontSize = if (system) 14.sp else 16.sp, fontWeight = if (strong) FontWeight.SemiBold else FontWeight.Normal, maxLines = 2)
             }
+            Note(clockTime(context, event.timestamp) + if (showCamera && link != null) ", ${link.name}" else "")
+            if (system && event.description.isNotBlank()) Note(event.description)
+        }
+        if (event.kind == EventKind.MESSAGE && link != null) {
+            val playing = player.playing == event.key
+            IconButton({
+                if (playing) player.stop() else scope.launch {
+                    try {
+                        player.play(event.key, link.client.visitorMessage(event.id))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "The message can't be played now.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }) { Icon(if (playing) Icons.Outlined.StopCircle else Icons.Outlined.PlayCircle, if (playing) "Stop" else "Hear the message", Modifier.size(32.dp), tint = palette.accent) }
         }
     }
 }
@@ -269,7 +342,7 @@ private fun Snapshot(event: CameraEvent, link: CameraLink?) {
             null
         }
     }
-    Box(Modifier.size(80.dp, 48.dp).clip(RoundedCornerShape(4.dp)).background(palette.quiet)) {
+    Box(Modifier.size(128.dp, 72.dp).clip(RoundedCornerShape(12.dp)).background(palette.quiet)) {
         picture?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
     }
 }
@@ -278,6 +351,6 @@ private fun thumbnail(jpeg: ByteArray): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
     var sample = 1
-    while (bounds.outWidth / (sample * 2) >= 240) sample *= 2
+    while (bounds.outWidth / (sample * 2) >= 360) sample *= 2
     return BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = sample })
 }

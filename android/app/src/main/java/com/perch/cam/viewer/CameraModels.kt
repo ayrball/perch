@@ -1,8 +1,7 @@
 package com.perch.cam.viewer
 
-import com.perch.cam.control.RemoteSettings
-import com.perch.cam.data.RecordMode
-import com.perch.cam.data.VideoQuality
+import com.perch.cam.detection.Box
+import com.perch.cam.detection.ObjectKind
 
 /** The parts of `GET /api/status` that the viewer shows. */
 data class CameraStatus(
@@ -17,31 +16,68 @@ data class CameraStatus(
     val batteryPercent: Int,
     val batteryTemperature: Double,
     val storageUsed: Long,
-    val storageLimit: Long
+    val storageLimit: Long,
+    val objects: List<Pair<ObjectKind, Box>> = emptyList(),
+    val night: Boolean = false,
+    val paused: Boolean = false,
+    val quality: String = "",
+    val supportedQualities: List<String> = emptyList(),
+    val zoom: Float = 1f,
+    val minZoom: Float = 1f,
+    val maxZoom: Float = 1f,
+    val exposure: Int = 0,
+    val minExposure: Int = 0,
+    val maxExposure: Int = 0,
+    val hasLight: Boolean = false,
+    val canHear: Boolean = false,
+    val speaking: Boolean = false
 ) {
     companion object {
         fun from(m: Map<String, Any?>): CameraStatus? {
             val battery = m["battery"] as? Map<*, *>
             val storage = m["storage"] as? Map<*, *>
+            val limits = m["limits"] as? Map<*, *>
+            fun limit(key: String, default: Float) = (limits?.get(key) as? Number)?.toFloat() ?: default
             return CameraStatus(
                 cameraId = m["cameraId"] as? String ?: return null,
                 name = (m["cameraName"] as? String).orEmpty(),
                 hosts = (m["hosts"] as? List<*>).orEmpty().filterIsInstance<String>().filter(PairingCode::isHost).take(8),
                 motion = m["motion"] == true,
-                people = (m["faceCount"] as? Number)?.toInt() ?: 0,
+                people = (m["people"] as? Number)?.toInt() ?: 0,
                 flashlight = m["flashlight"] == true,
                 siren = m["sirenActive"] == true,
                 recording = m["recording"] == true,
                 batteryPercent = (battery?.get("percent") as? Number)?.toInt() ?: 0,
                 batteryTemperature = (battery?.get("temperatureC") as? Number)?.toDouble() ?: 0.0,
                 storageUsed = (storage?.get("usedBytes") as? Number)?.toLong() ?: 0L,
-                storageLimit = (storage?.get("limitBytes") as? Number)?.toLong() ?: 0L
+                storageLimit = (storage?.get("limitBytes") as? Number)?.toLong() ?: 0L,
+                objects = (m["objects"] as? List<*>).orEmpty().mapNotNull(::objectFrom),
+                night = m["night"] == true,
+                paused = m["paused"] == true,
+                quality = (m["videoQuality"] as? String).orEmpty(),
+                supportedQualities = (m["supportedQualities"] as? List<*>).orEmpty().filterIsInstance<String>(),
+                zoom = (m["zoom"] as? Number)?.toFloat() ?: 1f,
+                minZoom = limit("minZoom", 1f),
+                maxZoom = limit("maxZoom", 1f),
+                exposure = (m["exposure"] as? Number)?.toInt() ?: 0,
+                minExposure = limit("minExposure", 0f).toInt(),
+                maxExposure = limit("maxExposure", 0f).toInt(),
+                hasLight = limits?.get("light") == true,
+                canHear = m["canHear"] == true,
+                speaking = m["speaking"] == true
             )
+        }
+
+        private fun objectFrom(raw: Any?): Pair<ObjectKind, Box>? {
+            val m = raw as? Map<*, *> ?: return null
+            val kind = ObjectKind.entries.firstOrNull { it.wire == m["kind"] } ?: return null
+            fun part(key: String) = (m[key] as? Number)?.toFloat()
+            return kind to Box(part("x") ?: return null, part("y") ?: return null, part("w") ?: return null, part("h") ?: return null)
         }
     }
 }
 
-enum class EventKind { PERSON, MOTION, SYSTEM }
+enum class EventKind { PERSON, MOTION, PET, VEHICLE, MESSAGE, SYSTEM }
 
 enum class ClipState {
     READY, RECORDING, DRIVE_ONLY, DELETED, NONE;
@@ -63,7 +99,11 @@ data class CameraEvent(
     val clipId: Long?,
     val clipStart: Long,
     val clipBackedUp: Boolean,
-    val driveFileId: String?
+    val driveFileId: String?,
+    /** The same visit as an event before it. */
+    val ongoing: Boolean = false,
+    /** Perch spoke to somebody. */
+    val isGreeting: Boolean = false
 ) {
     val key: String get() = "$cameraId/$id"
 
@@ -76,7 +116,11 @@ data class CameraEvent(
                 cameraId = cameraId,
                 id = m["id"] as? Long ?: return null,
                 kind = when {
-                    type.startsWith("FACE") -> EventKind.PERSON
+                    type == "PERSON" || type.startsWith("FACE") -> EventKind.PERSON
+                    type == "PET" -> EventKind.PET
+                    type == "VEHICLE" -> EventKind.VEHICLE
+                    type == "MESSAGE" -> EventKind.MESSAGE
+                    type == "GREETING" -> EventKind.SYSTEM
                     type == "SYSTEM" -> EventKind.SYSTEM
                     else -> EventKind.MOTION
                 },
@@ -88,22 +132,10 @@ data class CameraEvent(
                 clipId = m["clipId"] as? Long,
                 clipStart = m["clipStart"] as? Long ?: 0L,
                 clipBackedUp = m["clipBackedUp"] == true,
-                driveFileId = (m["driveFileId"] as? String)?.takeIf(DRIVE_ID::matches)
+                driveFileId = (m["driveFileId"] as? String)?.takeIf(DRIVE_ID::matches),
+                ongoing = m["ongoing"] == true,
+                isGreeting = type == "GREETING"
             )
         }
     }
-}
-
-fun remoteSettingsFrom(m: Map<String, Any?>): RemoteSettings? {
-    return RemoteSettings(
-        cameraName = m["cameraName"] as? String ?: return null,
-        recordMode = RecordMode.entries.firstOrNull { it.name == m["recordMode"] } ?: return null,
-        motionSensitivity = (m["motionSensitivity"] as? Number)?.toFloat() ?: return null,
-        videoQuality = VideoQuality.parseOrNull(m["videoQuality"] as? String) ?: return null,
-        driveKeepDays = (m["driveKeepDays"] as? Number)?.toInt() ?: return null,
-        driveMaxGb = (m["driveMaxGb"] as? Number)?.toInt() ?: return null,
-        alertsPeopleOnly = m["alertsPeopleOnly"] == true,
-        recordAudio = m["recordAudio"] == true,
-        driveConnected = m["driveConnected"] == true
-    )
 }

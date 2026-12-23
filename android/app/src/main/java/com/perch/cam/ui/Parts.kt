@@ -16,7 +16,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -59,7 +66,7 @@ fun TopBar(title: String, onBack: (() -> Unit)?, actions: @Composable RowScope.(
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back") }
         }
         Text(
-            title, fontSize = 20.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            title, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(start = if (onBack == null) 16.dp else 4.dp).semantics { heading() }
         )
         actions()
@@ -74,12 +81,12 @@ fun ModeBar(mode: ViewerMode, onMode: (ViewerMode) -> Unit, onSettings: () -> Un
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
-            Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(10.dp)).background(palette.quiet).padding(3.dp).selectableGroup()
+            Modifier.weight(1f).height(48.dp).clip(CircleShape).background(palette.quiet).padding(4.dp).selectableGroup()
         ) {
             ViewerMode.entries.forEach { m ->
                 val on = m == mode
                 Box(
-                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(8.dp))
+                    Modifier.weight(1f).fillMaxHeight().clip(CircleShape)
                         .background(if (on) palette.selected else Color.Transparent)
                         .selectable(selected = on, role = Role.Tab, onClick = { onMode(m) }),
                     contentAlignment = Alignment.Center
@@ -101,15 +108,15 @@ fun ModeBar(mode: ViewerMode, onMode: (ViewerMode) -> Unit, onSettings: () -> Un
 @Composable
 fun MainButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     Button(
-        onClick, modifier.heightIn(min = 50.dp), enabled = enabled, shape = RoundedCornerShape(10.dp),
+        onClick, modifier.heightIn(min = 54.dp), enabled = enabled, shape = CircleShape,
         elevation = null
-    ) { Text(text, fontSize = 16.sp) }
+    ) { Text(text, fontSize = 16.sp, fontWeight = FontWeight.Medium) }
 }
 
 @Composable
 fun QuietButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, danger: Boolean = false, onClick: () -> Unit) {
     Button(
-        onClick, modifier.heightIn(min = 50.dp), enabled = enabled, shape = RoundedCornerShape(10.dp), elevation = null,
+        onClick, modifier.heightIn(min = 50.dp), enabled = enabled, shape = CircleShape, elevation = null,
         colors = ButtonDefaults.buttonColors(containerColor = palette.quiet, contentColor = if (danger) palette.danger else palette.ink)
     ) { Text(text, fontSize = 16.sp) }
 }
@@ -123,8 +130,8 @@ fun Note(text: String, modifier: Modifier = Modifier, danger: Boolean = false) =
 
 @Composable
 fun GroupTitle(text: String) = Text(
-    text, Modifier.padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 6.dp).semantics { heading() },
-    fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.accent
+    text, Modifier.padding(start = 16.dp, end = 16.dp, top = 32.dp, bottom = 6.dp).semantics { heading() },
+    fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = palette.ink
 )
 
 @Composable
@@ -166,7 +173,7 @@ fun <T> ChoiceRow(label: String, options: List<Pair<T, String>>, current: T, sho
     if (open) {
         AlertDialog(
             onDismissRequest = { open = false },
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(24.dp),
             title = { Text(label, fontSize = 20.sp) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
@@ -207,7 +214,7 @@ fun TextRow(
         val problem = check(text.trim())
         AlertDialog(
             onDismissRequest = { open = false },
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(24.dp),
             title = { Text(label, fontSize = 20.sp) },
             text = {
                 OutlinedTextField(
@@ -226,9 +233,57 @@ fun TextRow(
 @Composable
 fun Confirm(title: String, text: String, action: String, onDismiss: () -> Unit, onConfirm: () -> Unit) = AlertDialog(
     onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(14.dp),
+    shape = RoundedCornerShape(24.dp),
     title = { Text(title, fontSize = 20.sp) },
     text = { Text(text, fontSize = 15.sp, lineHeight = 21.sp) },
     confirmButton = { TextButton(onClick = { onDismiss(); onConfirm() }) { Text(action, color = palette.danger) } },
     dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
 )
+
+/** A round control on or under a live picture. */
+@Composable
+fun RoundButton(icon: ImageVector, label: String, modifier: Modifier = Modifier, on: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    Column(
+        modifier.clip(RoundedCornerShape(16.dp)).clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 4.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(Modifier.size(52.dp).clip(CircleShape).background(if (on) palette.accent else palette.quiet), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = if (on) palette.onAccent else if (enabled) palette.ink else palette.muted)
+        }
+        Text(label, Modifier.padding(top = 6.dp), fontSize = 13.sp, color = if (enabled) palette.ink else palette.muted, maxLines = 1)
+    }
+}
+
+/** Two or three choices side by side. */
+@Composable
+fun <T> Segments(options: List<Pair<T, String>>, current: T, modifier: Modifier = Modifier, onPick: (T) -> Unit) {
+    Row(modifier.fillMaxWidth().height(48.dp).clip(CircleShape).background(palette.quiet).padding(4.dp).selectableGroup()) {
+        options.forEach { (value, text) ->
+            val on = value == current
+            Box(
+                Modifier.weight(1f).fillMaxHeight().clip(CircleShape).background(if (on) palette.selected else Color.Transparent)
+                    .selectable(selected = on, role = Role.RadioButton, onClick = { onPick(value) }),
+                contentAlignment = Alignment.Center
+            ) { Text(text, fontSize = 15.sp, fontWeight = if (on) FontWeight.Medium else FontWeight.Normal, color = if (on) palette.ink else palette.muted) }
+        }
+    }
+}
+
+/** A row with a slider. [onChange] runs while it moves, [onDone] when the finger lifts. */
+@Composable
+fun SliderRow(
+    label: String, value: Float, range: ClosedFloatingPointRange<Float>, shown: String,
+    onDone: () -> Unit = {}, onChange: (Float) -> Unit
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, fontSize = 16.sp)
+            Text(shown, fontSize = 16.sp, color = palette.muted)
+        }
+        Slider(
+            value.coerceIn(range.start, range.endInclusive), onChange, valueRange = range, onValueChangeFinished = onDone,
+            colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent, inactiveTrackColor = palette.line),
+            modifier = Modifier.semantics { contentDescription = label; stateDescription = shown }
+        )
+    }
+}

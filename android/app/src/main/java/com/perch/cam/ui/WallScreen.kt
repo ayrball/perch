@@ -15,39 +15,32 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Cameraswitch
-import androidx.compose.material.icons.outlined.Campaign
-import androidx.compose.material.icons.outlined.FlashlightOff
-import androidx.compose.material.icons.outlined.FlashlightOn
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.perch.cam.viewer.CameraLink
 import com.perch.cam.viewer.CameraStatus
 import com.perch.cam.viewer.LinkState
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
-/** Every camera at once, edge to edge. */
+private val TILE = 18.dp
+
+/** Every camera at once. */
 @Composable
 fun ColumnScope.Wall(links: List<CameraLink>, onOpen: (CameraLink) -> Unit) {
     KeepScreenOn()
@@ -59,13 +52,14 @@ fun ColumnScope.Wall(links: List<CameraLink>, onOpen: (CameraLink) -> Unit) {
     val rows = links.chunked(columns)
     val fits = rows.size <= 4
     Column(
-        Modifier.weight(1f).fillMaxWidth().then(if (fits) Modifier else Modifier.verticalScroll(rememberScrollState())),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        Modifier.weight(1f).fillMaxWidth().then(if (fits) Modifier else Modifier.verticalScroll(rememberScrollState()))
+            .padding(start = 8.dp, end = 8.dp, top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         rows.forEach { row ->
             Row(
                 if (fits) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 row.forEach { link ->
                     Tile(link, Modifier.weight(1f).then(if (fits) Modifier.fillMaxHeight() else Modifier.aspectRatio(16f / 9f))) { onOpen(link) }
@@ -82,83 +76,38 @@ private fun Tile(link: CameraLink, modifier: Modifier, onClick: () -> Unit) {
     val status = (state as? LinkState.Online)?.status
     val person = (status?.people ?: 0) > 0
     Box(modifier.clickable(onClickLabel = "Open ${link.name}", onClick = onClick)) {
-        LiveView(link, state, Modifier.fillMaxSize())
-        if (person) Box(Modifier.fillMaxSize().border(3.dp, palette.accent))
-        Text(
-            link.name + when {
-                person -> ", person now"
-                status?.motion == true -> ", motion now"
-                else -> ""
-            },
-            Modifier.align(Alignment.BottomStart).background(if (person) palette.accent else palette.background)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            fontSize = 14.sp, fontWeight = FontWeight.Medium, color = if (person) palette.onAccent else Color.White
-        )
+        LiveView(link, state, Modifier.fillMaxSize(), corner = TILE)
+        if (person) Box(Modifier.fillMaxSize().border(3.dp, palette.accent, RoundedCornerShape(TILE)))
+        PictureLabel(link.name, status, Modifier.align(Alignment.BottomStart))
     }
 }
 
-/** One camera, all of its picture, with its controls. */
+/** The camera's name and what it sees, on a soft shade so it can be read over any picture. */
 @Composable
-fun LiveScreen(link: CameraLink, onBack: () -> Unit) = Screen(video = true) {
-    KeepScreenOn()
-    val state by link.state.whileVisible()
-    val status = (state as? LinkState.Online)?.status
-    val scope = rememberCoroutineScope()
-    var askSiren by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
-    // The status is a few seconds old, so show what was just asked for until it catches up.
-    var light by remember(status?.flashlight) { mutableStateOf(status?.flashlight == true) }
-    var siren by remember(status?.siren) { mutableStateOf(status?.siren == true) }
-
-    fun send(undo: () -> Unit = {}, action: suspend () -> Unit) {
-        scope.launch {
-            try {
-                action()
-                message = null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                undo()
-                message = "${link.name} did not do that. ${e.message.orEmpty()}"
-                delay(4_000)
-                message = null
-            }
-        }
+fun PictureLabel(name: String, status: CameraStatus?, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(bottomStart = TILE, bottomEnd = TILE)
+    Row(
+        modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xB3000000))), shape)
+            .padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (status != null) Box(Modifier.padding(end = 8.dp).size(8.dp).background(if (status.recording) Color(0xFFFF5A4F) else Color(0xFFBDBDBD), CircleShape))
+        Text(
+            name, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (status != null) Text(now(status), fontSize = 14.sp, color = if (status.people > 0) Color(0xFFFFD02E) else Color.White)
     }
-
-    TopBar(link.name, onBack)
-    LiveView(link, state, Modifier.weight(1f).fillMaxWidth(), fill = false)
-    Text(message ?: describe(status), Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), color = palette.muted, fontSize = 14.sp)
-    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-        IconButton(enabled = status != null, onClick = {
-            val on = !light
-            light = on
-            send({ light = !on }) { link.client.flashlight(on) }
-        }) {
-            Icon(
-                if (light) Icons.Outlined.FlashlightOn else Icons.Outlined.FlashlightOff,
-                if (light) "Turn flashlight off" else "Turn flashlight on", tint = if (light) palette.accent else palette.ink
-            )
-        }
-        IconButton(enabled = status != null, onClick = {
-            if (siren) { siren = false; send({ siren = true }) { link.client.siren(false) } } else askSiren = true
-        }) {
-            Icon(Icons.Outlined.Campaign, if (siren) "Stop siren" else "Sound siren", tint = if (siren) palette.accent else palette.ink)
-        }
-        IconButton(enabled = status != null, onClick = { send { link.client.flipCamera() } }) {
-            Icon(Icons.Outlined.Cameraswitch, "Switch between front and back camera")
-        }
-    }
-    if (askSiren) Confirm(
-        "Sound the siren?", "${link.name} makes a loud alarm sound until you stop it.", "Sound siren", { askSiren = false }
-    ) { siren = true; send({ siren = false }) { link.client.siren(true) } }
 }
 
-private fun describe(s: CameraStatus?): String = when {
-    s == null -> ""
-    s.people > 0 -> "Person now"
+/** In a few words, what matters most now. */
+fun now(s: CameraStatus): String = when {
+    s.people > 1 -> "${s.people} people"
+    s.people == 1 -> "Person now"
+    s.paused -> "Paused"
     s.motion -> "Motion now"
-    !s.recording -> "Live, but not recording"
+    !s.recording -> "Live, not recording"
+    s.night -> "Live, night"
     else -> "Live"
 }
 

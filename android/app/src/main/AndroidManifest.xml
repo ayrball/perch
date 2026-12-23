@@ -9,6 +9,9 @@
     <uses-feature
         android:name="android.hardware.camera.autofocus"
         android:required="false" />
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
 
     <!-- Core Permissions -->
     <uses-permission android:name="android.permission.CAMERA" />
@@ -25,6 +28,17 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- Android asks for one of these from a service that stays connected to another device. -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
+    <!-- Android's own voice speaks the greeting. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
 
     <application
         android:name=".PerchApp"
@@ -54,6 +68,12 @@
         <service
             android:name=".service.RecordingService"
             android:foregroundServiceType="camera|microphone"
+            android:exported="false" />
+
+        <!-- On a viewer phone: waits for alerts from the paired cameras -->
+        <service
+            android:name=".viewer.ViewerAlertService"
+            android:foregroundServiceType="connectedDevice"
             android:exported="false" />
 
         <!-- Boot Receiver for Auto-Restart on Device Reboot -->

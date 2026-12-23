@@ -2,6 +2,7 @@ package com.perch.cam.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.perch.cam.camera.NightMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.security.SecureRandom
@@ -15,6 +16,16 @@ data class PerchSettings(
 
     // Viewer
     val viewerMode: ViewerMode = ViewerMode.WALL,
+    val viewerAlerts: ViewerAlerts = ViewerAlerts.ALL,
+
+    // The picture
+    val zoom: Float = 1f,
+    /** In the camera's own steps, 0 is normal. */
+    val exposure: Int = 0,
+    val frontCamera: Boolean = false,
+    val nightMode: NightMode = NightMode.AUTO,
+    /** Turn the light on when a person comes into view in the dark. */
+    val nightLight: Boolean = false,
 
     // Recording
     val recordMode: RecordMode = RecordMode.MOTION,
@@ -43,9 +54,19 @@ data class PerchSettings(
     // Detection
     val motionDetectionEnabled: Boolean = true,
     val motionSensitivity: Float = 0.70f, // 0.0 to 1.0
-    val faceDetectionEnabled: Boolean = true,
+    val objectDetectionEnabled: Boolean = true,
     val pushNotificationsEnabled: Boolean = true,
     val alertsPeopleOnly: Boolean = true,
+
+    // Voice
+    /** Viewers can listen live. The phone must also allow the microphone. */
+    val viewersCanHear: Boolean = true,
+    val speakerVolume: Int = 80,
+    // Off by default: a phone that suddenly speaks must be a choice.
+    val greetingEnabled: Boolean = false,
+    val greetingDelaySeconds: Int = 15,
+    val greetingMessageId: String = "hello",
+    val takeMessages: Boolean = false,
 
     // Live streaming (WHIP publish to a MediaMTX server)
     val streamingEnabled: Boolean = false,
@@ -115,6 +136,18 @@ object SettingsCodec {
             cameraId = store.getString("camera_id", d.cameraId),
             cameraName = store.getString("camera_name", d.cameraName),
             viewerMode = enumOrDefault(store.getString("viewer_mode", ""), d.viewerMode),
+            viewerAlerts = enumOrDefault(store.getString("viewer_alerts", ""), d.viewerAlerts),
+            zoom = store.getFloat("camera_zoom", d.zoom),
+            exposure = store.getInt("camera_exposure", d.exposure),
+            frontCamera = store.getBoolean("front_camera", d.frontCamera),
+            nightMode = enumOrDefault(store.getString("night_mode", ""), d.nightMode),
+            nightLight = store.getBoolean("night_light", d.nightLight),
+            viewersCanHear = store.getBoolean("viewers_can_hear", d.viewersCanHear),
+            speakerVolume = store.getInt("speaker_volume", d.speakerVolume),
+            greetingEnabled = store.getBoolean("greeting", d.greetingEnabled),
+            greetingDelaySeconds = store.getInt("greeting_delay", d.greetingDelaySeconds),
+            greetingMessageId = store.getString("greeting_message", d.greetingMessageId),
+            takeMessages = store.getBoolean("take_messages", d.takeMessages),
             recordMode = enumOrDefault(store.getString("record_mode", ""), if (oldInstall) RecordMode.CONTINUOUS else d.recordMode),
             driveKeepDays = store.getInt("drive_keep_days", if (oldKeepsAll) 0 else d.driveKeepDays),
             driveMaxGb = store.getInt("drive_max_gb", if (oldKeepsAll) 0 else d.driveMaxGb),
@@ -132,7 +165,7 @@ object SettingsCodec {
             wifiOnly = store.getBoolean("wifi_only", d.wifiOnly),
             motionDetectionEnabled = store.getBoolean("motion_detection", d.motionDetectionEnabled),
             motionSensitivity = store.getFloat("motion_sensitivity", d.motionSensitivity),
-            faceDetectionEnabled = store.getBoolean("face_detection", d.faceDetectionEnabled),
+            objectDetectionEnabled = store.getBoolean("face_detection", d.objectDetectionEnabled),
             pushNotificationsEnabled = store.getBoolean("push_notifications", d.pushNotificationsEnabled),
             streamingEnabled = store.getBoolean("streaming_enabled", d.streamingEnabled),
             streamWhipUrl = store.getString("stream_whip_url", d.streamWhipUrl),
@@ -150,6 +183,18 @@ object SettingsCodec {
         putString("camera_id", s.cameraId)
         putString("camera_name", s.cameraName)
         putString("viewer_mode", s.viewerMode.name)
+        putString("viewer_alerts", s.viewerAlerts.name)
+        putFloat("camera_zoom", s.zoom)
+        putInt("camera_exposure", s.exposure)
+        putBoolean("front_camera", s.frontCamera)
+        putString("night_mode", s.nightMode.name)
+        putBoolean("night_light", s.nightLight)
+        putBoolean("viewers_can_hear", s.viewersCanHear)
+        putInt("speaker_volume", s.speakerVolume)
+        putBoolean("greeting", s.greetingEnabled)
+        putInt("greeting_delay", s.greetingDelaySeconds)
+        putString("greeting_message", s.greetingMessageId)
+        putBoolean("take_messages", s.takeMessages)
         putString("record_mode", s.recordMode.name)
         putInt("drive_keep_days", s.driveKeepDays)
         putInt("drive_max_gb", s.driveMaxGb)
@@ -166,7 +211,7 @@ object SettingsCodec {
         putBoolean("wifi_only", s.wifiOnly)
         putBoolean("motion_detection", s.motionDetectionEnabled)
         putFloat("motion_sensitivity", s.motionSensitivity)
-        putBoolean("face_detection", s.faceDetectionEnabled)
+        putBoolean("face_detection", s.objectDetectionEnabled)
         putBoolean("push_notifications", s.pushNotificationsEnabled)
         putBoolean("streaming_enabled", s.streamingEnabled)
         putString("stream_whip_url", s.streamWhipUrl)

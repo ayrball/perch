@@ -29,6 +29,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -86,7 +88,7 @@ fun CameraPhoneScreen(
         IconButton(onSettings) { Icon(Icons.Outlined.Settings, "Settings") }
     }
     val picture: @Composable (Modifier) -> Unit = { m ->
-        Box(m.background(Color(0xFF111111)), contentAlignment = Alignment.Center) {
+        Box(m.clip(RoundedCornerShape(24.dp)).background(Color(0xFF111111)), contentAlignment = Alignment.Center) {
             if (service != null) Preview(service.cameraEngine) else Text(if (stopped || !hasCamera) "Camera off" else "Starting", color = Color(0xFFB5B5B5))
         }
     }
@@ -96,12 +98,12 @@ fun CameraPhoneScreen(
                 when {
                     !hasCamera -> "Perch can't use the camera"
                     stopped -> "Not recording"
-                    !engine.isRecording -> if (s.continuousRecording) "Starting" else "Live only, not recording"
+                    !engine.isRecording -> if (s.continuousRecording) "Starting" else "Recording is paused"
                     ClipPolicy.effectiveMode(s) == RecordMode.CONTINUOUS -> "Recording everything"
                     engine.isSavingClip -> "Recording a clip now"
                     else -> "Recording motion"
                 },
-                fontSize = 22.sp, fontWeight = FontWeight.Medium
+                fontSize = 24.sp, fontWeight = FontWeight.SemiBold
             )
             Text(
                 (if (engine.isRecordingAudio) "With sound. " else "") +
@@ -139,13 +141,14 @@ fun CameraPhoneScreen(
             when {
                 !hasCamera -> MainButton("Allow camera", Modifier.fillMaxWidth(), onClick = onAllowCamera)
                 stopped -> MainButton("Start recording", Modifier.fillMaxWidth(), onClick = onStart)
+                !s.continuousRecording -> MainButton("Resume recording", Modifier.fillMaxWidth()) { prefs.updateSettings { it.copy(continuousRecording = true) } }
                 else -> QuietButton("Stop recording", Modifier.fillMaxWidth()) { askStop = true }
             }
         }
     }
     if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) {
         Row(Modifier.weight(1f)) {
-            picture(Modifier.weight(1f).fillMaxHeight())
+            picture(Modifier.weight(1f).fillMaxHeight().padding(start = 16.dp, bottom = 16.dp))
             Column(Modifier.weight(1f)) {
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { rows() }
                 button()
@@ -153,7 +156,7 @@ fun CameraPhoneScreen(
         }
     } else {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            picture(Modifier.fillMaxWidth().aspectRatio(4f / 3f))
+            picture(Modifier.fillMaxWidth().padding(horizontal = 16.dp).aspectRatio(4f / 3f))
             rows()
         }
         button()

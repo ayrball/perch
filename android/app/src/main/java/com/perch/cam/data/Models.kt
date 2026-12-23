@@ -13,6 +13,12 @@ enum class AlertType {
     FACE_RECOGNIZED,
     TAMPER,
     PET,
+    PERSON,
+    VEHICLE,
+    /** Perch spoke to somebody who stayed in view. */
+    GREETING,
+    /** A visitor left a spoken message. */
+    MESSAGE,
     /** Something about the camera itself: storage full, offline for a while, etc. */
     SYSTEM
 }
@@ -28,6 +34,9 @@ enum class RecordMode {
 }
 
 enum class ViewerMode { WALL, DAY }
+
+/** Which camera events a viewer phone shows as a notification. */
+enum class ViewerAlerts { ALL, PEOPLE, OFF }
 
 data class RecordingItem(
     val id: Long = 0,
@@ -65,4 +74,11 @@ data class AlertEvent(
     val snapshotPath: String? = null,
     val faceCount: Int = 0,
     val confidence: Float = 0.0f
-)
+) {
+    /** The same visit as an event before it, so not worth another notification. */
+    val isOngoing: Boolean get() = description == ONGOING
+
+    companion object {
+        const val ONGOING = "Still there"
+    }
+}

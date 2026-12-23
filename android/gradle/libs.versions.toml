@@ -7,7 +7,6 @@ activityCompose = "1.9.3"
 composeBom = "2024.12.01"
 camera = "1.7.0"
 mediapipe = "0.10.29"
-mlkitFace = "16.1.7"
 workManager = "2.10.0"
 playServicesAuth = "21.3.0"
 googleApiClient = "2.7.2"
@@ -49,7 +48,6 @@ androidx-camera-view = { group = "androidx.camera", name = "camera-view", versio
 mediapipe-tasks-vision = { group = "com.google.mediapipe", name = "tasks-vision", version.ref = "mediapipe" }
 
 # ML Kit Face Detection
-google-mlkit-face-detection = { group = "com.google.mlkit", name = "face-detection", version.ref = "mlkitFace" }
 
 # WorkManager
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workManager" }

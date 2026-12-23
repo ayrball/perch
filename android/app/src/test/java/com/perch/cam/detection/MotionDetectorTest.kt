@@ -2,84 +2,107 @@ package com.perch.cam.detection
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
 import java.nio.ByteBuffer
+import java.util.Random
 
 class MotionDetectorTest {
 
-    private lateinit var detector: MotionDetector
-    private val width = 320
-    private val height = 240
-    private val frameSize = width * height
+    private val w = 320
+    private val h = 180
+    private val random = Random(7)
 
-    @Before
-    fun setUp() {
-        detector = MotionDetector(sensitivity = 0.70f)
-    }
-
-    private fun createUniformBuffer(lumaValue: Byte): ByteBuffer {
-        val buffer = ByteBuffer.allocateDirect(frameSize)
-        for (i in 0 until frameSize) {
-            buffer.put(lumaValue)
+    /** A picture with some texture, [add] brighter, with noise and an optional block (x, y, size). */
+    private fun frame(add: Int = 0, noise: Int = 0, block: Triple<Int, Int, Int>? = null): ByteBuffer {
+        val b = ByteBuffer.allocate(w * h)
+        for (y in 0 until h) for (x in 0 until w) {
+            var v = 70 + (x / 40 + y / 40) % 3 * 20 + add
+            if (noise > 0) v += random.nextInt(2 * noise + 1) - noise
+            if (block != null && x in block.first until block.first + block.third && y in block.second until block.second + block.third) v = 200
+            b.put(v.coerceIn(0, 255).toByte())
         }
-        buffer.flip()
-        return buffer
+        b.flip()
+        return b
+    }
+
+    private fun MotionDetector.see(b: ByteBuffer) = processLuminanceBuffer(b, w, h, w, 1)
+    private fun MotionDetector.settle(noise: Int = 0) = repeat(20) { assertFalse("frame $it", see(frame(noise = noise)).hasMotion) }
+
+    @Test
+    fun aStillSceneIsQuietEvenWithNoise() {
+        MotionDetector().settle()
+        MotionDetector(sensitivity = 0.9f).apply { settle(noise = 12); repeat(100) { assertFalse(see(frame(noise = 12)).hasMotion) } }
     }
 
     @Test
-    fun testFirstFrameProducesNoMotion() {
-        val buffer = createUniformBuffer(100.toByte())
-        val result = detector.processLuminanceBuffer(
-            buffer = buffer,
-            width = width,
-            height = height,
-            rowStride = width,
-            pixelStride = 1
-        )
-
-        assertFalse("First frame should establish baseline and not trigger motion", result.hasMotion)
-        assertEquals(0f, result.changedPixelRatio, 0.001f)
+    fun somethingThatWalksThroughIsMotionAndTheRegionCoversIt() {
+        val d = MotionDetector().apply { settle(noise = 6) }
+        var found: Box? = null
+        for (step in 0..5) {
+            val r = d.see(frame(noise = 6, block = Triple(100 + step * 8, 60, 40)))
+            if (r.hasMotion) found = r.region
+        }
+        assertNotNull(found)
+        assertTrue("$found", found!!.contains(160f / w, 80f / h))
+        assertTrue("only part of the picture: $found", found.area < 0.3f)
     }
 
     @Test
-    fun testStaticSceneProducesNoMotion() {
-        val buffer1 = createUniformBuffer(100.toByte())
-        detector.processLuminanceBuffer(buffer1, width, height, width, 1)
-
-        val buffer2 = createUniformBuffer(100.toByte())
-        val result = detector.processLuminanceBuffer(buffer2, width, height, width, 1)
-
-        assertFalse("Static scene should not trigger motion", result.hasMotion)
-        assertEquals(0f, result.changedPixelRatio, 0.001f)
+    fun oneOddFrameIsNotMotion() {
+        val d = MotionDetector().apply { settle() }
+        assertFalse(d.see(frame(block = Triple(100, 60, 40))).hasMotion)
+        assertFalse(d.see(frame()).hasMotion)
+        assertFalse(d.see(frame()).hasMotion)
     }
 
     @Test
-    fun testSignificantLuminanceChangeTriggersMotion() {
-        // Frame 1: Dark room (luma = 20)
-        val buffer1 = createUniformBuffer(20.toByte())
-        detector.processLuminanceBuffer(buffer1, width, height, width, 1)
-
-        // Frame 2: Room lights switched on (luma = 200 across full scene)
-        val buffer2 = createUniformBuffer(200.toByte())
-        val result = detector.processLuminanceBuffer(buffer2, width, height, width, 1)
-
-        assertTrue("Large luminance change should detect motion", result.hasMotion)
-        assertTrue("Changed ratio should be significant", result.changedPixelRatio > 0.5f)
+    fun aLampOrACloudIsNotMotion() {
+        val d = MotionDetector().apply { settle(noise = 4) }
+        repeat(5) { assertFalse(d.see(frame(add = 60, noise = 4)).hasMotion) }
+        repeat(5) { assertFalse(d.see(frame(noise = 4)).hasMotion) }
+        repeat(60) { assertFalse(d.see(frame(add = it, noise = 4)).hasMotion) }
     }
 
     @Test
-    fun testResetClearsPreviousFrame() {
-        val buffer1 = createUniformBuffer(20.toByte())
-        detector.processLuminanceBuffer(buffer1, width, height, width, 1)
+    fun aPersonIsStillSeenWhileTheLightChanges() {
+        val d = MotionDetector().apply { settle() }
+        d.see(frame(add = 40, block = Triple(100, 60, 40)))
+        assertTrue(d.see(frame(add = 40, block = Triple(110, 60, 40))).hasMotion)
+    }
 
-        detector.reset()
+    @Test
+    fun aCarThatParksBecomesBackground() {
+        val d = MotionDetector().apply { settle() }
+        repeat(3) { d.see(frame(block = Triple(100, 60, 40))) }
+        assertTrue(d.see(frame(block = Triple(100, 60, 40))).hasMotion)
+        repeat(400) { d.see(frame(block = Triple(100, 60, 40))) } // 50 seconds
+        assertFalse(d.see(frame(block = Triple(100, 60, 40))).hasMotion)
+    }
 
-        // After reset, buffer2 is treated as a new baseline frame
-        val buffer2 = createUniformBuffer(200.toByte())
-        val result = detector.processLuminanceBuffer(buffer2, width, height, width, 1)
+    @Test
+    fun sensitivityDecidesHowSmallAThingCounts() {
+        fun sees(s: Float): Boolean {
+            val d = MotionDetector(s).apply { settle() }
+            d.see(frame(block = Triple(100, 60, 14)))
+            return d.see(frame(block = Triple(100, 60, 14))).hasMotion
+        }
+        assertTrue(sees(0.9f))
+        assertFalse(sees(0.1f))
+    }
 
-        assertFalse("Frame immediately after reset should be baseline and not trigger motion", result.hasMotion)
+    @Test
+    fun aResetLearnsTheNewScene() {
+        val d = MotionDetector().apply { settle(); reset() }
+        assertFalse(d.see(frame(block = Triple(100, 60, 60))).hasMotion)
+        repeat(5) { assertFalse(d.see(frame(block = Triple(100, 60, 60))).hasMotion) }
+    }
+
+    @Test
+    fun brightnessIsMeasured() {
+        val d = MotionDetector()
+        d.see(ByteBuffer.allocate(w * h).apply { repeat(w * h) { put(30) }; flip() })
+        assertEquals(MotionDetector.Brightness(30, 30, 30), d.brightness)
     }
 }

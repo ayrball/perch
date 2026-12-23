@@ -1,12 +1,14 @@
 package com.perch.cam.control
 
 import com.perch.cam.data.AlertEvent
+import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.RecordingItem
-import com.perch.cam.data.VideoQuality
 import com.perch.cam.streaming.BadOfferException
 import com.perch.cam.streaming.TooManyViewersException
 import com.perch.cam.streaming.WhepAnswer
 import com.perch.cam.util.MiniJson
+import com.perch.cam.voice.MessageStore
+import com.perch.cam.voice.SavedMessage
 import java.io.File
 import java.security.MessageDigest
 
@@ -26,7 +28,7 @@ interface ControlBackend {
     fun currentClipStart(): Long?
 
     fun settings(): RemoteSettings
-    fun updateSettings(change: RemoteSettingsChange)
+    fun updateSettings(change: (PerchSettings) -> PerchSettings)
 
     suspend fun openLive(offerSdp: String): WhepAnswer
     suspend fun closeLive(sessionId: String): Boolean
@@ -36,7 +38,22 @@ interface ControlBackend {
     fun startSiren(seconds: Int)
     fun stopSiren()
     fun flipCamera()
-    fun setQuality(quality: VideoQuality)
+
+    /** Null leaves a value as it is. Values out of range go to the nearest possible one. */
+    fun adjustCamera(zoom: Float?, exposure: Int?)
+    /** A point of the picture, 0..1. False when this camera has a fixed focus. */
+    fun focusAt(x: Float, y: Float): Boolean
+    fun restartCamera()
+
+    fun messages(): List<SavedMessage>
+    fun addTextMessage(text: String): SavedMessage?
+    fun addVoiceMessage(name: String, audio: ByteArray, seconds: Int): SavedMessage?
+    fun removeMessage(id: String): Boolean
+    fun messageAudio(id: String): File?
+    /** Says it through the camera phone's speaker; returns at once. */
+    fun play(message: SavedMessage)
+    /** What the visitor said, for an event of type MESSAGE. */
+    fun visitorMessage(event: AlertEvent): File?
 }
 
 class ControlApi(
@@ -59,7 +76,9 @@ class ControlApi(
         val contentType: String = JSON,
         val headers: List<String> = emptyList(),
         /** Sent instead of [body], with support for byte ranges. */
-        val file: File? = null
+        val file: File? = null,
+        /** The connection stays open and new events are sent over it. */
+        val stream: Boolean = false
     )
 
     companion object {
@@ -71,8 +90,14 @@ class ControlApi(
         private const val SDP = "application/sdp"
         private const val LIVE_PATH = "/api/whep"
 
-        /** A browser's video offer is far bigger than any other request. */
-        fun maxBodyBytes(path: String): Int = if (path.trimEnd('/') == LIVE_PATH) 64 * 1024 else 4 * 1024
+        private const val MESSAGES_PATH = "/api/messages"
+
+        /** A browser's video offer and a recorded message are far bigger than any other request. */
+        fun maxBodyBytes(path: String): Int = when (path.trimEnd('/')) {
+            LIVE_PATH -> 64 * 1024
+            MESSAGES_PATH -> MessageStore.MAX_AUDIO_BYTES * 4 / 3 + 4 * 1024 // as Base64
+            else -> 4 * 1024
+        }
     }
 
     fun isAuthorized(headers: Map<String, String>): Boolean {
@@ -101,13 +126,14 @@ class ControlApi(
                 if (from >= to) return@allow error(400, "\"from\" must be before \"to\"")
                 ok(eventsWithClips(limit, from, to))
             }
+            "/api/events/stream" -> allow(method, "GET") { Response(200, "", "text/event-stream", stream = true) }
             "/api/settings" -> when (method) {
                 "GET" -> ok(backend.settings().toJsonMap())
                 "POST" -> {
                     val body = parseBody(request.body) ?: return error(400, "Body must be a JSON object")
-                    when (val parsed = RemoteSettingsChange.parse(body)) {
-                        is RemoteSettingsChange.Parsed.Invalid -> error(400, parsed.message)
-                        is RemoteSettingsChange.Parsed.Valid -> {
+                    when (val parsed = RemoteSettings.parse(body)) {
+                        is RemoteSettings.Parsed.Invalid -> error(400, parsed.message)
+                        is RemoteSettings.Parsed.Valid -> {
                             backend.updateSettings(parsed.change)
                             ok(backend.settings().toJsonMap())
                         }
@@ -144,14 +170,26 @@ class ControlApi(
                 backend.flipCamera()
                 ok(backend.status().toJsonMap())
             }
-            "/api/quality" -> allow(method, "POST") {
-                val body = parseBody(request.body) ?: return@allow error(400, "Body must be a JSON object")
-                val quality = body["quality"] as? String
-                if (VideoQuality.parseOrNull(quality) == null) {
-                    return@allow error(400, "\"quality\" must be one of ${VideoQuality.labels.joinToString()}")
-                }
-                backend.setQuality(VideoQuality.fromLabel(quality))
+            "/api/camera" -> allow(method, "POST") { adjustCamera(request.body) }
+            "/api/camera/restart" -> allow(method, "POST") {
+                backend.restartCamera()
                 ok(backend.status().toJsonMap())
+            }
+            "/api/recording" -> allow(method, "POST") {
+                val on = parseBody(request.body)?.get("on") as? Boolean ?: return@allow error(400, "\"on\" must be true or false")
+                backend.updateSettings { it.copy(continuousRecording = on) }
+                ok(backend.status().toJsonMap())
+            }
+            "/api/say" -> allow(method, "POST") {
+                val text = (parseBody(request.body)?.get("text") as? String)?.let(MessageStore::clean)
+                    ?: return@allow error(400, "\"text\" must have 1 to ${MessageStore.MAX_TEXT} characters")
+                backend.play(SavedMessage("once", text, text))
+                ok(mapOf("said" to text))
+            }
+            MESSAGES_PATH -> when (method) {
+                "GET" -> ok(backend.messages().map { it.toJsonMap() })
+                "POST" -> addMessage(request.body)
+                else -> error(405, "Use GET or POST for this endpoint")
             }
             else -> itemRoute(method, route)
         }
@@ -167,12 +205,56 @@ class ControlApi(
             parts.size == 3 && parts[0] == "events" && parts[2] == "snapshot" -> allow(method, "GET") {
                 file(parts[1].toLongOrNull()?.let { backend.event(it) }?.snapshotPath, "image/jpeg")
             }
+            parts.size == 3 && parts[0] == "events" && parts[2] == "audio" -> allow(method, "GET") {
+                file(parts[1].toLongOrNull()?.let { backend.event(it) }?.let(backend::visitorMessage)?.path, "audio/mp4")
+            }
+            parts.size == 2 && parts[0] == "messages" -> allow(method, "DELETE") {
+                if (backend.removeMessage(parts[1])) ok(mapOf("removed" to true)) else error(404, "Not found")
+            }
+            parts.size == 3 && parts[0] == "messages" && parts[2] == "audio" -> allow(method, "GET") {
+                file(backend.messageAudio(parts[1])?.path, "audio/mp4")
+            }
+            parts.size == 3 && parts[0] == "messages" && parts[2] == "play" -> allow(method, "POST") {
+                val message = backend.messages().firstOrNull { it.id == parts[1] } ?: return@allow error(404, "Not found")
+                backend.play(message)
+                ok(mapOf("said" to message.name))
+            }
             parts.size == 3 && parts[0] == "clips" && parts[2] == "video" -> allow(method, "GET") {
                 val clip = parts[1].toLongOrNull()?.let { backend.clip(it) }
                 file(clip?.takeIf { it.localAvailable }?.filePath, "video/mp4")
             }
             else -> error(404, "Not found")
         }
+    }
+
+    private suspend fun adjustCamera(raw: String): Response {
+        val body = parseBody(raw) ?: return error(400, "Body must be a JSON object")
+        val zoom = body["zoom"]?.let { (it as? Number)?.toFloat() ?: return error(400, "\"zoom\" must be a number") }
+        val exposure = body["exposure"]?.let { (it as? Number)?.toInt() ?: return error(400, "\"exposure\" must be a number") }
+        if (zoom != null || exposure != null) backend.adjustCamera(zoom, exposure)
+        body["focus"]?.let { focus ->
+            val x = ((focus as? Map<*, *>)?.get("x") as? Number)?.toFloat()?.takeIf { it in 0f..1f }
+            val y = ((focus as? Map<*, *>)?.get("y") as? Number)?.toFloat()?.takeIf { it in 0f..1f }
+            if (x == null || y == null) return error(400, "\"focus\" must have x and y from 0 to 1")
+            if (!backend.focusAt(x, y)) return error(409, "This camera has a fixed focus")
+        }
+        return ok(backend.status().toJsonMap())
+    }
+
+    private fun addMessage(raw: String): Response {
+        val body = parseBody(raw) ?: return error(400, "Body must be a JSON object")
+        val audio = body["audio"] as? String
+        val added = if (audio != null) {
+            val bytes = try {
+                java.util.Base64.getDecoder().decode(audio)
+            } catch (e: IllegalArgumentException) {
+                return error(400, "\"audio\" must be Base64")
+            }
+            backend.addVoiceMessage(body["name"] as? String ?: "", bytes, (body["seconds"] as? Number)?.toInt() ?: 0)
+        } else {
+            backend.addTextMessage(body["text"] as? String ?: "")
+        } ?: return error(400, "The message is empty or too long, or ${MessageStore.MAX_MESSAGES} are stored already")
+        return Response(201, MiniJson.stringify(added.toJsonMap()))
     }
 
     private fun file(path: String?, contentType: String): Response {

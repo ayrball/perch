@@ -9,6 +9,7 @@ import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.PhoneRole
 import com.perch.cam.service.RecordingService
 import com.perch.cam.util.PermissionHelper
+import com.perch.cam.viewer.ViewerAlertService
 
 class BootReceiver : BroadcastReceiver() {
 
@@ -16,11 +17,14 @@ class BootReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val settings = PerchPreferences(context).settingsFlow.value
+        if (settings.role == PhoneRole.VIEWER && intent.action != null) {
+            ViewerAlertService.startIfWanted(context)
+            return
+        }
         val decision = BootPolicy.decide(
             action = intent.action,
             autoStartOnBoot = settings.autoStartOnBoot,
             isCamera = settings.role == PhoneRole.CAMERA,
-            continuousRecording = settings.continuousRecording,
             hasCameraPermission = PermissionHelper.hasCameraPermission(context),
             sdkInt = Build.VERSION.SDK_INT
         )

@@ -24,7 +24,7 @@ class ClipPolicyTest {
 
     @Test
     fun aClipGoesOnUntilItIsQuiet() {
-        val s = Segment("a", 0).apply { onMotion(28_000); onFace(60_000) }
+        val s = Segment("a", 0).apply { onMotion(28_000); onPerson(60_000) }
         assertFalse(roll(s, 69, 69_000))
         assertTrue(roll(s, 70, 70_000))
         assertTrue("the longest clip still ends", roll(s.apply { onMotion(300_000) }, 300, 300_000))
@@ -32,9 +32,9 @@ class ClipPolicyTest {
 
     @Test
     fun withoutDetectorsEverythingIsKept() {
-        val s = PerchSettings(motionDetectionEnabled = false, faceDetectionEnabled = false)
+        val s = PerchSettings(motionDetectionEnabled = false, objectDetectionEnabled = false)
         assertEquals(RecordMode.CONTINUOUS, ClipPolicy.effectiveMode(s))
-        assertEquals(RecordMode.MOTION, ClipPolicy.effectiveMode(s.copy(faceDetectionEnabled = true)))
+        assertEquals(RecordMode.MOTION, ClipPolicy.effectiveMode(s.copy(objectDetectionEnabled = true)))
     }
 }
 

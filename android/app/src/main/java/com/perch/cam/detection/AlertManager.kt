@@ -19,6 +19,11 @@ import com.perch.cam.util.formatBytes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -30,16 +35,21 @@ class AlertManager(
     private val tag = "Perch:AlertManager"
     private val coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    // Cooldown maps to prevent notification spam
-    private var lastMotionAlertTime = 0L
-    private var lastFaceAlertTime = 0L
+    private val motion = Occurrence()
+    private val objects = ObjectKind.entries.associateWith { Occurrence() }
+
+    private val _newEvents = MutableSharedFlow<AlertEvent>(extraBufferCapacity = 32)
+    /** Every event as it is saved. */
+    val newEvents: SharedFlow<AlertEvent> = _newEvents.asSharedFlow()
+
     private var lastStorageAlertTime = 0L
-    private val alertCooldownMs = 30_000L // 30 seconds cooldown per type
 
     companion object {
         private const val STORAGE_ALERT_COOLDOWN_MS = 30 * 60_000L
         private const val ID_MOTION = 1001
-        private const val ID_FACE = 1002
+        private const val ID_OBJECT = 1002
+        private const val ID_MESSAGE = 1006
+        private const val RECOGNISE_MS = 2_500L
         private const val ID_STORAGE = 1003
         private const val ID_OFFLINE = 1004
 
@@ -48,54 +58,59 @@ class AlertManager(
     }
 
     /**
-     * [snapshot] is only invoked when the alert actually fires (past the cooldown), on the caller's
-     * thread, so it can read the camera frame while it is still open.
+     * Something moved. It waits a moment before it becomes an event: when a person, pet or vehicle
+     * is recognised meanwhile, that is the event, and nobody gets two for one visit.
+     * [snapshot] only runs when the alert is due, on the caller's thread.
      */
-    fun onMotionDetected(changedRatio: Float, snapshot: () -> Snapshot? = { null }) {
+    fun onMotion(snapshot: () -> Snapshot?) {
         val now = System.currentTimeMillis()
-        if (now - lastMotionAlertTime < alertCooldownMs) return
-        lastMotionAlertTime = now
-
-        Log.d(tag, "Motion alert triggered: ratio=$changedRatio")
-        raise(
-            event = AlertEvent(
-                type = AlertType.MOTION,
-                title = "Motion Detected",
-                description = "Significant movement detected in monitored area",
-                timestamp = now,
-                confidence = (changedRatio * 10).coerceAtMost(1.0f)
-            ),
-            snapshot = takeSnapshot(snapshot),
-            notificationId = ID_MOTION,
-            notificationTitle = "⚠️ Motion Detected",
-            notificationText = "Perch detected movement in your camera zone.",
-            silent = preferences.settingsFlow.value.alertsPeopleOnly
-        )
+        val event = motion.seen(now) ?: return
+        if (objects.values.any { it.seenWithin(now, 30_000L) }) return
+        val picture = takeSnapshot(snapshot)
+        coroutineScope.launch {
+            delay(RECOGNISE_MS)
+            if (objects.values.any { it.seenWithin(now + RECOGNISE_MS, RECOGNISE_MS) }) return@launch
+            raise(
+                AlertEvent(type = AlertType.MOTION, title = "Motion", description = describe(event, "Something moved"), timestamp = now),
+                picture, ID_MOTION, silent = event == Occurrence.Event.ONGOING || preferences.settingsFlow.value.alertsPeopleOnly
+            )
+        }
     }
 
-    fun onFaceDetected(faceCount: Int, snapshot: () -> Snapshot? = { null }) {
+    /** A person, pet or vehicle came into view, or is still there. */
+    fun onObjects(kind: ObjectKind, count: Int, snapshot: () -> Snapshot?) {
         val now = System.currentTimeMillis()
-        if (now - lastFaceAlertTime < alertCooldownMs) return
-        lastFaceAlertTime = now
+        val event = objects.getValue(kind).seen(now) ?: return
+        val picture = takeSnapshot(snapshot)
+        val (type, title) = when (kind) {
+            ObjectKind.PERSON -> AlertType.PERSON to if (count == 1) "Person" else "$count people"
+            ObjectKind.PET -> AlertType.PET to if (count == 1) "Pet" else "$count pets"
+            ObjectKind.VEHICLE -> AlertType.VEHICLE to if (count == 1) "Vehicle" else "$count vehicles"
+        }
+        coroutineScope.launch {
+            raise(
+                AlertEvent(
+                    type = type, title = title, description = describe(event, "In view of the camera"), timestamp = now,
+                    faceCount = if (kind == ObjectKind.PERSON) count else 0
+                ),
+                picture, ID_OBJECT, silent = event == Occurrence.Event.ONGOING ||
+                    (kind != ObjectKind.PERSON && preferences.settingsFlow.value.alertsPeopleOnly)
+            )
+        }
+    }
 
-        Log.d(tag, "Face alert triggered: count=$faceCount")
+    private fun describe(event: Occurrence.Event, text: String) =
+        if (event == Occurrence.Event.ONGOING) AlertEvent.ONGOING else text
 
-        val title = if (faceCount == 1) "Person Detected" else "$faceCount People Detected"
-        val desc = if (faceCount == 1) "A person was spotted in frame" else "Multiple people detected in frame"
-        raise(
-            event = AlertEvent(
-                type = AlertType.FACE_STRANGER,
-                title = title,
-                description = desc,
-                timestamp = now,
-                faceCount = faceCount,
-                confidence = 0.95f
-            ),
-            snapshot = takeSnapshot(snapshot),
-            notificationId = ID_FACE,
-            notificationTitle = "👤 $title",
-            notificationText = "Perch camera identified $desc."
-        )
+    fun onGreeted(said: String) = report(AlertType.GREETING, "Greeting played", said, System.currentTimeMillis())
+
+    fun onVisitorMessage(at: Long, seconds: Int) =
+        report(AlertType.MESSAGE, "Message from a visitor", "$seconds seconds", at, silent = false)
+
+    private fun report(type: AlertType, title: String, text: String, at: Long, silent: Boolean = true) {
+        coroutineScope.launch {
+            raise(AlertEvent(type = type, title = title, description = text, timestamp = at), null, ID_MESSAGE, silent = silent)
+        }
     }
 
     /** Recording is paused because there is not enough room for another segment. */
@@ -105,28 +120,24 @@ class AlertManager(
         lastStorageAlertTime = now
         val detail = "Only ${formatBytes(freeBytes)} free, the next segment needs ${formatBytes(requiredBytes)}. " +
             "Recording resumes when space is freed."
-        raise(
-            event = AlertEvent(type = AlertType.SYSTEM, title = "Storage full", description = detail, timestamp = now),
+        coroutineScope.launch { raise(
+            event = AlertEvent(type = AlertType.SYSTEM, title = "Not recording: storage is full", description = detail, timestamp = now),
             snapshot = null,
             notificationId = ID_STORAGE,
-            notificationTitle = "Perch stopped recording: storage full",
-            notificationText = detail,
             alwaysNotify = true
-        )
+        ) }
     }
 
     /** The camera was not running for a while without being stopped (crash, kill, power loss). */
     fun onCameraWasOffline(downtimeMs: Long, endedAt: Long) {
         val minutes = (downtimeMs / 60_000L).coerceAtLeast(1)
         val detail = "Perch was not recording for about $minutes min before it started again."
-        raise(
+        coroutineScope.launch { raise(
             event = AlertEvent(type = AlertType.SYSTEM, title = "Camera was offline for $minutes min", description = detail, timestamp = endedAt),
             snapshot = null,
             notificationId = ID_OFFLINE,
-            notificationTitle = "Perch was offline for $minutes min",
-            notificationText = detail,
             alwaysNotify = true
-        )
+        ) }
     }
 
     /** Deletes snapshot files older than [olderThanTimestamp] (their alerts are pruned too). */
@@ -136,6 +147,8 @@ class AlertManager(
             ?.forEach { it.delete() }
     }
 
+    fun release() = coroutineScope.cancel()
+
     private fun takeSnapshot(snapshot: () -> Snapshot?): Snapshot? = try {
         snapshot()
     } catch (e: Exception) {
@@ -143,22 +156,18 @@ class AlertManager(
         null
     }
 
-    private fun raise(
+    private suspend fun raise(
         event: AlertEvent,
         snapshot: Snapshot?,
         notificationId: Int,
-        notificationTitle: String,
-        notificationText: String,
         alwaysNotify: Boolean = false,
         silent: Boolean = false
     ) {
-        coroutineScope.launch {
-            // Rotating the frame upright is the expensive part; it happens here, on IO.
-            val jpeg = snapshot?.let { SnapshotEncoder.upright(it) }
-            val path = jpeg?.let { saveSnapshot(it, event) }
-            saveAlert(event.copy(snapshotPath = path))
-            if (!silent) sendNotification(notificationId, notificationTitle, notificationText, jpeg, alwaysNotify)
-        }
+        // Rotating the frame upright is the expensive part; it happens here, on IO.
+        val jpeg = snapshot?.let { SnapshotEncoder.upright(it) }
+        val stored = event.copy(snapshotPath = jpeg?.let { saveSnapshot(it, event) })
+        saveAlert(stored)?.let { id -> _newEvents.tryEmit(stored.copy(id = id)) }
+        if (!silent) sendNotification(notificationId, event.title, event.description, jpeg, alwaysNotify)
     }
 
     private fun saveSnapshot(jpeg: ByteArray, event: AlertEvent): String? = try {
@@ -172,12 +181,11 @@ class AlertManager(
     }
 
     /** A full disk or locked database must never take the camera service down with it. */
-    private suspend fun saveAlert(event: AlertEvent) {
-        try {
-            alertDao.insertAlert(event)
-        } catch (e: Exception) {
-            Log.e(tag, "Could not save alert", e)
-        }
+    private suspend fun saveAlert(event: AlertEvent): Long? = try {
+        alertDao.insertAlert(event)
+    } catch (e: Exception) {
+        Log.e(tag, "Could not save alert", e)
+        null
     }
 
     private fun sendNotification(
@@ -204,7 +212,7 @@ class AlertManager(
         )
 
         val builder = NotificationCompat.Builder(context, PerchApp.CHANNEL_ALERTS_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(message)
             .setPriority(NotificationCompat.PRIORITY_HIGH)

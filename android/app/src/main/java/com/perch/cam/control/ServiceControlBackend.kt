@@ -8,17 +8,25 @@ import com.perch.cam.camera.CameraEngine
 import com.perch.cam.camera.SegmentedRecorder
 import com.perch.cam.data.AlertDao
 import com.perch.cam.data.AlertEvent
+import com.perch.cam.data.AlertType
 import com.perch.cam.data.PerchPreferences
+import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.RecordingDao
 import com.perch.cam.data.RecordingItem
 import com.perch.cam.data.UploadStatus
-import com.perch.cam.data.VideoQuality
 import com.perch.cam.streaming.WhepAnswer
 import com.perch.cam.streaming.WhepServer
 import com.perch.cam.util.BatteryStatus
 import com.perch.cam.util.LocalNetwork
+import com.perch.cam.util.PermissionHelper
+import com.perch.cam.voice.Greeter
+import com.perch.cam.voice.MessageStore
+import com.perch.cam.voice.SavedMessage
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import java.io.File
 
 /** Bridges the control API to the live camera, siren, settings and database. */
 class ServiceControlBackend(
@@ -29,7 +37,10 @@ class ServiceControlBackend(
     private val alertDao: AlertDao,
     private val siren: SirenPlayer,
     private val battery: StateFlow<BatteryStatus>,
-    private val whep: WhepServer
+    private val whep: WhepServer,
+    private val greeter: Greeter,
+    private val messageStore: MessageStore,
+    private val scope: CoroutineScope
 ) : ControlBackend {
 
     private val backupStore = BackupStatusStore.get(context)
@@ -70,11 +81,19 @@ class ServiceControlBackend(
             streaming = engine.isStreaming,
             streamState = engine.streamState.name,
             motion = engine.motionDetected,
-            faceCount = engine.activeFaceCount,
-            faces = engine.faces,
+            objects = engine.objects,
             flashlight = engine.isFlashlightOn,
             camera = if (engine.isFrontCamera) "front" else "back",
-            videoQuality = settings.videoQuality.label,
+            videoQuality = (engine.actualQuality ?: settings.videoQuality).label,
+            supportedQualities = engine.supportedQualities.map { it.label },
+            paused = !settings.continuousRecording,
+            night = engine.isNight,
+            zoom = settings.zoom,
+            exposure = settings.exposure,
+            limits = cameraEngine.limits(),
+            canHear = settings.viewersCanHear && PermissionHelper.hasAudioPermission(context),
+            inCall = whep.callCount.value > 0,
+            speaking = greeter.speaking.value,
             throttled = engine.isThermalThrottled,
             sirenActive = siren.active.value,
             battery = BatteryInfo(bat.levelPercentage, bat.isPluggedIn, bat.temperatureCelsius),
@@ -119,9 +138,36 @@ class ServiceControlBackend(
 
     override fun currentClipStart(): Long? = cameraEngine.currentSegmentStart
 
-    override fun settings() = RemoteSettings.from(preferences.settingsFlow.value)
+    override fun settings() = preferences.settingsFlow.value.let {
+        RemoteSettings(it, PermissionHelper.hasAudioPermission(context), it.googleDriveConnected)
+    }
 
-    override fun updateSettings(change: RemoteSettingsChange) = preferences.updateSettings(change::applyTo)
+    override fun updateSettings(change: (PerchSettings) -> PerchSettings) = preferences.updateSettings(change)
+
+    override fun adjustCamera(zoom: Float?, exposure: Int?) {
+        val limits = cameraEngine.limits()
+        preferences.updateSettings { s ->
+            s.copy(
+                zoom = zoom?.coerceIn(limits.minZoom, limits.maxZoom) ?: s.zoom,
+                exposure = exposure?.coerceIn(limits.minExposure, limits.maxExposure) ?: s.exposure
+            )
+        }
+    }
+
+    override fun focusAt(x: Float, y: Float): Boolean = cameraEngine.focusAt(x, y)
+
+    override fun restartCamera() = cameraEngine.restart()
+
+    override fun messages(): List<SavedMessage> = messageStore.all()
+    override fun addTextMessage(text: String): SavedMessage? = messageStore.addText(text)
+    override fun addVoiceMessage(name: String, audio: ByteArray, seconds: Int) = messageStore.addVoice(name, audio, seconds)
+    override fun removeMessage(id: String): Boolean = messageStore.remove(id)
+    override fun messageAudio(id: String): File? = messageStore.audio(id)
+
+    override fun play(message: SavedMessage) { scope.launch { greeter.speak(message) } }
+
+    override fun visitorMessage(event: AlertEvent): File? =
+        event.takeIf { it.type == AlertType.MESSAGE }?.let { Greeter.visitorMessage(context, it.timestamp) }
 
     override suspend fun openLive(offerSdp: String): WhepAnswer = whep.open(offerSdp)
 
@@ -135,10 +181,6 @@ class ServiceControlBackend(
     override fun stopSiren() = siren.stop()
 
     override fun flipCamera() = cameraEngine.switchCamera()
-
-    override fun setQuality(quality: VideoQuality) {
-        preferences.updateSettings { it.copy(videoQuality = quality) }
-    }
 
     private companion object {
         const val COUNTS_TTL_MS = 5_000L

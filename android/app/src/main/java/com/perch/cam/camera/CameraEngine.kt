@@ -2,19 +2,33 @@ package com.perch.cam.camera
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.os.SystemClock
 import android.util.Log
 import android.util.Size
+import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.CaptureRequestOptions
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
+import androidx.camera.core.DynamicRange
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
@@ -31,10 +45,14 @@ import com.perch.cam.data.RecordMode
 import com.perch.cam.data.VideoQuality
 import com.perch.cam.detection.AlertManager
 import com.perch.cam.detection.AnalysisScheduler
-import com.perch.cam.detection.SnapshotEncoder
-import com.perch.cam.detection.FaceDetectionResult
-import com.perch.cam.detection.FaceDetectorWrapper
+import com.perch.cam.detection.Box
+import com.perch.cam.detection.DetectedObject
+import com.perch.cam.detection.FramePicture
 import com.perch.cam.detection.MotionDetector
+import com.perch.cam.detection.ObjectDetector
+import com.perch.cam.detection.ObjectKind
+import com.perch.cam.detection.ObjectTracker
+import com.perch.cam.detection.RegionPicker
 import com.perch.cam.streaming.FrameSink
 import com.perch.cam.streaming.StreamState
 import com.perch.cam.util.PermissionHelper
@@ -52,9 +70,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-
-/** A detected face as fractions (0..1) of the upright video frame. */
-data class FaceBox(val x: Float, val y: Float, val w: Float, val h: Float)
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class CameraEngineState(
     val isInitialized: Boolean = false,
@@ -64,9 +80,11 @@ data class CameraEngineState(
     val isStreaming: Boolean = false,
     val streamState: StreamState = StreamState.IDLE,
     val isMotionDetectionActive: Boolean = true,
-    val isFaceDetectionActive: Boolean = true,
-    val activeFaceCount: Int = 0,
-    val faces: List<FaceBox> = emptyList(),
+    val isObjectDetectionActive: Boolean = true,
+    /** People, pets and vehicles in view now. */
+    val objects: List<DetectedObject> = emptyList(),
+    /** It is dark, and the camera works with its night settings. */
+    val isNight: Boolean = false,
     val motionDetected: Boolean = false,
     val currentRecordingSeconds: Long = 0L,
     val isFlashlightOn: Boolean = false,
@@ -74,8 +92,14 @@ data class CameraEngineState(
     /** The phone is overheating: analysis is reduced and recording drops to 720p. */
     val isThermalThrottled: Boolean = false,
     /** The current segment includes sound from the microphone. */
-    val isRecordingAudio: Boolean = false
-)
+    val isRecordingAudio: Boolean = false,
+    /** What the camera really records now; it can be lower than the setting. */
+    val actualQuality: VideoQuality? = null,
+    /** What this camera says it can record. */
+    val supportedQualities: List<VideoQuality> = emptyList()
+) {
+    val people: Int get() = objects.count { it.kind == ObjectKind.PERSON }
+}
 
 class CameraEngine(
     private val context: Context,
@@ -131,6 +155,12 @@ class CameraEngine(
         cameraRetrying = state.error?.code in RECOVERABLE_CAMERA_ERRORS
         state.error?.let { Log.w(tag, "Camera state ${state.type} with error code ${it.code}") }
     }
+    private var appliedZoom = preferences.settingsFlow.value.zoom
+    private var appliedExposure = preferences.settingsFlow.value.exposure
+
+    // Set when files at a quality kept failing, although the camera had accepted it.
+    private var qualityCeiling: VideoQuality? = null
+    private var quickFailures = 0
     private var appliedQualityPref: VideoQuality = preferences.settingsFlow.value.videoQuality
 
     @Volatile
@@ -146,12 +176,41 @@ class CameraEngine(
     private val storageBackoff = RestartBackoff(baseMs = 30_000L, maxMs = 10 * 60_000L)
 
     private val motionDetector = MotionDetector()
-    private val faceDetector = FaceDetectorWrapper()
+
+    // Object detection has its own thread: it takes far longer than one camera frame.
+    private val detectionExecutor = Executors.newSingleThreadExecutor()
+    private val detecting = AtomicBoolean(false)
+    private val objectDetector: ObjectDetector? by lazy { ObjectDetector.createOrNull(context) } // detection thread only
+    private val detectionPicture = FramePicture()
+    private val motionPicture = FramePicture()
+    private val tracker = ObjectTracker()
+    private val regionPicker = RegionPicker()
+    @Volatile private var trackerStale = false
+    @Volatile private var motionBox: Box? = null
+    @Volatile private var motionAt = 0L
+    @Volatile private var rotation = 0
+
+    private val nightPolicy = NightPolicy()
+    private val lightPolicy = LightPolicy()
+    @Volatile private var brightening: Brightening? = null
+    @Volatile private var exposureMs: Float? = null
+    @Volatile private var iso: Int? = null
+
+    /** Called after every look at the scene with the number of people, on the detection thread. */
+    @Volatile var onPeople: ((Int) -> Unit)? = null
+
+    private val exposureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            exposureMs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { it / 1_000_000f }
+            iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
+        }
+    }
 
     private val _engineState = MutableStateFlow(CameraEngineState())
     val engineState: StateFlow<CameraEngineState> = _engineState.asStateFlow()
 
-    private var currentCameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
+    private var currentCameraSelector =
+        if (preferences.settingsFlow.value.frontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
     private var boundLifecycleOwner: LifecycleOwner? = null
 
     init {
@@ -162,12 +221,16 @@ class CameraEngine(
                 _engineState.update {
                     it.copy(
                         isMotionDetectionActive = settings.motionDetectionEnabled,
-                        isFaceDetectionActive = settings.faceDetectionEnabled
+                        isObjectDetectionActive = settings.objectDetectionEnabled,
+                        objects = if (settings.objectDetectionEnabled) it.objects else emptyList()
                     )
                 }
                 if (settings.videoQuality != appliedQualityPref && _engineState.value.isInitialized) {
+                    qualityCeiling = null
                     requestRebind()
                 }
+                if (settings.zoom != appliedZoom) { appliedZoom = settings.zoom; applyZoom() }
+                if (settings.exposure != appliedExposure) { appliedExposure = settings.exposure; applyExposure() }
             }
         }
     }
@@ -205,15 +268,19 @@ class CameraEngine(
     }
 
     /** The quality to record at right now: the user's choice, or 720p while the phone is hot. */
-    private fun effectiveQuality(): VideoQuality =
-        if (thermalThrottled) VideoQuality.HD else preferences.settingsFlow.value.videoQuality
+    private fun effectiveQuality(): VideoQuality {
+        val wanted = if (thermalThrottled) VideoQuality.HD else preferences.settingsFlow.value.videoQuality
+        return qualityCeiling?.let { minOf(it, wanted) } ?: wanted
+    }
 
     private fun VideoQuality.toCameraX(): Quality = when (this) {
         VideoQuality.UHD -> Quality.UHD
+        VideoQuality.QHD -> Quality.QHD
         VideoQuality.FHD -> Quality.FHD
         VideoQuality.HD -> Quality.HD
     }
 
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private fun bindCameraUseCases(
         lifecycleOwner: LifecycleOwner,
         surfaceProvider: Preview.SurfaceProvider?
@@ -231,19 +298,7 @@ class CameraEngine(
             }
         }
 
-        // 2. Video Capture with high performance Recorder
-        val qualitySelector = QualitySelector.fromOrderedList(
-            listOf(effectiveQuality().toCameraX(), Quality.FHD, Quality.HD, Quality.SD)
-        )
-        // No custom executor: CameraX's default IO executor keeps encoder/muxer work (and the
-        // heavy Finalize step) off the main thread. Our own listener below still runs on main.
-        val recorder = Recorder.Builder()
-            .setQualitySelector(qualitySelector)
-            .setTargetVideoEncodingBitRate(effectiveQuality().bitrateBps)
-            .build()
-        videoCapture = VideoCapture.withOutput(recorder)
-
-        // 3. Image Analysis for motion, ML Kit faces and the live stream (YUV_420_888).
+        // 2. Image Analysis for motion, object detection and the live stream (YUV_420_888).
         // 720p keeps the stream sharp; motion detection subsamples to a tiny grid anyway.
         val analysisResolution = ResolutionSelector.Builder()
             .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
@@ -255,20 +310,16 @@ class CameraEngine(
             .setResolutionSelector(analysisResolution)
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+            .also { Camera2Interop.Extender(it).setSessionCaptureCallback(exposureCallback) }
             .build()
 
         imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
-            processFrameForAnalysis(imageProxy)
+            processFrame(imageProxy)
         }
 
         try {
-            camera = provider.bindToLifecycle(
-                lifecycleOwner,
-                currentCameraSelector,
-                previewUseCase,
-                videoCapture,
-                imageAnalysis
-            )
+            val supported = supportedQualities(provider)
+            val bound = bindBest(provider, lifecycleOwner, supported, imageAnalysis)
             cameraStateLive?.removeObserver(cameraStateObserver)
             cameraOpen = false
             cameraNotOpenSinceMs = SystemClock.elapsedRealtime()
@@ -279,14 +330,66 @@ class CameraEngine(
             // The torch turns off when use cases are re-bound; restore it where it still applies.
             val torchWanted = _engineState.value.isFlashlightOn && hasFlash
             camera?.cameraControl?.enableTorch(torchWanted)
-            _engineState.update { it.copy(isFrontCamera = front, isFlashlightOn = torchWanted) }
-            motionDetector.reset()
+            _engineState.update {
+                it.copy(isFrontCamera = front, isFlashlightOn = torchWanted, actualQuality = bound, supportedQualities = supported)
+            }
+            forgetScene()
             useCasesBound = true
-            Log.d(tag, "Camera use cases bound (front=$front, quality=${effectiveQuality().label})")
+            applyZoom()
+            applyExposure()
+            Log.d(tag, "Camera use cases bound (front=$front, wanted=${effectiveQuality().label}, bound=${bound.label})")
         } catch (e: Exception) {
             Log.e(tag, "Use case binding failed; will retry in ${BIND_RETRY_MS / 1000}s", e)
             scheduleBindRetry()
         }
+    }
+
+    private fun supportedQualities(provider: ProcessCameraProvider): List<VideoQuality> {
+        val capabilities = Recorder.getVideoCapabilities(provider.getCameraInfo(currentCameraSelector))
+        return VideoQuality.entries.filter { capabilities.isQualitySupported(it.toCameraX(), DynamicRange.SDR) }
+    }
+
+    /**
+     * Android does not promise that recording at a high quality works together with the live view
+     * and motion detection. Step down until it does, because a viewer who picks a quality from
+     * far away must never end up with a camera that records nothing.
+     */
+    private fun bindBest(
+        provider: ProcessCameraProvider,
+        lifecycleOwner: LifecycleOwner,
+        supported: List<VideoQuality>,
+        imageAnalysis: ImageAnalysis
+    ): VideoQuality {
+        val ladder = effectiveQuality().orLower().let { all -> all.filter { it in supported }.ifEmpty { all } }
+        var last: Exception? = null
+        for (quality in ladder) {
+            for (withPreview in listOf(true, false)) {
+                // No custom executor: CameraX's default IO executor keeps encoder/muxer work (and the
+                // heavy Finalize step) off the main thread. Our own listener still runs on main.
+                val recorder = Recorder.Builder()
+                    .setQualitySelector(
+                        QualitySelector.from(quality.toCameraX(), FallbackStrategy.lowerQualityOrHigherThan(quality.toCameraX()))
+                    )
+                    .setTargetVideoEncodingBitRate(quality.bitrateBps)
+                    .build()
+                val capture = VideoCapture.withOutput(recorder)
+                try {
+                    provider.unbindAll()
+                    camera = if (withPreview) {
+                        provider.bindToLifecycle(lifecycleOwner, currentCameraSelector, previewUseCase, capture, imageAnalysis)
+                    } else {
+                        provider.bindToLifecycle(lifecycleOwner, currentCameraSelector, capture, imageAnalysis)
+                    }
+                    videoCapture = capture
+                    return quality
+                } catch (e: IllegalArgumentException) {
+                    // This combination does not fit the camera. Any other error is for the retry.
+                    Log.w(tag, "${quality.label} does not fit (preview=$withPreview): ${e.message}")
+                    last = e
+                }
+            }
+        }
+        throw last ?: IllegalStateException("No recording quality works")
     }
 
     /**
@@ -409,75 +512,198 @@ class CameraEngine(
         if (_engineState.value.isInitialized) requestRebind()
     }
 
-    private fun processFrameForAnalysis(imageProxy: ImageProxy) {
+    private fun processFrame(image: ImageProxy) {
         try {
             val state = _engineState.value
             val throttled = thermalThrottled
             val now = SystemClock.elapsedRealtime()
+            rotation = image.imageInfo.rotationDegrees
 
-            // 0. Live stream: convert synchronously, the frame is closed below.
-            frameSink?.onFrame(imageProxy)
+            // Live stream: converted synchronously, because the frame is closed below.
+            frameSink?.onFrame(image, brightening)
 
-            // 1. Motion detection on the raw Y plane, a few times a second (fewer when hot).
-            if (state.isMotionDetectionActive && scheduler.shouldCheckMotion(now, throttled)) {
-                val motionResult = motionDetector.processYPlane(imageProxy)
-                scheduler.onMotionResult(now, motionResult.hasMotion)
-                if (motionResult.hasMotion) {
-                    currentSegment?.onMotion(System.currentTimeMillis())
-                    markSavingClip()
-                    alertManager.onMotionDetected(motionResult.changedPixelRatio) { SnapshotEncoder.encode(imageProxy) }
-                }
-                if (state.motionDetected != motionResult.hasMotion) {
-                    _engineState.update { it.copy(motionDetected = motionResult.hasMotion) }
-                }
+            if (scheduler.shouldCheckMotion(now, throttled)) {
+                val result = motionDetector.processYPlane(image)
+                adaptToLight(now)
+                if (state.isMotionDetectionActive) onMotionResult(now, result, image)
             }
-
-            // 2. Face detection is the most expensive step: full rate only right after activity.
-            if (state.isFaceDetectionActive &&
-                scheduler.shouldScanFaces(now, throttled, state.isMotionDetectionActive)
+            if (state.isObjectDetectionActive && !detecting.get() &&
+                scheduler.shouldScan(now, throttled, state.isMotionDetectionActive)
             ) {
-                // The callback runs before the detector closes the frame, so a snapshot can still read it.
-                faceDetector.processImageProxy(imageProxy) { result -> onFaceResult(result, imageProxy) }
-                return
+                scanForObjects(now, image, state.isMotionDetectionActive)
             }
-            if (!state.isFaceDetectionActive && state.activeFaceCount > 0) {
-                _engineState.update { it.copy(activeFaceCount = 0, faces = emptyList()) }
-            }
-            imageProxy.close()
         } catch (e: Exception) {
             Log.e(tag, "Error analyzing frame", e)
-            try {
-                imageProxy.close()
-            } catch (_: Exception) {}
+        } finally {
+            image.close()
         }
+    }
+
+    private fun onMotionResult(now: Long, result: MotionDetector.MotionResult, image: ImageProxy) {
+        scheduler.onMotionResult(now, result.hasMotion)
+        if (result.hasMotion) {
+            motionBox = result.region?.let { Box.upright(it, rotation) }
+            motionAt = now
+            currentSegment?.onMotion(System.currentTimeMillis())
+            markSavingClip()
+            alertManager.onMotion {
+                motionPicture.copyFrom(image, brightening)
+                motionPicture.snapshot()
+            }
+        }
+        if (_engineState.value.motionDetected != result.hasMotion) {
+            _engineState.update { it.copy(motionDetected = result.hasMotion) }
+        }
+    }
+
+    /** Copies the frame and looks at it on another thread, so the live view stays smooth. */
+    private fun scanForObjects(now: Long, image: ImageProxy, motionOn: Boolean) {
+        detecting.set(true)
+        try {
+            detectionPicture.copyFrom(image, brightening)
+            val motion = motionBox?.takeIf { now - motionAt < MOTION_BOX_MS }
+            detectionExecutor.execute {
+                try {
+                    lookForObjects(now, motion, motionOn)
+                } catch (e: Exception) {
+                    Log.e(tag, "Object detection failed", e)
+                } finally {
+                    detecting.set(false)
+                }
+            }
+        } catch (e: Exception) {
+            detecting.set(false)
+            throw e
+        }
+    }
+
+    private fun lookForObjects(now: Long, motion: Box?, motionOn: Boolean) {
+        val detector = objectDetector ?: return
+        if (trackerStale) {
+            trackerStale = false
+            tracker.clear()
+        }
+        val region = regionPicker.next(motion, tracker.lastPerson(), detectionPicture.aspect)
+        val found = detector.detect(detectionPicture.crop(region)).map {
+            it.copy(box = Box(region.x + it.box.x * region.w, region.y + it.box.y * region.h, it.box.w * region.w, it.box.h * region.h).clipped())
+        }
+        // Without motion detection there is nothing to compare with, so everything counts.
+        tracker.onDetections(now, region, found, if (motionOn) motion else WHOLE)
+        val objects = tracker.current()
+        val people = objects.count { it.kind == ObjectKind.PERSON }
+        scheduler.onPeople(now, people)
+        if (people > 0) {
+            currentSegment?.onPerson(System.currentTimeMillis())
+            markSavingClip()
+        }
+        for (kind in objects.map { it.kind }.distinct()) {
+            val moving = motion != null && objects.any { it.kind == kind && motion.intersects(it.box) }
+            if (kind == ObjectKind.PERSON || moving || !motionOn) {
+                alertManager.onObjects(kind, objects.count { it.kind == kind }) { detectionPicture.snapshot() }
+            }
+        }
+        if (_engineState.value.objects != objects) _engineState.update { it.copy(objects = objects) }
+        onPeople?.invoke(people)
+    }
+
+    /** Follows the light in the room: night settings, a brighter live view, and the lamp. */
+    private fun adaptToLight(now: Long) {
+        val settings = preferences.settingsFlow.value
+        val light = motionDetector.brightness
+        val state = _engineState.value
+        val night = if (lightPolicy.isLighting) state.isNight
+        else nightPolicy.update(now, settings.nightMode, light.mean, exposureMs, iso)
+        brightening = if (night) Brightening.of(light.mean, light.dark, light.bright) else null
+        if (night != state.isNight) {
+            Log.d(tag, "Night $night (mean=${light.mean}, exposure=$exposureMs ms, iso=$iso)")
+            _engineState.update { it.copy(isNight = night) }
+            coroutineScope.launch { applyExposure() }
+        }
+        lightPolicy.update(now, settings.nightLight, night, state.people > 0, state.isFlashlightOn)?.let { on ->
+            coroutineScope.launch { setFlashlight(on) }
+        }
+    }
+
+    /**
+     * Night: collect light for longer, so fewer pictures a second. This also helps the recording.
+     * Phones with Android's own Low Light Boost use that.
+     */
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
+    private fun applyExposure() {
+        val cam = camera ?: return
+        val night = _engineState.value.isNight
+        try {
+            val boost = cam.cameraInfo.isLowLightBoostSupported
+            if (boost) cam.cameraControl.enableLowLightBoostAsync(night)
+            val ranges = Camera2CameraInfo.from(cam.cameraInfo)
+                .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty()
+            val slow = ranges.filter { it.upper <= 30 }.minWithOrNull(compareBy({ it.lower }, { -it.upper }))
+            val options = CaptureRequestOptions.Builder()
+            if (night && !boost && slow != null) {
+                options.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, slow)
+            }
+            Camera2CameraControl.from(cam.cameraControl).setCaptureRequestOptions(options.build())
+
+            val exposure = cam.cameraInfo.exposureState
+            if (exposure.isExposureCompensationSupported) {
+                val step = exposure.exposureCompensationStep.toFloat()
+                val extra = if (night) (NIGHT_EXTRA_EV / step).toInt() else 0
+                val wanted = preferences.settingsFlow.value.exposure + extra
+                cam.cameraControl.setExposureCompensationIndex(
+                    wanted.coerceIn(exposure.exposureCompensationRange.lower, exposure.exposureCompensationRange.upper)
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(tag, "This camera does not take the exposure settings", e)
+        }
+        motionDetector.reset()
+    }
+
+    private fun applyZoom() {
+        val cam = camera ?: return
+        val zoom = cam.cameraInfo.zoomState.value ?: return
+        cam.cameraControl.setZoomRatio(preferences.settingsFlow.value.zoom.coerceIn(zoom.minZoomRatio, zoom.maxZoomRatio))
+        forgetScene()
+    }
+
+    private fun forgetScene() {
+        motionDetector.reset()
+        motionBox = null
+        trackerStale = true
+    }
+
+    /** What a viewer can adjust on this camera. */
+    data class Limits(val minZoom: Float, val maxZoom: Float, val minExposure: Int, val maxExposure: Int, val hasLight: Boolean)
+
+    fun limits(): Limits {
+        val info = camera?.cameraInfo ?: return Limits(1f, 1f, 0, 0, false)
+        val zoom = info.zoomState.value
+        val ev = info.exposureState.takeIf { it.isExposureCompensationSupported }?.exposureCompensationRange
+        // Far digital zoom shows only blocks, and is easy to get lost in.
+        return Limits(
+            zoom?.minZoomRatio ?: 1f, (zoom?.maxZoomRatio ?: 1f).coerceAtMost(10f), ev?.lower ?: 0, ev?.upper ?: 0,
+            info.hasFlashUnit()
+        )
+    }
+
+    /** Focuses and measures light at a point of the upright picture (0..1). */
+    fun focusAt(x: Float, y: Float): Boolean {
+        val cam = camera ?: return false
+        val (sx, sy) = when (rotation) {
+            90 -> y to 1f - x
+            180 -> 1f - x to 1f - y
+            270 -> 1f - y to x
+            else -> x to y
+        }
+        val point = SurfaceOrientedMeteringPointFactory(1f, 1f).createPoint(sx, sy)
+        val action = FocusMeteringAction.Builder(point).setAutoCancelDuration(30, TimeUnit.SECONDS).build()
+        if (!cam.cameraInfo.isFocusMeteringSupported(action)) return false
+        cam.cameraControl.startFocusAndMetering(action)
+        return true
     }
 
     private fun markSavingClip() {
         if (currentSegment != null && !_engineState.value.isSavingClip) _engineState.update { it.copy(isSavingClip = true) }
-    }
-
-    private fun onFaceResult(result: FaceDetectionResult, frame: ImageProxy) {
-        scheduler.onFaceResult(SystemClock.elapsedRealtime(), result.faceCount)
-        if (result.faceCount > 0) {
-            currentSegment?.onFace(System.currentTimeMillis())
-            markSavingClip()
-            alertManager.onFaceDetected(result.faceCount) { SnapshotEncoder.encode(frame) }
-        }
-        val boxes = if (result.frameWidth > 0 && result.frameHeight > 0) {
-            result.faces.map { face ->
-                val b = face.boundingBox
-                FaceBox(
-                    x = (b.left.toFloat() / result.frameWidth).coerceIn(0f, 1f),
-                    y = (b.top.toFloat() / result.frameHeight).coerceIn(0f, 1f),
-                    w = (b.width().toFloat() / result.frameWidth).coerceIn(0f, 1f),
-                    h = (b.height().toFloat() / result.frameHeight).coerceIn(0f, 1f)
-                )
-            }
-        } else emptyList()
-        val current = _engineState.value
-        if (current.activeFaceCount != result.faceCount || current.faces != boxes) {
-            _engineState.update { it.copy(activeFaceCount = result.faceCount, faces = boxes) }
-        }
     }
 
     @SuppressLint("MissingPermission")
@@ -496,7 +722,7 @@ class CameraEngine(
         }
         val settings = preferences.settingsFlow.value
         val enableAudio = settings.recordAudio && PermissionHelper.hasAudioPermission(context)
-        val segmentMaxSeconds = settings.segmentDurationMinutes * 60L
+        val segmentMaxSeconds = effectiveQuality().maxSegmentSeconds(settings.segmentDurationMinutes)
 
         val nextFile = segmentedRecorder.createNextRecordingFile()
         val segment = Segment(nextFile, System.currentTimeMillis())
@@ -566,7 +792,16 @@ class CameraEngine(
                     // segment that failed within seconds backs off so a camera that cannot be
                     // opened does not turn into a tight start/fail loop.
                     if (isContinuousRecordingActive && _engineState.value.isInitialized) {
-                        if (failedFast) {
+                        quickFailures = if (failedFast) quickFailures + 1 else 0
+                        val bound = _engineState.value.actualQuality
+                        if (quickFailures == MAX_QUICK_FAILURES && bound != null && bound > VideoQuality.HD) {
+                            Log.w(tag, "Recording at ${bound.label} keeps failing; using a lower quality")
+                            quickFailures = 0
+                            qualityCeiling = VideoQuality.entries[bound.ordinal - 1]
+                            rebindPending = true
+                            rebindIfPending()
+                            if (useCasesBound) startContinuousRecording()
+                        } else if (failedFast) {
                             val wait = restartBackoff.onFailure()
                             Log.w(tag, "Segment failed immediately; retrying in ${wait}ms")
                             coroutineScope.launch {
@@ -588,7 +823,7 @@ class CameraEngine(
     private fun keepOrDiscard(segment: Segment<File>) {
         val decision = idleHold.onFinished(segment, ClipPolicy.effectiveMode(preferences.settingsFlow.value))
         decision.save.forEach {
-            segmentedRecorder.onSegmentCompleted(it.file, it.durationSeconds, it.hadMotion, it.hadFace, it.startedAtMs)
+            segmentedRecorder.onSegmentCompleted(it.file, it.durationSeconds, it.hadMotion, it.hadPerson, it.startedAtMs)
         }
         decision.discard.forEach { segmentedRecorder.discard(it.file) }
         if (!isContinuousRecordingActive) discardHeld()
@@ -635,12 +870,18 @@ class CameraEngine(
         }
     }
 
+    /** For a viewer who sees that something is wrong: closes and opens the camera again. */
+    fun restart() {
+        coroutineScope.launch { forceRebind() }
+    }
+
     /** Sets the torch; returns false when the active camera has no flash unit (e.g. front camera). */
     fun setFlashlight(on: Boolean): Boolean {
         val cam = camera ?: return false
         if (!cam.cameraInfo.hasFlashUnit()) return false
         cam.cameraControl.enableTorch(on)
         _engineState.update { it.copy(isFlashlightOn = on) }
+        motionDetector.reset() // the light changes everything the camera sees
         return true
     }
 
@@ -660,20 +901,10 @@ class CameraEngine(
             return
         }
         currentCameraSelector = target
+        preferences.updateSettings {
+            it.copy(frontCamera = target == CameraSelector.DEFAULT_FRONT_CAMERA, zoom = 1f, exposure = 0)
+        }
         requestRebind()
-    }
-
-    fun toggleMotionDetection(enabled: Boolean) {
-        preferences.updateSettings { it.copy(motionDetectionEnabled = enabled) }
-    }
-
-    fun toggleFaceDetection(enabled: Boolean) {
-        preferences.updateSettings { it.copy(faceDetectionEnabled = enabled) }
-    }
-
-    /** Turns live streaming on or off. The recording service reacts to the setting. */
-    fun toggleStreaming(enabled: Boolean) {
-        preferences.updateSettings { it.copy(streamingEnabled = enabled) }
     }
 
     /** Mirrors the publisher's connection state into the UI state. */
@@ -684,7 +915,7 @@ class CameraEngine(
     fun release() {
         stopRecording()
         // Order matters: nothing may still be handing frames to native code (the stream's
-        // converter, ML Kit) when the caller frees it, so unbind and drain the analysis
+        // converter, the detector) when the caller frees it, so unbind and drain the analysis
         // thread before returning.
         frameSink = null
         cameraStateLive?.removeObserver(cameraStateObserver)
@@ -693,7 +924,9 @@ class CameraEngine(
         if (!analysisExecutor.awaitTermination(2, TimeUnit.SECONDS)) {
             Log.w(tag, "Analysis thread did not stop in time")
         }
-        faceDetector.close()
+        detectionExecutor.execute { objectDetector?.close() }
+        detectionExecutor.shutdown()
+        detectionExecutor.awaitTermination(2, TimeUnit.SECONDS)
         coroutineScope.cancel()
     }
 
@@ -706,5 +939,10 @@ class CameraEngine(
         // CameraState.StateError: MAX_CAMERAS_IN_USE, CAMERA_IN_USE, OTHER_RECOVERABLE_ERROR
         val RECOVERABLE_CAMERA_ERRORS = setOf(1, 2, 3)
         const val MIN_HEALTHY_SEGMENT_SECONDS = 2L
+        const val MAX_QUICK_FAILURES = 3
+
+        const val MOTION_BOX_MS = 2_000L
+        const val NIGHT_EXTRA_EV = 1f
+        val WHOLE = Box(0f, 0f, 1f, 1f)
     }
 }

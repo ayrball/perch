@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageProxy
+import com.perch.cam.camera.Brightening
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -82,13 +83,13 @@ class WebRTCPublisher(
         converter.release()
     }
 
-    override fun onFrame(image: ImageProxy) {
+    override fun onFrame(image: ImageProxy, brighten: Brightening?) {
         val source = videoSource ?: return
         val now = SystemClock.elapsedRealtimeNanos()
         if (!limiter.accept(now)) return
 
         val buffer = try {
-            converter.convert(image)
+            converter.convert(image, brighten)
         } catch (e: Exception) {
             Log.w(tag, "Dropping frame: conversion failed", e)
             return

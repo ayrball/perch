@@ -9,10 +9,17 @@ enum class VideoQuality(val label: String, val bitrateBps: Int) {
     // security camera needs, so each quality carries an explicit target.
     HD("720p", 3_000_000),
     FHD("1080p", 6_000_000),
+    QHD("1440p", 11_000_000),
     UHD("4K", 20_000_000);
 
     /** Bytes one recording segment of [minutes] at this quality takes on disk (video only, approx). */
     fun bytesPerSegment(minutes: Int): Long = bitrateBps / 8L * 60L * minutes.coerceAtLeast(1)
+
+    /** This quality and every lower one, best first: what to try when the phone cannot do it. */
+    fun orLower(): List<VideoQuality> = entries.filter { it <= this }.sortedDescending()
+
+    /** Longest file in seconds. A 4K file stays small enough to play in a browser. */
+    fun maxSegmentSeconds(minutes: Int): Long = (minutes * 60L).let { if (this == UHD) minOf(it, 60L) else it }
 
     companion object {
         val DEFAULT = FHD

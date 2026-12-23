@@ -7,7 +7,7 @@ import com.perch.cam.data.RecordMode
 class Segment<F>(val file: F, val startedAtMs: Long) {
     @Volatile var hadMotion = false
         private set
-    @Volatile var hadFace = false
+    @Volatile var hadPerson = false
         private set
     @Volatile var firstActivityMs: Long? = null
         private set
@@ -18,7 +18,7 @@ class Segment<F>(val file: F, val startedAtMs: Long) {
     val hadActivity: Boolean get() = lastActivityMs != null
 
     fun onMotion(nowMs: Long) { hadMotion = true; touch(nowMs) }
-    fun onFace(nowMs: Long) { hadFace = true; touch(nowMs) }
+    fun onPerson(nowMs: Long) { hadPerson = true; touch(nowMs) }
 
     private fun touch(nowMs: Long) {
         if (firstActivityMs == null) firstActivityMs = nowMs
@@ -42,7 +42,7 @@ object ClipPolicy {
 
     /** Without any detector there is nothing to trigger a clip, so everything is kept. */
     fun effectiveMode(s: PerchSettings): RecordMode =
-        if (s.motionDetectionEnabled || s.faceDetectionEnabled) s.recordMode else RecordMode.CONTINUOUS
+        if (s.motionDetectionEnabled || s.objectDetectionEnabled) s.recordMode else RecordMode.CONTINUOUS
 
     fun shouldRollOver(mode: RecordMode, segment: Segment<*>, seconds: Long, maxSeconds: Long, nowMs: Long): Boolean {
         if (seconds >= maxSeconds) return true

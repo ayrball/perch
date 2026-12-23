@@ -3,10 +3,10 @@ package com.perch.cam.viewer
 import com.perch.cam.control.ControlApi
 import com.perch.cam.control.ControlServer
 import com.perch.cam.control.FakeBackend
-import com.perch.cam.control.RemoteSettingsChange
 import com.perch.cam.data.AlertEvent
 import com.perch.cam.data.AlertType
 import com.perch.cam.data.RecordMode
+import com.perch.cam.data.ViewerAlerts
 import com.perch.cam.util.MiniJson
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -119,8 +119,8 @@ class CameraClientTest {
 
     @Test
     fun changesSettings() = runBlocking {
-        val s = client().changeSettings(RemoteSettingsChange(cameraName = "Garage", recordMode = RecordMode.CONTINUOUS))
-        assertEquals("Garage", s.cameraName)
+        val s = client().changeSettings(mapOf("cameraName" to "Garage", "recordMode" to "CONTINUOUS"))
+        assertEquals("Garage", s.values.cameraName)
         assertEquals(RecordMode.CONTINUOUS, backend.perchSettings.recordMode)
     }
 
@@ -130,6 +130,32 @@ class CameraClientTest {
         assertEquals("v=0 answer", answer)
         client().closeLive(path!!)
         assertEquals(listOf("s1"), backend.closedSessions)
+    }
+}
+
+class AlertFilterTest {
+    private fun event(id: Long, kind: EventKind, at: Long = 0, ongoing: Boolean = false, greeting: Boolean = false) =
+        CameraEvent("c", id, kind, "", "", at, false, ClipState.NONE, null, 0, false, null, ongoing, greeting)
+
+    @Test
+    fun theChoiceDecidesWhatIsShown() {
+        fun shown(choice: ViewerAlerts) = EventKind.entries.filter { AlertFilter.wants(event(1, it), choice) }
+        assertEquals(EventKind.entries.toList(), shown(ViewerAlerts.ALL))
+        assertEquals(listOf(EventKind.PERSON, EventKind.MESSAGE, EventKind.SYSTEM), shown(ViewerAlerts.PEOPLE))
+        assertEquals(emptyList<EventKind>(), shown(ViewerAlerts.OFF))
+    }
+
+    @Test
+    fun theSameVisitAndPerchsOwnGreetingAreNoNews() {
+        assertEquals(false, AlertFilter.wants(event(1, EventKind.PERSON, ongoing = true), ViewerAlerts.ALL))
+        assertEquals(false, AlertFilter.wants(event(1, EventKind.SYSTEM, greeting = true), ViewerAlerts.ALL))
+    }
+
+    @Test
+    fun afterAPauseOnlyNewAndRecentEventsAreShown() {
+        val now = 100 * 3_600_000L
+        val events = listOf(event(9, EventKind.PERSON, now - 1_000), event(8, EventKind.PERSON, now - 7 * 3_600_000L), event(7, EventKind.PERSON, now - 2_000), event(10, EventKind.MOTION, now))
+        assertEquals(listOf(9L, 10L), AlertFilter.missed(events, lastId = 7, ViewerAlerts.ALL, now).map { it.id })
     }
 }
 

@@ -24,6 +24,7 @@ import com.perch.cam.control.ControlApi
 import com.perch.cam.control.ControlServer
 import com.perch.cam.control.ServiceControlBackend
 import com.perch.cam.control.SirenPlayer
+import com.perch.cam.control.toJsonMap
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.detection.AlertManager
 import com.perch.cam.receiver.ResumeNotifier
@@ -33,6 +34,11 @@ import com.perch.cam.streaming.StreamConfig
 import com.perch.cam.streaming.StreamState
 import com.perch.cam.streaming.WebRTCPublisher
 import com.perch.cam.streaming.WhepServer
+import com.perch.cam.util.MiniJson
+import com.perch.cam.voice.Greeter
+import com.perch.cam.voice.MessageStore
+import com.perch.cam.voice.Speaker
+import com.perch.cam.voice.SpeakerVolume
 import com.perch.cam.util.BatteryMonitor
 import com.perch.cam.util.BatteryStatus
 import com.perch.cam.util.PermissionHelper
@@ -65,6 +71,10 @@ class RecordingService : Service() {
     private lateinit var publisher: WebRTCPublisher
     private lateinit var siren: SirenPlayer
     private lateinit var whep: WhepServer
+    private lateinit var volume: SpeakerVolume
+    private lateinit var speaker: Speaker
+    private lateinit var messages: MessageStore
+    private lateinit var greeter: Greeter
     private val serviceLifecycleOwner = ServiceLifecycleOwner()
     lateinit var cameraEngine: CameraEngine
         private set
@@ -112,7 +122,16 @@ class RecordingService : Service() {
         publisher = WebRTCPublisher(this, serviceScope)
         siren = SirenPlayer(this)
 
-        whep = WhepServer(this)
+        whep = WhepServer(this) {
+            preferences.settingsFlow.value.viewersCanHear && PermissionHelper.hasAudioPermission(this)
+        }
+        volume = SpeakerVolume(this) { preferences.settingsFlow.value.speakerVolume }
+        speaker = Speaker(this, volume)
+        messages = MessageStore.of(this)
+        greeter = Greeter(this, serviceScope, preferences, messages, speaker, alertManager) {
+            siren.active.value || whep.callCount.value > 0
+        }
+        cameraEngine.onPeople = greeter::onPeople
         cameraEngine.frameSink = FrameFanOut(whep, publisher)
         serviceLifecycleOwner.start()
         cameraEngine.initialize(serviceLifecycleOwner, null)
@@ -162,7 +181,31 @@ class RecordingService : Service() {
 
         // A new access code signs everybody out, including those watching right now.
         serviceScope.launch {
-            preferences.settingsFlow.map { it.controlToken }.distinctUntilChanged().drop(1).collect { whep.closeAll() }
+            preferences.settingsFlow.map { it.controlToken }.distinctUntilChanged().drop(1).collect {
+                whep.closeAll()
+                controlServer?.dropViewers()
+            }
+        }
+
+        // Every new event goes to the connected viewer phones at once.
+        serviceScope.launch {
+            alertManager.newEvents.collect { controlServer?.announce(MiniJson.stringify(it.toJsonMap())) }
+        }
+
+        // Somebody listens or talks: they must be heard, and Perch itself keeps quiet.
+        serviceScope.launch {
+            whep.callCount.map { it > 0 }.distinctUntilChanged().drop(1).collect { inCall ->
+                if (inCall) {
+                    speaker.stop()
+                    volume.raise()
+                } else volume.lower()
+                updateNotification()
+            }
+        }
+
+        // Muting takes effect for those who listen now, too.
+        serviceScope.launch {
+            preferences.settingsFlow.map { it.viewersCanHear }.distinctUntilChanged().drop(1).collect { whep.closeCalls() }
         }
 
         // "Continuous Recording" in Settings takes effect immediately, not only at service start.
@@ -174,15 +217,6 @@ class RecordingService : Service() {
                 .collect { enabled ->
                     if (enabled) cameraEngine.startContinuousRecording() else cameraEngine.stopRecording()
                 }
-        }
-
-        // Turning audio on or off changes which foreground-service types the service may claim.
-        serviceScope.launch {
-            preferences.settingsFlow
-                .map { it.recordAudio }
-                .distinctUntilChanged()
-                .drop(1)
-                .collect { if (foregroundStarted && !shutDown) startForegroundCompat() }
         }
 
         // The "Silence siren" action must appear as soon as the siren starts.
@@ -221,7 +255,10 @@ class RecordingService : Service() {
             alertDao = database.alertDao(),
             siren = siren,
             battery = batteryMonitor.status,
-            whep = whep
+            whep = whep,
+            greeter = greeter,
+            messageStore = messages,
+            scope = serviceScope
         )
         val api = ControlApi(backend) { preferences.settingsFlow.value.controlToken }
         controlServer = ControlServer(api, port, pages = AssetPages(assets)).also {
@@ -237,6 +274,8 @@ class RecordingService : Service() {
                     val cutoff = System.currentTimeMillis() - ALERT_KEEP_MS
                     PerchApp.instance.database.alertDao().pruneOldAlerts(cutoff)
                     alertManager.pruneSnapshots(cutoff)
+                    Greeter.directory(this@RecordingService).listFiles()
+                        ?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
                 } catch (e: Exception) {
                     Log.e(tag, "Retention pass failed", e)
                 }
@@ -303,19 +342,31 @@ class RecordingService : Service() {
     }
 
     /**
-     * On Android 14+ a declared foreground-service type whose permission is missing makes
-     * startForeground throw, and claiming the microphone while not using it shows a misleading
-     * privacy indicator, so the microphone type is only claimed when audio is on and granted.
+     * Android only lets a service claim the microphone while the app is on screen, so it is claimed
+     * at the start, whenever the phone allows it. Nothing listens until sound is recorded, a viewer
+     * listens, or a visitor leaves a message.
      */
     private fun startForegroundCompat() {
-        var type = 0
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-            if (preferences.settingsFlow.value.recordAudio && PermissionHelper.hasAudioPermission(this)) {
-                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildOngoingNotification(), 0)
+            return
+        }
+        val camera = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        if (PermissionHelper.hasAudioPermission(this)) {
+            try {
+                val both = camera or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, buildOngoingNotification(), both)
+                return
+            } catch (e: SecurityException) {
+                Log.w(tag, "The microphone cannot be used from here; going on without it", e)
             }
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, buildOngoingNotification(), type)
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, buildOngoingNotification(), camera)
+    }
+
+    /** The user just allowed the microphone, with the app on screen. */
+    fun onMicrophoneAllowed() {
+        if (foregroundStarted && !shutDown) startForegroundCompat()
     }
 
     /** Refreshes the status notification; once a minute is plenty for a phone that never sleeps. */
@@ -343,6 +394,7 @@ class RecordingService : Service() {
                 StreamState.CONNECTING, StreamState.RECONNECTING -> add("connecting stream")
                 StreamState.IDLE -> Unit
             }
+            if (whep.callCount.value > 0) add("a viewer is listening or talking")
             if (engine.isThermalThrottled) add("reduced quality (phone is hot)")
         }.joinToString(" · ")
 
@@ -360,8 +412,8 @@ class RecordingService : Service() {
         val pendingStop = PendingIntent.getService(this, 1, stopIntent, PendingIntent.FLAG_IMMUTABLE)
 
         val builder = NotificationCompat.Builder(this, PerchApp.CHANNEL_RECORDING_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("Perch is Active • up $uptime")
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Perch is on · $uptime")
             .setContentText(details)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -394,9 +446,11 @@ class RecordingService : Service() {
         controlServer?.stop()
         controlServer = null
         siren.stop()
+        speaker.release()
         // The camera engine goes first: it stops handing frames to the publisher and waits for
         // the analysis thread, so the publisher can free its native buffers safely afterwards.
         cameraEngine.release()
+        alertManager.release()
         publisher.release()
         // Not on serviceScope: that is cancelled below, and native memory must still be freed.
         CoroutineScope(Dispatchers.Default).launch { whep.release() }

@@ -1,6 +1,7 @@
 package com.perch.cam.streaming
 
 import android.content.Context
+import android.media.AudioAttributes
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
@@ -13,6 +14,7 @@ import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.audio.JavaAudioDeviceModule
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -33,10 +35,31 @@ internal object PeerFactory {
         PeerConnectionFactory.initialize(
             PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions()
         )
+        // The microphone only opens while a connection sends sound, and it closes again after.
+        // Echo is removed in software: old phones do that badly when the sound comes from the
+        // loudspeaker and not from the earpiece.
+        val audio = JavaAudioDeviceModule.builder(context.applicationContext)
+            .setUseHardwareAcousticEchoCanceler(false)
+            .setUseHardwareNoiseSuppressor(false)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA) // the loudspeaker, at media volume
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .createAudioDeviceModule()
         return PeerConnectionFactory.builder()
+            .setAudioDeviceModule(audio)
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
             .createPeerConnectionFactory()
+    }
+}
+
+/** How much speech is cleaned up before it is sent. */
+internal fun speechConstraints() = MediaConstraints().apply {
+    for (name in listOf("googEchoCancellation", "googNoiseSuppression", "googAutoGainControl", "googHighpassFilter")) {
+        mandatory.add(MediaConstraints.KeyValuePair(name, "true"))
     }
 }
 
