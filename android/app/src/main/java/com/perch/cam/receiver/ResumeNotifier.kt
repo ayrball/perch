@@ -21,7 +21,8 @@ object ResumeNotifier {
         BOOT("Perch is not recording", "The phone restarted. Tap to resume 24/7 monitoring."),
         UPDATED("Perch was updated", "Tap to resume monitoring with the new version."),
         RESTART_BLOCKED("Perch stopped recording", "Android stopped the camera in the background. Tap to resume."),
-        PERMISSION("Perch needs the camera permission", "Tap to open Perch and allow camera access so it can record.")
+        PERMISSION("Perch needs the camera permission", "Tap to open Perch and allow camera access so it can record."),
+        ALERTS_BLOCKED("Perch alerts are off", "Android stopped them in the background. Tap to get alerts from your cameras again.")
     }
 
     fun notify(context: Context, reason: Reason) {
@@ -33,7 +34,7 @@ object ResumeNotifier {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val notification = NotificationCompat.Builder(context, PerchApp.CHANNEL_ALERTS_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification).setColor(PerchApp.COLOR)
             .setContentTitle(reason.title)
             .setContentText(reason.text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(reason.text))

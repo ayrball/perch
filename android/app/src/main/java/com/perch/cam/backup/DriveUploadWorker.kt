@@ -7,6 +7,7 @@ import androidx.work.WorkerParameters
 import com.perch.cam.PerchApp
 import com.perch.cam.camera.SegmentedRecorder
 import com.perch.cam.data.PerchPreferences
+import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.UploadStatus
 import com.perch.cam.storage.RetentionManager
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +26,7 @@ class DriveUploadWorker(
 
     companion object {
         private const val MAX_ATTEMPTS = 8
+        private const val JUST_UPLOADED_MS = 60 * 60_000L
 
         // The immediate and the periodic worker have different unique names, so serialize them
         // here instead of letting two runs upload the same file twice.
@@ -67,7 +69,11 @@ class DriveUploadWorker(
             }
 
             recordingDao.updateUploadStatus(item.id, UploadStatus.UPLOADING, null)
-            when (val result = drive.uploadVideoFile(file)) {
+            var outcome = drive.uploadVideoFile(file, settings.cameraId, settings.cameraName)
+            if (outcome is DriveResult.QuotaExceeded && freeDriveSpace(drive, settings, file.length())) {
+                outcome = drive.uploadVideoFile(file, settings.cameraId, settings.cameraName)
+            }
+            when (val result = outcome) {
                 is DriveResult.Success -> {
                     // The file is already in Drive: record that even if WorkManager cancels this
                     // run right now, otherwise the same file would be uploaded again.
@@ -99,6 +105,7 @@ class DriveUploadWorker(
             }
         }
 
+        deleteOldClips(drive, settings)
         (drive.fetchQuota() as? DriveResult.Success)?.let { status.recordQuota(it.value) }
 
         return when {
@@ -106,5 +113,25 @@ class DriveUploadWorker(
             runAttemptCount >= MAX_ATTEMPTS -> Result.success() // the periodic job tries again later
             else -> Result.retry()
         }
+    }
+
+    /** Applies the user's age and size limits to the clips Perch has in Drive. */
+    private suspend fun deleteOldClips(drive: DriveApiHelper, settings: PerchSettings) {
+        val clips = (drive.listClips() as? DriveResult.Success)?.value ?: return
+        val now = System.currentTimeMillis()
+        val doomed = DriveJanitor.plan(clips, now, settings.driveKeepDays, settings.driveMaxGb)
+        val deleted = doomed.filter { drive.deleteClip(it.id) is DriveResult.Success }.map { it.id }.toSet()
+        if (deleted.isNotEmpty()) Log.i(tag, "Deleted ${deleted.size} old clips from Drive")
+        // Also notices clips that another camera or the user removed.
+        val left = clips.map { it.id }.toSet() - deleted
+        PerchApp.instance.database.recordingDao().forgetDriveCopies(left, now - JUST_UPLOADED_MS)
+    }
+
+    /** Only when the user allowed Perch to delete clips at all. */
+    private suspend fun freeDriveSpace(drive: DriveApiHelper, settings: PerchSettings, needBytes: Long): Boolean {
+        if (settings.driveKeepDays == 0 && settings.driveMaxGb == 0) return false
+        val clips = (drive.listClips() as? DriveResult.Success)?.value ?: return false
+        val doomed = DriveJanitor.planForFullDrive(clips, needBytes)
+        return doomed.isNotEmpty() && doomed.all { drive.deleteClip(it.id) is DriveResult.Success }
     }
 }

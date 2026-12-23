@@ -44,6 +44,7 @@ class DriveApiHelper(private val context: Context) {
 
     companion object {
         const val FOLDER_NAME = "Perch Recordings"
+        private const val CAMERA_ID = "cameraId"
         private const val FOLDER_MIME = "application/vnd.google-apps.folder"
         private val QUOTA_REASONS = setOf("storageQuotaExceeded", "quotaExceeded", "teamDriveFileLimitExceeded")
 
@@ -86,20 +87,54 @@ class DriveApiHelper(private val context: Context) {
     }
 
     /** Uploads [localFile] into the "Perch Recordings" folder and returns the new Drive file id. */
-    suspend fun uploadVideoFile(localFile: JavaFile): DriveResult<String> = call {
+    suspend fun uploadVideoFile(localFile: JavaFile, cameraId: String, cameraName: String): DriveResult<String> = call {
         val service = requireService()
         // A failure to find or create the folder aborts the upload: dumping recordings in the
         // Drive root would be worse than waiting for the next attempt.
         val folderId = getOrCreatePerchFolder(service)
         val metadata = File().apply {
-            name = localFile.name
+            // Several cameras can share the folder, so the name says which one this is.
+            name = if (cameraName.isBlank()) localFile.name else "$cameraName ${localFile.name.removePrefix("PERCH_")}"
             parents = listOf(folderId)
+            appProperties = mapOf(CAMERA_ID to cameraId)
         }
         val uploaded = service.files().create(metadata, FileContent("video/mp4", localFile))
             .setFields("id")
             .execute()
         Log.d(tag, "Uploaded ${localFile.name} to Drive, ID: ${uploaded.id}")
         uploaded.id
+    }
+
+    /** Every clip in Drive that Perch uploaded. The drive.file scope hides all other files. */
+    suspend fun listClips(): DriveResult<List<DriveClip>> = call {
+        val service = requireService()
+        val clips = mutableListOf<DriveClip>()
+        var page: String? = null
+        do {
+            val result = service.files().list()
+                .setQ("mimeType = 'video/mp4' and trashed = false and 'me' in owners")
+                .setSpaces("drive")
+                .setPageSize(1000)
+                .setPageToken(page)
+                .setFields("nextPageToken, files(id, size, createdTime, appProperties)")
+                .execute()
+            result.files.orEmpty().forEach { f ->
+                val created = f.createdTime?.value ?: return@forEach
+                clips.add(DriveClip(f.id, f.getSize() ?: 0L, created, mayDelete = f.appProperties?.containsKey(CAMERA_ID) == true))
+            }
+            page = result.nextPageToken
+        } while (page != null)
+        clips
+    }
+
+    /** Deletes for good: a file in Drive's trash still uses space. A file that is gone is a success. */
+    suspend fun deleteClip(id: String): DriveResult<Unit> = call {
+        try {
+            requireService().files().delete(id).execute()
+        } catch (e: GoogleJsonResponseException) {
+            if (e.statusCode != 404) throw e
+        }
+        Unit
     }
 
     private fun getOrCreatePerchFolder(service: Drive): String {

@@ -33,7 +33,6 @@ export class FakePeerConnection extends EventTarget {
   remoteDescription: Description | null = null
   transceivers: { kind: string; direction?: string }[] = []
   closed = false
-  stats = new Map<string, Record<string, unknown>>()
   onconnectionstatechange: (() => void) | null = null
   ontrack: ((event: { track: unknown }) => void) | null = null
 
@@ -45,8 +44,12 @@ export class FakePeerConnection extends EventTarget {
     FakePeerConnection.instances.push(this)
   }
 
-  addTransceiver(kind: string, init?: { direction?: string }): void {
+  /** Every track given to the sender of a sound connection, newest last. */
+  readonly sent: unknown[] = []
+
+  addTransceiver(kind: string, init?: { direction?: string }) {
     this.transceivers.push({ kind, direction: init?.direction })
+    return { sender: { replaceTrack: async (track: unknown) => void this.sent.push(track) } }
   }
 
   async createOffer(): Promise<Description> {
@@ -74,10 +77,6 @@ export class FakePeerConnection extends EventTarget {
     this.remoteDescription = description
   }
 
-  async getStats(): Promise<Map<string, Record<string, unknown>>> {
-    return this.stats
-  }
-
   close(): void {
     this.closed = true
     const error = new DOMException('The peer connection is closed.', 'InvalidStateError')
@@ -103,8 +102,8 @@ export class FakePeerConnection extends EventTarget {
     this.onconnectionstatechange?.()
   }
 
-  simulateTrack(): void {
-    this.ontrack?.({ track: { kind: 'video' } })
+  simulateTrack(kind = 'video'): void {
+    this.ontrack?.({ track: { kind } })
   }
 
   private assertOpen(): void {
@@ -134,7 +133,7 @@ interface WhepFetchOptions {
  * A fetch mock answering WHEP POSTs with 201 + Location and DELETEs with 200.
  * Like real fetch it rejects with an AbortError when the request's signal aborts.
  */
-export function whepFetchMock({ location = '/perch/whep/session-1', hold = false }: WhepFetchOptions = {}) {
+export function whepFetchMock({ location = '/api/whep/session-1', hold = false }: WhepFetchOptions = {}) {
   const waiting: (() => void)[] = []
   const answer = () => new Response('v=0 answer-sdp', { status: 201, headers: { Location: location } })
 

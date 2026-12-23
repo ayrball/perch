@@ -24,7 +24,8 @@ object PerchMigrations {
             hasMotion INTEGER NOT NULL,
             hasFace INTEGER NOT NULL,
             localAvailable INTEGER NOT NULL DEFAULT 1,
-            recovered INTEGER NOT NULL DEFAULT 0
+            recovered INTEGER NOT NULL DEFAULT 0,
+            startedAtTimestamp INTEGER NOT NULL DEFAULT 0
         )
         """.trimIndent(),
         """
@@ -54,6 +55,10 @@ object PerchMigrations {
         // 2 -> 3: mark segments that were found on disk and indexed after a crash.
         listOf(
             "ALTER TABLE recordings ADD COLUMN recovered INTEGER NOT NULL DEFAULT 0"
+        ),
+        // 3 -> 4: when the video begins, so an event can be matched to the clip that shows it.
+        listOf(
+            "ALTER TABLE recordings ADD COLUMN startedAtTimestamp INTEGER NOT NULL DEFAULT 0"
         )
     )
 

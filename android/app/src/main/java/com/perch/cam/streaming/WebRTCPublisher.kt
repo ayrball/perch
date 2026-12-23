@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageProxy
+import com.perch.cam.camera.Brightening
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -19,26 +20,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.webrtc.DataChannel
-import org.webrtc.DefaultVideoDecoderFactory
-import org.webrtc.DefaultVideoEncoderFactory
-import org.webrtc.EglBase
-import org.webrtc.IceCandidate
-import org.webrtc.MediaConstraints
-import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
-import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpTransceiver
-import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSource
 import java.io.IOException
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 enum class StreamState { IDLE, CONNECTING, LIVE, RECONNECTING }
 
@@ -94,13 +83,13 @@ class WebRTCPublisher(
         converter.release()
     }
 
-    override fun onFrame(image: ImageProxy) {
+    override fun onFrame(image: ImageProxy, brighten: Brightening?) {
         val source = videoSource ?: return
         val now = SystemClock.elapsedRealtimeNanos()
         if (!limiter.accept(now)) return
 
         val buffer = try {
-            converter.convert(image)
+            converter.convert(image, brighten)
         } catch (e: Exception) {
             Log.w(tag, "Dropping frame: conversion failed", e)
             return
@@ -243,73 +232,4 @@ class WebRTCPublisher(
         /** 1s, 2s, 4s, 8s, then 15s between attempts. */
         fun backoffMs(attempt: Int): Long = minOf(1_000L shl (attempt - 1).coerceIn(0, 4), 15_000L)
     }
-}
-
-/** Process-wide WebRTC factory; creating it is expensive and it is safe to keep forever. */
-private object PeerFactory {
-    @Volatile
-    private var factory: PeerConnectionFactory? = null
-
-    fun get(context: Context): PeerConnectionFactory = factory ?: synchronized(this) {
-        factory ?: build(context).also { factory = it }
-    }
-
-    private fun build(context: Context): PeerConnectionFactory {
-        PeerConnectionFactory.initialize(
-            PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions()
-        )
-        val egl = EglBase.create()
-        return PeerConnectionFactory.builder()
-            .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
-            .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
-            .createPeerConnectionFactory()
-    }
-}
-
-/** PeerConnection.Observer with every callback defaulted, so sessions override only what they use. */
-private open class PeerObserverAdapter : PeerConnection.Observer {
-    override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
-    override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) = Unit
-    override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
-    override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = Unit
-    override fun onIceCandidate(candidate: IceCandidate) = Unit
-    override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) = Unit
-    override fun onAddStream(stream: MediaStream) = Unit
-    override fun onRemoveStream(stream: MediaStream) = Unit
-    override fun onDataChannel(channel: DataChannel) = Unit
-    override fun onRenegotiationNeeded() = Unit
-}
-
-private suspend fun PeerConnection.createOfferSuspend(): SessionDescription =
-    suspendCancellableCoroutine { cont ->
-        createOffer(object : SdpResultObserver() {
-            override fun onCreateSuccess(sdp: SessionDescription) = cont.resume(sdp)
-            override fun onCreateFailure(error: String?) =
-                cont.resumeWithException(IOException("createOffer failed: $error"))
-        }, MediaConstraints())
-    }
-
-private suspend fun PeerConnection.setLocalDescriptionSuspend(sdp: SessionDescription) =
-    suspendCancellableCoroutine { cont ->
-        setLocalDescription(object : SdpResultObserver() {
-            override fun onSetSuccess() = cont.resume(Unit)
-            override fun onSetFailure(error: String?) =
-                cont.resumeWithException(IOException("setLocalDescription failed: $error"))
-        }, sdp)
-    }
-
-private suspend fun PeerConnection.setRemoteDescriptionSuspend(sdp: SessionDescription) =
-    suspendCancellableCoroutine { cont ->
-        setRemoteDescription(object : SdpResultObserver() {
-            override fun onSetSuccess() = cont.resume(Unit)
-            override fun onSetFailure(error: String?) =
-                cont.resumeWithException(IOException("setRemoteDescription failed: $error"))
-        }, sdp)
-    }
-
-private open class SdpResultObserver : SdpObserver {
-    override fun onCreateSuccess(sdp: SessionDescription) = Unit
-    override fun onSetSuccess() = Unit
-    override fun onCreateFailure(error: String?) = Unit
-    override fun onSetFailure(error: String?) = Unit
 }

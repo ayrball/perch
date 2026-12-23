@@ -52,7 +52,8 @@ class SegmentedRecorder(
         file: File,
         durationSeconds: Long,
         hasMotion: Boolean,
-        hasFace: Boolean
+        hasFace: Boolean,
+        startedAt: Long
     ) {
         if (!file.exists() || file.length() == 0L) {
             Log.w(tag, "Segment completed but file was empty or missing: ${file.absolutePath}")
@@ -67,7 +68,8 @@ class SegmentedRecorder(
             fileSizeBytes = fileSize,
             uploadStatus = UploadStatus.PENDING,
             hasMotion = hasMotion,
-            hasFace = hasFace
+            hasFace = hasFace,
+            startedAtTimestamp = startedAt
         )
 
         Log.d(tag, "Saving recording segment: ${file.name}, size=${fileSize / 1024 / 1024}MB, duration=${durationSeconds}s")
@@ -91,6 +93,13 @@ class SegmentedRecorder(
             } catch (e: Exception) {
                 Log.e(tag, "Could not index segment ${file.name}", e)
             }
+        }
+    }
+
+    /** Removes a quiet file. It must leave the disk, or recovery would later index and upload it. */
+    fun discard(file: File) {
+        coroutineScope.launch {
+            if (file.exists() && !file.delete()) Log.w(tag, "Could not delete quiet segment ${file.name}")
         }
     }
 

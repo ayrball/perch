@@ -3,6 +3,7 @@ package com.perch.cam.control
 import android.util.Log
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.InetSocketAddress
@@ -15,7 +16,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /**
- * A deliberately tiny HTTP/1.1 server for the control API: one request per connection, JSON only,
+ * A deliberately tiny HTTP/1.1 server for the control API: one request per connection,
  * hard limits on header and body size, short socket timeouts and a bounded worker pool, so a
  * misbehaving client on the LAN cannot tie the phone up. Every request except CORS preflights
  * needs the bearer token (checked by [ControlApi]).
@@ -26,7 +27,9 @@ class ControlServer(
     private val throttle: AuthThrottle = AuthThrottle(),
     private val clock: () -> Long = System::currentTimeMillis,
     /** Total time a client gets to send one complete request. */
-    private val requestDeadlineMs: Long = 10_000L
+    private val requestDeadlineMs: Long = 10_000L,
+    /** The built-in viewer web page, or null to serve only the API. */
+    private val pages: StaticPages? = null
 ) {
     private val tag = "Perch:ControlServer"
 
@@ -34,6 +37,14 @@ class ControlServer(
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private var workers: ThreadPoolExecutor? = null
+    private val transfers = FileTransfers()
+    private val streams = EventStreams()
+
+    /** Sends a new event to every viewer that is connected. */
+    fun announce(json: String) = streams.send(json)
+
+    /** After the access code changed. */
+    fun dropViewers() = streams.closeAll()
 
     val isRunning: Boolean get() = serverSocket?.isClosed == false
 
@@ -74,6 +85,8 @@ class ControlServer(
         serverSocket = null
         workers?.shutdownNow()
         workers = null
+        transfers.stop()
+        streams.closeAll()
         acceptThread = null
         Log.i(tag, "Control API stopped")
     }
@@ -94,24 +107,44 @@ class ControlServer(
     }
 
     private fun handleConnection(socket: Socket) {
-        socket.use { s ->
+        var handedOver = false
+        socket.let { s ->
             try {
                 s.soTimeout = SOCKET_TIMEOUT_MS
                 val peer = s.inetAddress?.hostAddress ?: "unknown"
-                val response = respond(s.getInputStream(), peer)
-                s.getOutputStream().apply {
-                    write(response)
-                    flush()
+                val reply = respond(s.getInputStream(), peer)
+                if (reply.stream) {
+                    handedOver = true
+                    streams.open(s, reply.head)
+                } else if (reply.file != null) {
+                    // Video can take minutes to send, so it never occupies a control worker.
+                    handedOver = transfers.send(s, reply.head, reply.file, reply.range!!)
+                    if (!handedOver) s.getOutputStream().write(http(503, """{"error":"Too many downloads"}""").head)
+                } else {
+                    s.getOutputStream().apply {
+                        write(reply.head)
+                        flush()
+                    }
                 }
             } catch (e: IOException) {
                 Log.d(tag, "Connection dropped: ${e.message}")
             } catch (e: Exception) {
                 Log.e(tag, "Unexpected error handling request", e)
+            } finally {
+                if (!handedOver) runCatching { s.close() }
             }
         }
     }
 
-    private fun respond(input: InputStream, peer: String): ByteArray {
+    /** [head] is the complete response, unless [file] follows it. */
+    private class Reply(
+        val head: ByteArray,
+        val file: File? = null,
+        val range: ByteRange? = null,
+        val stream: Boolean = false
+    )
+
+    private fun respond(input: InputStream, peer: String): Reply {
         val request = try {
             readRequest(input, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(requestDeadlineMs))
         } catch (e: BadRequest) {
@@ -119,6 +152,9 @@ class ControlServer(
         }
 
         if (request.method == "OPTIONS") return preflight()
+
+        // The viewer page itself holds no secrets; everything it then asks for needs the token.
+        if (!request.path.startsWith("/api/")) return staticPage(request)
 
         val now = clock()
         if (throttle.isBlocked(peer, now)) {
@@ -140,7 +176,32 @@ class ControlServer(
                 ControlApi.Response(500, """{"error":"Internal error"}""")
             }
         }
-        return http(result.status, result.body)
+        if (result.stream) return Reply(build(200, result.contentType, null, emptyList()), stream = true)
+        return result.file?.let { fileReply(it, result.contentType, request.headers["range"]) }
+            ?: http(result.status, result.body, result.contentType, result.headers)
+    }
+
+    private fun staticPage(request: ControlApi.Request): Reply {
+        if (request.method != "GET") return http(405, """{"error":"Use GET for this address"}""")
+        val asset = pages?.open(request.path) ?: return http(404, """{"error":"Not found"}""")
+        return Reply(build(200, asset.contentType, asset.bytes.size.toLong(), PAGE_HEADERS) + asset.bytes)
+    }
+
+    private fun fileReply(file: File, contentType: String, rangeHeader: String?): Reply {
+        val size = file.length()
+        if (!file.isFile || size == 0L) return http(404, """{"error":"Not found"}""")
+        val range = when (val parsed = ByteRange.parse(rangeHeader, size)) {
+            is ByteRange.Parsed.Whole -> ByteRange(0, size - 1)
+            is ByteRange.Parsed.Part -> parsed.range
+            is ByteRange.Parsed.Unsatisfiable ->
+                return http(416, """{"error":"Range not satisfiable"}""", headers = listOf("Content-Range: bytes */$size"))
+        }
+        val partial = rangeHeader != null && range.length != size
+        val headers = buildList {
+            add("Accept-Ranges: bytes")
+            if (partial) add("Content-Range: bytes ${range.first}-${range.last}/$size")
+        }
+        return Reply(build(if (partial) 206 else 200, contentType, range.length, headers), file, range)
     }
 
     private class BadRequest(val status: Int, message: String) : Exception(message)
@@ -160,13 +221,13 @@ class ControlServer(
         }
         if (headers.containsKey("transfer-encoding")) throw BadRequest(400, "Chunked bodies are not supported")
 
-        val length = headers["content-length"]?.toIntOrNull() ?: 0
-        if (length < 0 || length > MAX_BODY_BYTES) throw BadRequest(413, "Body too large")
-        val body = if (length > 0) String(readExactly(input, length, deadlineNs), Charsets.UTF_8) else ""
-
         val target = parts[1]
         val queryStart = target.indexOf('?')
         val path = if (queryStart >= 0) target.substring(0, queryStart) else target
+        val length = headers["content-length"]?.toIntOrNull() ?: 0
+        if (length < 0 || length > ControlApi.maxBodyBytes(path)) throw BadRequest(413, "Body too large")
+        val body = if (length > 0) String(readExactly(input, length, deadlineNs), Charsets.UTF_8) else ""
+
         val query = if (queryStart >= 0) parseQuery(target.substring(queryStart + 1)) else emptyMap()
 
         return ControlApi.Request(parts[0].uppercase(), path, query, headers, body)
@@ -222,38 +283,47 @@ class ControlServer(
             URLDecoder.decode(key, "UTF-8") to URLDecoder.decode(value, "UTF-8")
         }
 
-    private fun preflight(): ByteArray = build(
-        204, "No Content", "",
-        extra = listOf(
-            "Access-Control-Allow-Methods: GET, POST, OPTIONS",
-            "Access-Control-Allow-Headers: Authorization, Content-Type",
+    private fun preflight() = http(
+        204, "",
+        headers = listOf(
+            "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS",
+            "Access-Control-Allow-Headers: Authorization, Content-Type, Range",
             // Chrome requires this for a public/https page calling a private LAN address.
             "Access-Control-Allow-Private-Network: true",
             "Access-Control-Max-Age: 600"
         )
     )
 
-    private fun http(status: Int, json: String): ByteArray = build(status, reason(status), json)
-
-    private fun build(status: Int, reason: String, body: String, extra: List<String> = emptyList()): ByteArray {
+    private fun http(
+        status: Int,
+        body: String,
+        contentType: String = ControlApi.JSON,
+        headers: List<String> = emptyList()
+    ): Reply {
         val payload = body.toByteArray(Charsets.UTF_8)
-        val head = buildString {
-            append("HTTP/1.1 $status $reason\r\n")
-            append("Content-Type: application/json; charset=utf-8\r\n")
-            append("Content-Length: ${payload.size}\r\n")
+        return Reply(build(status, contentType, payload.size.toLong(), headers) + payload)
+    }
+
+    private fun build(status: Int, contentType: String, length: Long?, extra: List<String>): ByteArray =
+        buildString {
+            append("HTTP/1.1 $status ${reason(status)}\r\n")
+            append("Content-Type: $contentType\r\n")
+            if (length != null) append("Content-Length: $length\r\n")
+            append("X-Content-Type-Options: nosniff\r\n")
             append("Connection: close\r\n")
             append("Cache-Control: no-store\r\n")
             // The bearer token, not the origin, is what protects the API.
             append("Access-Control-Allow-Origin: *\r\n")
+            append("Access-Control-Expose-Headers: Location, Content-Range\r\n")
             extra.forEach { append(it).append("\r\n") }
             append("\r\n")
         }.toByteArray(Charsets.ISO_8859_1)
-        return head + payload
-    }
 
     private fun reason(status: Int) = when (status) {
         200 -> "OK"
+        201 -> "Created"
         204 -> "No Content"
+        206 -> "Partial Content"
         400 -> "Bad Request"
         401 -> "Unauthorized"
         404 -> "Not Found"
@@ -261,16 +331,23 @@ class ControlServer(
         405 -> "Method Not Allowed"
         409 -> "Conflict"
         413 -> "Payload Too Large"
+        416 -> "Range Not Satisfiable"
         429 -> "Too Many Requests"
         431 -> "Request Header Fields Too Large"
+        503 -> "Service Unavailable"
         else -> "Error"
     }
 
     private companion object {
         const val SOCKET_TIMEOUT_MS = 5_000
         const val MAX_HEAD_BYTES = 8 * 1024
-        const val MAX_BODY_BYTES = 4 * 1024
         const val MAX_WORKERS = 4
         const val MAX_QUEUED = 8
+        val PAGE_HEADERS = listOf(
+            // The page talks to other paired phones, so it may connect anywhere, but only runs its own code.
+            "Content-Security-Policy: default-src 'self'; connect-src *; img-src 'self' blob: data:; " +
+                "media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+            "Referrer-Policy: no-referrer"
+        )
     }
 }

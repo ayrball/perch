@@ -6,16 +6,23 @@ plugins {
 
 android {
     namespace = "com.perch.cam"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.perch.cam"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 3
+        versionName = "1.2.0"
+
+        // -Pphones leaves out the libraries that only emulators need, for a much smaller file.
+        ndk {
+            abiFilters += if (project.hasProperty("phones")) listOf("arm64-v8a", "armeabi-v7a") else listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // -Psecond installs next to the normal app, to try camera and viewer on one phone.
+        if (project.hasProperty("second")) applicationIdSuffix = ".second"
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -35,8 +42,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
+    kotlin {
+        compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 }
     }
     buildFeatures {
         compose = true
@@ -60,6 +67,21 @@ android {
         }
     }
 }
+
+// The camera phone serves the web viewer itself, so the built page goes into the app:
+// run `npm ci && npm run build` in web-viewer/ first.
+val webViewer = rootProject.file("../web-viewer/dist")
+val copyWebViewer by tasks.registering(Sync::class) {
+    from(webViewer)
+    into(layout.buildDirectory.dir("generated/webViewer/viewer"))
+    doFirst {
+        if (!webViewer.resolve("index.html").exists()) {
+            logger.warn("web-viewer/dist is missing: this app will not serve the web viewer.")
+        }
+    }
+}
+android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/webViewer"))
+tasks.named("preBuild") { dependsOn(copyWebViewer) }
 
 dependencies {
     coreLibraryDesugaring(libs.desugar.jdk.libs)
@@ -85,8 +107,8 @@ dependencies {
     implementation(libs.androidx.camera.video)
     implementation(libs.androidx.camera.view)
 
-    // ML Kit Face Detection
-    implementation(libs.google.mlkit.face.detection)
+    // Finds people, pets and vehicles on the phone
+    implementation(libs.mediapipe.tasks.vision)
 
     // WorkManager (Background Cloud Backup)
     implementation(libs.androidx.work.runtime.ktx)
@@ -95,6 +117,10 @@ dependencies {
     implementation(libs.play.services.auth)
     implementation(libs.google.api.client.android)
     implementation(libs.google.api.services.drive)
+
+    // Pairing: draw the QR code, and scan it with Google's scanner (no camera permission needed)
+    implementation(libs.zxing.core)
+    implementation(libs.play.services.code.scanner)
 
     // WebRTC for Live Streaming
     implementation(libs.stream.webrtc)

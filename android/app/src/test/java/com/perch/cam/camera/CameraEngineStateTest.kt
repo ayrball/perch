@@ -1,5 +1,8 @@
 package com.perch.cam.camera
 
+import com.perch.cam.detection.Box
+import com.perch.cam.detection.DetectedObject
+import com.perch.cam.detection.ObjectKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import org.junit.Assert.assertEquals
@@ -16,8 +19,8 @@ class CameraEngineStateTest {
         assertFalse(state.isRecording)
         assertFalse(state.isStreaming)
         assertTrue(state.isMotionDetectionActive)
-        assertTrue(state.isFaceDetectionActive)
-        assertEquals(0, state.activeFaceCount)
+        assertTrue(state.isObjectDetectionActive)
+        assertEquals(0, state.people)
         assertFalse(state.motionDetected)
         assertEquals(0L, state.currentRecordingSeconds)
         assertFalse(state.isFlashlightOn)
@@ -35,10 +38,10 @@ class CameraEngineStateTest {
         assertEquals(120L, stateFlow.value.currentRecordingSeconds)
 
         // Simulate analysis thread updating motion without stomping isRecording
-        stateFlow.update { it.copy(motionDetected = true, activeFaceCount = 2) }
+        stateFlow.update { it.copy(motionDetected = true, objects = List(2) { DetectedObject(ObjectKind.PERSON, Box(0f, 0f, 1f, 1f), 1f) }) }
         assertTrue("Recording state preserved during motion update", stateFlow.value.isRecording)
         assertTrue("Motion state correctly updated", stateFlow.value.motionDetected)
-        assertEquals(2, stateFlow.value.activeFaceCount)
+        assertEquals(2, stateFlow.value.people)
 
         // Reset on stop
         stateFlow.update { it.copy(isRecording = false, currentRecordingSeconds = 0L) }

@@ -1,0 +1,252 @@
+package com.perch.cam.ui
+
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.widget.Toast
+import android.widget.VideoView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.SkipPrevious
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.perch.cam.viewer.CameraEvent
+import com.perch.cam.viewer.CameraLink
+import com.perch.cam.viewer.ClipState
+import com.perch.cam.viewer.EventKind
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
+
+private const val LEAD_IN_MS = 3_000L
+
+/** Plays the clip of one event; previous and next go through that day's events. */
+@Composable
+fun ClipScreen(links: List<CameraLink>, events: List<CameraEvent>, first: CameraEvent, appScope: CoroutineScope, onBack: () -> Unit) =
+    Screen(video = true) {
+        KeepScreenOn()
+        val context = LocalContext.current
+        val voice = rememberVoicePlayer()
+        val voiceScope = rememberCoroutineScope()
+        val playable = remember(events) { events.filter { it.kind != EventKind.SYSTEM } } // newest first
+        var index by remember { mutableIntStateOf(playable.indexOfFirst { it.key == first.key }.coerceAtLeast(0)) }
+        val listed = playable[index]
+        val link = links.firstOrNull { it.id == listed.cameraId }
+        var event by remember(listed.key) { mutableStateOf(listed) }
+
+        // Asks again while the camera is still writing this clip.
+        WhileVisible(listed.key) {
+            while (link != null && event.clipState == ClipState.RECORDING) {
+                delay(3_000)
+                try {
+                    link.client.events(event.timestamp, event.timestamp + 1).firstOrNull { it.id == event.id }?.let { event = it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // the camera is away for a moment; ask again
+                }
+            }
+        }
+
+        val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { target ->
+            val clipId = event.clipId
+            if (target != null && link != null && clipId != null) appScope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    try {
+                        (context.contentResolver.openOutputStream(target) ?: throw IOException()).use { link.client.downloadClip(clipId, it) }
+                        true
+                    } catch (e: Exception) {
+                        // Half a video must not look like a saved one.
+                        runCatching { DocumentsContract.deleteDocument(context.contentResolver, target) }
+                        if (e is CancellationException) throw e
+                        false
+                    }
+                }
+                Toast.makeText(context, if (ok) "Clip downloaded" else "The download failed. Try again.", Toast.LENGTH_LONG).show()
+            }
+        }
+
+        TopBar("${link?.name ?: "Camera"}, ${clockTime(context, event.timestamp)}", onBack)
+
+        val move: (Int) -> Unit = { by -> index = (index + by).coerceIn(playable.indices) }
+        val older = index < playable.lastIndex
+        val newer = index > 0
+        val clipId = event.clipId
+        if (event.clipState == ClipState.READY && link != null && clipId != null) {
+            key(link.id, clipId, event.id) {
+                Player(link, clipId, (event.timestamp - event.clipStart - LEAD_IN_MS).coerceAtLeast(0).toInt(), Modifier.weight(1f), older, newer, move)
+            }
+        } else {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(
+                    when (event.clipState) {
+                        ClipState.RECORDING -> "The camera is still recording this clip.\nIt plays here when it is finished."
+                        ClipState.DRIVE_ONLY -> "This clip is no longer on the camera phone.\nIt is saved in Google Drive."
+                        ClipState.DELETED -> "This clip was deleted to make space."
+                        else -> "There is no clip for this event."
+                    },
+                    Modifier.padding(24.dp), textAlign = TextAlign.Center, color = palette.muted, fontSize = 16.sp, lineHeight = 23.sp
+                )
+            }
+            Steps(older, newer, move) {}
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                if (event.clipBackedUp && event.driveFileId != null) "Saved to Drive" else if (event.clipState == ClipState.READY) "On the camera phone" else "",
+                Modifier.weight(1f), color = palette.muted, fontSize = 15.sp
+            )
+            if (event.kind == EventKind.MESSAGE && link != null) {
+                val playing = voice.playing == event.key
+                QuietButton(if (playing) "Stop" else "Hear message") {
+                    if (playing) voice.stop() else voiceScope.launch {
+                        try {
+                            voice.play(event.key, link.client.visitorMessage(event.id))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "The message can't be played now.", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+            if (event.clipState == ClipState.READY) QuietButton("Download") {
+                save.launch("${link?.name ?: "Camera"} ${clockTime(context, event.timestamp)}.mp4".replace(Regex("[\\\\/:*?\"<>|]"), "-"))
+            } else event.driveFileId?.takeIf { event.clipState == ClipState.DRIVE_ONLY }?.let { id ->
+                QuietButton("Open in Drive") {
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://drive.google.com/file/d/$id/view"))) }
+                        .onFailure { Toast.makeText(context, "No app can open Google Drive", Toast.LENGTH_LONG).show() }
+                }
+            }
+        }
+    }
+
+@Composable
+private fun Player(
+    link: CameraLink, clipId: Long, startAt: Int, modifier: Modifier, older: Boolean, newer: Boolean, move: (Int) -> Unit
+) {
+    val context = LocalContext.current
+    var url by remember { mutableStateOf(link.client.url("/api/clips/$clipId/video")) }
+    var length by remember { mutableIntStateOf(0) }
+    var position by remember { mutableIntStateOf(startAt) }
+    var dragging by remember { mutableStateOf(false) }
+    var dragTo by remember { mutableFloatStateOf(0f) }
+    var playing by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val video = remember { VideoView(context).apply { setAudioFocusRequest(android.media.AudioManager.AUDIOFOCUS_NONE) } }
+
+    WhileVisible(url) {
+        // The address is known only after the camera has answered once.
+        while (url == null) {
+            runCatching { link.client.status() }
+            url = link.client.url("/api/clips/$clipId/video")
+            if (url == null) delay(2_000)
+        }
+        video.setOnPreparedListener { p ->
+            length = p.duration
+            // An event near the end of a short clip still shows something.
+            video.seekTo(position.coerceIn(0, (p.duration - 1_000).coerceAtLeast(0)))
+            video.start()
+        }
+        video.setOnCompletionListener { position = length }
+        video.setOnErrorListener { _, _, _ -> failed = true; true }
+        video.setVideoURI(Uri.parse(url), mapOf("Authorization" to "Bearer ${link.client.token}"))
+        try {
+            while (true) {
+                playing = video.isPlaying
+                if (playing && !dragging) position = video.currentPosition
+                delay(200)
+            }
+        } finally {
+            video.stopPlayback()
+        }
+    }
+    DisposableEffect(video) { onDispose { video.stopPlayback() } }
+
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        if (failed) Text("The clip can't be played.\nCheck that the camera phone is on.", color = palette.muted, textAlign = TextAlign.Center, fontSize = 16.sp)
+        else AndroidView({ video })
+    }
+    val shown = if (dragging) dragTo.toInt() else position
+    @OptIn(ExperimentalMaterial3Api::class)
+    Slider(
+        thumb = { Box(Modifier.size(16.dp).background(palette.accent, CircleShape)) },
+        track = { s ->
+            val done = if (s.valueRange.endInclusive > 0f) s.value / s.valueRange.endInclusive else 0f
+            Box(Modifier.fillMaxWidth().height(4.dp).background(palette.line, CircleShape)) {
+                Box(Modifier.fillMaxWidth(done.coerceIn(0f, 1f)).height(4.dp).background(palette.accent, CircleShape))
+            }
+        },
+        value = shown.toFloat().coerceIn(0f, length.toFloat().coerceAtLeast(1f)),
+        onValueChange = { dragging = true; dragTo = it },
+        onValueChangeFinished = { position = dragTo.toInt(); video.seekTo(position); dragging = false },
+        valueRange = 0f..length.toFloat().coerceAtLeast(1f), enabled = length > 0,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { contentDescription = "Position in the clip" }
+    )
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(playTime(shown), color = palette.muted, fontSize = 13.sp)
+        Text(playTime(length), color = palette.muted, fontSize = 13.sp)
+    }
+    Steps(older, newer, move) {
+        IconButton(enabled = length > 0 && !failed, modifier = Modifier.size(64.dp), onClick = {
+            if (video.isPlaying) video.pause() else {
+                if (position >= length - 300) { position = 0; video.seekTo(0) }
+                video.start()
+            }
+        }) {
+            Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play", Modifier.size(40.dp), tint = palette.accent)
+        }
+    }
+}
+
+/** The list is newest first, but "previous" means earlier in the day. */
+@Composable
+private fun Steps(older: Boolean, newer: Boolean, move: (Int) -> Unit, middle: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+        IconButton({ move(1) }, enabled = older) { Icon(Icons.Outlined.SkipPrevious, "Previous event", Modifier.size(30.dp)) }
+        middle()
+        IconButton({ move(-1) }, enabled = newer) { Icon(Icons.Outlined.SkipNext, "Next event", Modifier.size(30.dp)) }
+    }
+}

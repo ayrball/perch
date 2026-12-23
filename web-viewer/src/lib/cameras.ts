@@ -1,0 +1,164 @@
+/** A camera phone this browser may watch. `token` gives full access to it. */
+export interface Camera {
+  id: string
+  name: string
+  port: number
+  token: string
+  /** Addresses the phone can be reached on. The token is never sent anywhere else. */
+  hosts: string[]
+}
+
+export const STORAGE_KEY = 'perch.viewer.cameras.v2'
+export const MODE_KEY = 'perch.viewer.mode'
+/** The single-camera settings of earlier versions. They hold a token, so they are deleted. */
+const OLD_STORAGE_KEY = 'perch.viewer.config.v1'
+
+export const MAX_HOSTS = 8
+const PREFIX = 'perch1.'
+const MAX_CODE_LENGTH = 4000
+const MAX_NAME_LENGTH = 40
+const FALLBACK_NAME = 'Camera'
+
+const ID = /^[A-Za-z0-9-]{1,64}$/
+const TOKEN = /^[\x21-\x7E]{8,200}$/
+const HOST_LABEL = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** Accepts a plain IPv4 address or hostname: no port, path, sign-in or IPv6. */
+export function isHost(host: unknown): host is string {
+  if (typeof host !== 'string' || host.length > 253) return false
+  if (!host.split('.').every(label => HOST_LABEL.test(label))) return false
+  try {
+    // A browser rewrites numeric names such as 2130706433 or 0x7f.1 into another address.
+    return new URL(`http://${host}/`).hostname === host.toLowerCase()
+  } catch {
+    return false
+  }
+}
+
+/** Null when nothing readable is left. */
+export function cleanName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const printable = raw.replace(/[\u0000-\u001F\u007F-\u009F]/g, '').trim()
+  return Array.from(printable).slice(0, MAX_NAME_LENGTH).join('').trim() || null
+}
+
+function parseCamera(raw: unknown): Camera | null {
+  if (!isRecord(raw)) return null
+  const { id, token, port, hosts } = raw
+  if (typeof id !== 'string' || !ID.test(id)) return null
+  if (typeof token !== 'string' || !TOKEN.test(token)) return null
+  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) return null
+  if (!Array.isArray(hosts) || hosts.length < 1 || hosts.length > MAX_HOSTS || !hosts.every(isHost)) return null
+  const unique = [...new Set(hosts.map(host => host.toLowerCase()))]
+  return { id, name: cleanName(raw.name) ?? FALLBACK_NAME, port, token, hosts: unique }
+}
+
+/** Reads the text of a pairing code (see docs/CONTROL_API.md). Null when it is not complete and valid. */
+export function parsePairingCode(text: string): Camera | null {
+  const code = text.replace(/\s+/g, '')
+  if (!code.startsWith(PREFIX) || code.length > MAX_CODE_LENGTH) return null
+  const encoded = code.slice(PREFIX.length)
+  if (!/^[A-Za-z0-9_-]+$/.test(encoded)) return null
+  try {
+    const binary = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'))
+    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0))
+    const json: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    return isRecord(json) && json.v === 1 ? parseCamera(json) : null
+  } catch {
+    return null
+  }
+}
+
+/** Adds a camera, or replaces the one with the same id in place. */
+export function withCamera(cameras: Camera[], camera: Camera): Camera[] {
+  return cameras.some(item => item.id === camera.id)
+    ? cameras.map(item => (item.id === camera.id ? camera : item))
+    : [...cameras, camera]
+}
+
+/**
+ * The addresses to keep after a camera reported its own list. The address that just answered stays
+ * even when the phone does not know it, for example a hostname or a forwarded address.
+ */
+export function mergeHosts(current: string[], reported: string[], working: string): string[] {
+  const valid = reported.filter(isHost).map(host => host.toLowerCase())
+  if (valid.length === 0) return current
+  const next = [...new Set(valid)].slice(0, MAX_HOSTS)
+  if (!next.includes(working)) next.splice(Math.min(next.length, MAX_HOSTS - 1), 1, working)
+  return next
+}
+
+function storage(): Storage | null {
+  try {
+    return globalThis.localStorage ?? null
+  } catch {
+    return null
+  }
+}
+
+export function loadCameras(): Camera[] {
+  try {
+    const store = storage()
+    store?.removeItem(OLD_STORAGE_KEY)
+    const parsed: unknown = JSON.parse(store?.getItem(STORAGE_KEY) ?? '[]')
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .map(parseCamera)
+      .filter(camera => camera !== null)
+      .reduce<Camera[]>(withCamera, [])
+  } catch {
+    return []
+  }
+}
+
+/** Returns false when the browser refuses to keep it (private mode, blocked storage, quota). */
+export function saveCameras(cameras: Camera[]): boolean {
+  try {
+    const store = storage()
+    if (!store) return false
+    store.setItem(STORAGE_KEY, JSON.stringify(cameras))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export type Mode = 'wall' | 'day'
+
+export function loadMode(): Mode {
+  try {
+    return storage()?.getItem(MODE_KEY) === 'day' ? 'day' : 'wall'
+  } catch {
+    return 'wall'
+  }
+}
+
+export function saveMode(mode: Mode): void {
+  try {
+    storage()?.setItem(MODE_KEY, mode)
+  } catch {
+    // Only a convenience: the page still works without it.
+  }
+}
+
+const BOXES_KEY = 'perch.viewer.boxes'
+
+/** Boxes around recognised people, pets and vehicles. On until somebody turns them off. */
+export function loadBoxes(): boolean {
+  try {
+    return storage()?.getItem(BOXES_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+
+export function saveBoxes(on: boolean): void {
+  try {
+    storage()?.setItem(BOXES_KEY, on ? 'on' : 'off')
+  } catch {
+    // Only a convenience: the page still works without it.
+  }
+}

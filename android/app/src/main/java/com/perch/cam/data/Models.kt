@@ -13,9 +13,30 @@ enum class AlertType {
     FACE_RECOGNIZED,
     TAMPER,
     PET,
+    PERSON,
+    VEHICLE,
+    /** Perch spoke to somebody who stayed in view. */
+    GREETING,
+    /** A visitor left a spoken message. */
+    MESSAGE,
     /** Something about the camera itself: storage full, offline for a while, etc. */
     SYSTEM
 }
+
+/** What this phone does. Nothing starts until the user has chosen. */
+enum class PhoneRole { UNSET, CAMERA, VIEWER }
+
+enum class RecordMode {
+    /** Keep only the parts where something happens. */
+    MOTION,
+    /** Keep everything. */
+    CONTINUOUS
+}
+
+enum class ViewerMode { WALL, DAY }
+
+/** Which camera events a viewer phone shows as a notification. */
+enum class ViewerAlerts { ALL, PEOPLE, OFF }
 
 data class RecordingItem(
     val id: Long = 0,
@@ -35,8 +56,14 @@ data class RecordingItem(
      * Found on disk without a database row (the app was killed mid-segment, or indexing failed)
      * and indexed afterwards instead of deleted. It may not play back if it was cut off.
      */
-    val recovered: Boolean = false
-)
+    val recovered: Boolean = false,
+    /** When the video begins; 0 in rows from older builds, which only stored when it was saved. */
+    val startedAtTimestamp: Long = 0
+) {
+    val startedAt: Long
+        get() = if (startedAtTimestamp > 0) startedAtTimestamp else createdAtTimestamp - durationSeconds * 1000
+    val endedAt: Long get() = startedAt + durationSeconds * 1000
+}
 
 data class AlertEvent(
     val id: Long = 0,
@@ -47,4 +74,11 @@ data class AlertEvent(
     val snapshotPath: String? = null,
     val faceCount: Int = 0,
     val confidence: Float = 0.0f
-)
+) {
+    /** The same visit as an event before it, so not worth another notification. */
+    val isOngoing: Boolean get() = description == ONGOING
+
+    companion object {
+        const val ONGOING = "Still there"
+    }
+}

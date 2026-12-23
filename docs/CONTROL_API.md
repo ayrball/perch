@@ -1,32 +1,45 @@
-# 🎛️ Phone Control API
+# 🎛️ Camera Phone API
 
-The web viewer's status, events and remote controls talk to a small HTTP API served **by the phone itself**. It is **off by default**.
+A camera phone serves this HTTP API and the viewer web page itself, on port 8080. It is on while the phone is a camera. (After an update from a version without viewers it stays off until you tap **Add a viewer** or **Clips** once.) No other computer or server is needed.
 
-## Turning it on
+Open `http://<phone-ip>:8080` in a browser for the web viewer, or pair the Perch app on another phone.
 
-Perch app → **Settings → Remote Control** → switch **Remote Control API** on.
-The screen then shows:
+## Pairing code
 
-- **Address**: `http://<phone-ip>:8080`
-- **Access token**: a random 32-character secret (tap *Show token* / *Copy*). *New token* signs every viewer out.
+**Add a viewer** on the camera phone shows a QR code and the same code as text:
 
-Enter both in the web viewer's settings dialog.
+```
+perch1.<base64url of UTF-8 JSON, no padding>
+{"v":1,"id":"<camera id>","name":"Front door","port":8080,"token":"<access token>","hosts":["192.168.1.50","100.101.102.103"]}
+```
+
+`hosts` lists every address the phone can be reached on (Wi-Fi, then Tailscale). A viewer tries all of them and uses the first that answers. `GET /api/status` returns the current list, so a viewer keeps up with changes. Pairing the same `id` again replaces the old entry.
 
 ### Security model
 - Every request except CORS preflights needs `Authorization: Bearer <token>`. The token is compared in constant time.
 - After 5 wrong tokens from one address in a minute that address gets `429` until the minute is up.
-- It is plain HTTP on your local network. Anyone on that network who has the token can see camera status and events and trigger the flashlight, siren, camera flip and video quality. They **cannot** download recordings or the live video through this API. The live video is protected separately, by the media server: see the hardened [`mediamtx.yml`](mediamtx.yml). Without it, anyone on the network can watch the stream.
+- **The pairing code contains the token. Whoever has it can watch live, play every clip and change camera settings.** Treat it like a password. *New code* on the camera phone signs every viewer out.
+- It is plain HTTP on your local network, so somebody who can record that network's traffic can read the token. Live video itself is always encrypted (WebRTC). Tailscale encrypts everything.
+- A viewer sends the token to every saved address and only then checks which camera answered. If your router gives a camera's old address to another device, that device can receive the token. A reserved address in the router avoids this.
+- The viewer page (`/`, `/assets/...`) loads without a token. It holds no data.
 - Do not port-forward it to the internet. Use a VPN (Tailscale/WireGuard) to reach it from outside.
 - The token is encrypted with a key held in the phone's Android Keystore, and app backups are disabled, so a copied settings file does not reveal it.
 
 ## Endpoints
 
-All bodies and responses are JSON. Every response carries `Access-Control-Allow-Origin: *` (including `401`/`4xx`), and `OPTIONS` preflights are answered without credentials.
+Unless noted, bodies and responses are JSON. Every response carries `Access-Control-Allow-Origin: *` (including `401`/`4xx`), and `OPTIONS` preflights are answered without credentials.
 
 ### `GET /api/status`
 ```json
 {
   "deviceName": "Pixel 6a",
+  "cameraId": "0b0e…",
+  "cameraName": "Front door",
+  "hosts": ["192.168.1.50"],
+  "recordMode": "MOTION",
+  "savingClip": false,
+  "lastClipAt": 1729999000000,
+  "viewers": 1,
   "timestamp": 1730000000000,
   "recording": true,
   "recordingSeconds": 252,
@@ -34,11 +47,20 @@ All bodies and responses are JSON. Every response carries `Access-Control-Allow-
   "streaming": true,
   "streamState": "LIVE",
   "motion": false,
-  "faceCount": 1,
-  "faces": [{ "x": 0.38, "y": 0.25, "w": 0.22, "h": 0.32 }],
+  "people": 1,
+  "objects": [{ "kind": "person", "x": 0.38, "y": 0.25, "w": 0.22, "h": 0.62 }],
   "flashlight": false,
   "camera": "back",
   "videoQuality": "1080p",
+  "supportedQualities": ["720p", "1080p", "1440p", "4K"],
+  "paused": false,
+  "night": false,
+  "zoom": 1.0,
+  "exposure": 0,
+  "limits": { "minZoom": 1.0, "maxZoom": 8.0, "minExposure": -12, "maxExposure": 12, "light": true },
+  "canHear": true,
+  "inCall": false,
+  "speaking": false,
   "throttled": false,
   "sirenActive": false,
   "battery": { "percent": 92, "charging": true, "temperatureC": 33.4 },
@@ -55,19 +77,111 @@ All bodies and responses are JSON. Every response carries `Access-Control-Allow-
   }
 }
 ```
-- `faces`: top-left corner and size as fractions (0–1) of the upright video frame.
+- `recordMode`: `MOTION` (only clips with activity are kept) or `CONTINUOUS`. In motion mode `recording` is still `true` all the time; `savingClip` says that the current file will be kept.
+- `lastClipAt`: when the newest clip ended, or `null`.
+- `streaming` / `streamState` only describe the optional media server, not direct viewers (`viewers`).
+- `people`: how many people are in view now. `objects`: everything recognised now; `kind` is `person`, `pet` or `vehicle`, with the top-left corner and size as fractions (0–1) of the upright video frame.
+- `videoQuality`: what is recorded now. It is lower than the setting when the phone cannot do that quality together with the live view, or is hot. `supportedQualities`: what the camera says it can do.
+- `paused`: somebody paused recording. The live view goes on.
+- `night`: it is dark and the camera works with its night settings.
+- `limits`: the range for `zoom` and `exposure` (`POST /api/camera`), and whether this camera has a `light`. `minExposure` = `maxExposure` means exposure cannot be changed.
+- `canHear`: live sound is available. `inCall`: a viewer listens or talks now. `speaking`: the phone says a message now.
 - `streamState`: `IDLE`, `CONNECTING`, `LIVE` or `RECONNECTING`.
 - `throttled`: the phone is hot and running at reduced quality.
 - `backup.state`: `disconnected`, `connected` or `needs_auth` (Drive sign-in expired).
 - `quotaUsedBytes` / `quotaTotalBytes` are `null` until the first successful backup check; `quotaTotalBytes` is also `null` for unlimited accounts.
 
-### `GET /api/events?limit=50`
-Newest first, `limit` 1–200 (default 50).
+### `GET /api/events?limit=50&from=<ms>&to=<ms>`
+Newest first, `limit` 1–500 (default 50). `from` (inclusive) and `to` (exclusive) are optional epoch milliseconds.
 ```json
-[{ "id": 7, "type": "MOTION", "title": "Motion Detected", "description": "…",
-   "timestamp": 1730000000000, "faceCount": 0, "confidence": 0.8 }]
+[{ "id": 7, "type": "PERSON", "title": "2 people", "description": "In view of the camera",
+   "timestamp": 1730000000000, "people": 2, "ongoing": false, "hasSnapshot": true,
+   "clipState": "ready", "clipId": 12, "clipStart": 1729999990000, "clipSeconds": 34,
+   "clipBytes": 25500000, "clipBackedUp": true, "driveFileId": "1AbC…" }]
 ```
-`type` is `MOTION`, `FACE_STRANGER` or `SYSTEM` (problems with the camera itself, e.g. "Storage full" or "Camera was offline for 12 min"; `confidence` is 0). `FACE_RECOGNIZED`, `TAMPER` and `PET` are reserved for future use and not produced yet.
+| `type` | Meaning |
+|---|---|
+| `PERSON`, `PET`, `VEHICLE` | Recognised in the picture |
+| `MOTION` | Something moved, and it was none of those |
+| `MESSAGE` | A visitor left a spoken message: `GET /api/events/{id}/audio` |
+| `GREETING` | The phone spoke to somebody who stayed in view; `description` is what it said |
+| `SYSTEM` | A problem with the camera itself, such as full storage |
+| `FACE_STRANGER` | A person, saved by an older version |
+
+`ongoing`: the same visit as an event before it, so not worth another notification. The list still has it, because it leads to another clip.
+
+`clipState`:
+
+| Value | Meaning |
+|---|---|
+| `ready` | The phone has the clip: `GET /api/clips/{clipId}/video` |
+| `recording` | The clip is not finished yet. Ask again in a few seconds |
+| `drive_only` | Only in Google Drive: `https://drive.google.com/file/d/{driveFileId}/view` |
+| `deleted` | Removed from the phone and from Drive |
+| `none` | There is no clip (for example a `SYSTEM` event) |
+
+The event happens `timestamp - clipStart` ms into the clip. The other clip fields are `null` when there is no clip.
+
+### `GET /api/events/stream`
+Stays open and sends each new event at once, as server-sent events: a line `data: <event object>` and an empty line. The clip fields are not included. A line with only `:` comes about every 50 seconds as a sign of life. A browser's `EventSource` cannot send the token, so read it with `fetch`. At most 8 are open; a new one closes the oldest.
+
+### `GET /api/events/{id}/audio`
+What the visitor said (`audio/mp4`), for an event of type `MESSAGE`.
+
+### `GET /api/events/{id}/snapshot`
+The event's photo as `image/jpeg`, or `404`.
+
+### `GET /api/clips/{id}/video`
+The clip as `video/mp4`. Supports `Range` (`206`, `416`).
+
+### `GET /api/settings`, `POST /api/settings`
+```json
+{ "cameraName": "Front door", "recordMode": "MOTION", "motionDetection": true, "motionSensitivity": 0.7,
+  "objectDetection": true, "videoQuality": "1080p", "nightMode": "AUTO", "nightLight": false,
+  "driveKeepDays": 14, "driveMaxGb": 10, "maxStorageGb": 8,
+  "alertsPeopleOnly": true, "cameraNotifications": true,
+  "recordAudio": false, "viewersCanHear": true, "speakerVolume": 80,
+  "greeting": false, "greetingDelaySeconds": 15, "greetingMessageId": "hello", "takeMessages": false,
+  "micAllowed": true, "driveConnected": true }
+```
+`POST` takes any subset and returns the new settings. One invalid or unknown field refuses the whole change with `400`. `micAllowed` and `driveConnected` are read-only: the microphone permission and the Google sign-in can only be given on the camera phone.
+
+| Field | Values |
+|---|---|
+| `recordMode` | `MOTION`, `CONTINUOUS` |
+| `motionSensitivity` | 0–1 |
+| `videoQuality` | `720p`, `1080p`, `1440p`, `4K` (about 3, 6, 11 and 20 Mbit/s) |
+| `nightMode` | `AUTO`, `ON`, `OFF` |
+| `nightLight` | Turn the light on when a person comes into view in the dark |
+| `driveKeepDays`, `driveMaxGb` | `0` is no limit |
+| `maxStorageGb` | 1–512, for clips on the phone |
+| `alertsPeopleOnly`, `cameraNotifications` | Notifications on the camera phone itself |
+| `recordAudio`, `viewersCanHear`, `takeMessages` | Only have an effect while `micAllowed` is true |
+| `speakerVolume` | 10–100 |
+| `greetingDelaySeconds` | 3–600: how long a person must stay in view |
+| `greetingMessageId` | The `id` of a stored message. If that message was deleted, the first one is said |
+| `takeMessages` | Only works together with `greeting`: the visitor speaks after it |
+
+### Stored messages: `/api/messages`
+What the camera phone can say. At most 30.
+
+| Request | Body | Answer |
+|---|---|---|
+| `GET /api/messages` | | `[{ "id": "hello", "name": "Hello. How can I help you?", "text": "Hello. How can I help you?", "seconds": 0 }]`; `text` is `null` for a recorded voice |
+| `POST /api/messages` | `{"text": "…"}` (1–300 characters) | `201` and the new message |
+| `POST /api/messages` | `{"name": "…", "seconds": 4, "audio": "<Base64 of an MP4 audio file, at most 300 KB>"}` | `201` and the new message |
+| `DELETE /api/messages/{id}` | | Answers `{"removed": true}` |
+| `POST /api/messages/{id}/play` | | Says it through the camera phone's speaker |
+| `GET /api/messages/{id}/audio` | | The recorded voice (`audio/mp4`) |
+| `POST /api/say` | `{"text": "…"}` | Says it once, without storing it. Answers `{"said": "…"}` |
+
+### Live video: `POST /api/whep`
+Standard [WHEP](https://datatracker.ietf.org/doc/draft-ietf-wish-whep/), without trickle ICE. Send the complete SDP offer as `application/sdp` with a receive-only video section. The answer is `201` with the SDP and a `Location: /api/whep/{session}` header. `DELETE` that address to stop watching. A session also ends by itself about 10 seconds after the viewer is gone. `503`: 4 viewers are already watching.
+
+### Live sound: `POST /api/whep` with an audio-only offer
+Send an offer with one send-and-receive audio section and no video. It is a separate connection, so the phone's microphone is never open for somebody who only watches. The answer sends sound (`a=sendrecv` or `a=sendonly`) when `canHear` is true, and only receives (`a=recvonly`) when it is not; talking works in both cases. Attach the viewer's microphone while they talk, with `replaceTrack`. Close the connection to hang up. `503`: 2 viewers already listen or talk.
+
+A browser only gives a page its microphone over `https` or on `localhost`. On the camera's own `http://` address a page can listen, but not talk; it can use `POST /api/say` and the stored messages.
 
 ### Actions
 Each returns the updated status object.
@@ -78,7 +192,9 @@ Each returns the updated status object.
 | `POST /api/siren` | `{"seconds": 10}` | 1–60 s, default 10. Plays the alarm sound at full alarm volume |
 | `POST /api/siren/stop` | – | Also available as *Silence siren* in the phone's notification |
 | `POST /api/camera/flip` | – | Takes effect at the next recording segment boundary (the current segment is saved first) |
-| `POST /api/quality` | `{"quality": "720p"\|"1080p"\|"4K"}` | Same: applies from the next segment |
+| `POST /api/camera` | `{"zoom": 2.0, "exposure": 3, "focus": {"x": 0.5, "y": 0.4}}` | Any subset. Zoom and exposure are kept within `limits`. `focus` is a point in the picture as the viewer sees it, like the boxes in `objects`. `409` when this camera has a fixed focus, or is still starting |
+| `POST /api/camera/restart` | – | Closes and opens the camera again |
+| `POST /api/recording` | `{"on": false}` | Pauses or resumes recording. The live view and this API go on |
 
 ### Errors
-Non-2xx responses look like `{"error": "message"}`: `400` bad input, `401` bad/missing token, `404`, `405`, `409`, `413` body over 4 KB, `429` too many failed attempts.
+Non-2xx responses look like `{"error": "message"}`: `400` bad input, `401` bad/missing token, `404`, `405`, `409`, `413` body over 4 KB (64 KB for a video offer, about 400 KB for a recorded message), `429` too many failed attempts, `503` busy.

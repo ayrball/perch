@@ -4,7 +4,8 @@ import { StrictMode } from 'react'
 import { DISCONNECT_GRACE_MS, useWhepStream } from '../hooks/useWhepStream'
 import { FakePeerConnection, installFakeRtc, whepFetchMock } from '../test-utils/fakeRtc'
 
-const WHEP_URL = 'http://192.168.1.100:8889/perch/whep'
+const WHEP_URL = 'http://192.168.1.100:8080/api/whep'
+const TOKEN = 'secret-token'
 
 async function flush() {
   await act(async () => {
@@ -18,47 +19,54 @@ beforeEach(() => {
 })
 
 describe('useWhepStream', () => {
-  it('stays unconfigured without a URL', () => {
-    const { result } = renderHook(() => useWhepStream(null))
+  it('stays idle without a URL', () => {
+    const { result } = renderHook(() => useWhepStream(null, TOKEN))
 
-    expect(result.current.state).toBe('unconfigured')
+    expect(result.current.state).toBe('idle')
     expect(FakePeerConnection.instances).toHaveLength(0)
   })
 
-  it('connects, reports live, and publishes real stats', async () => {
+  it('connects, hands over the video and reports live', async () => {
     vi.stubGlobal('fetch', whepFetchMock())
-    const { result } = renderHook(() => useWhepStream(WHEP_URL))
+    const { result } = renderHook(() => useWhepStream(WHEP_URL, TOKEN))
     expect(result.current.state).toBe('connecting')
     await flush()
     const pc = FakePeerConnection.instances[0]
 
-    pc.stats.set('v', {
-      type: 'inbound-rtp',
-      kind: 'video',
-      bytesReceived: 0,
-      timestamp: 1000,
-      frameWidth: 1280,
-      frameHeight: 720,
-      framesPerSecond: 30
+    act(() => {
+      pc.simulateTrack()
+      pc.simulateState('connected')
     })
-    act(() => pc.simulateState('connected'))
+
     expect(result.current.state).toBe('live')
+    expect(result.current.stream).not.toBeNull()
+  })
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2000)
+  it('ends the stream when the address goes away and starts again on the new one', async () => {
+    const fetchMock = whepFetchMock({ location: '/api/whep/session-1' })
+    vi.stubGlobal('fetch', fetchMock)
+    const { result, rerender } = renderHook(({ url }: { url: string | null }) => useWhepStream(url, TOKEN), {
+      initialProps: { url: WHEP_URL as string | null }
     })
-    pc.stats.set('v', { ...pc.stats.get('v'), bytesReceived: 250_000, timestamp: 3000 })
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2000)
-    })
+    await flush()
 
-    expect(result.current.stats).toEqual({ bitrateBps: 1_000_000, width: 1280, height: 720, fps: 30 })
+    rerender({ url: null })
+    expect(result.current.state).toBe('idle')
+    expect(FakePeerConnection.instances[0].closed).toBe(true)
+    rerender({ url: 'http://10.0.0.9:8080/api/whep' })
+    await flush()
+
+    expect(FakePeerConnection.instances).toHaveLength(2)
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST').map(([url]) => url)).toEqual([
+      WHEP_URL,
+      'http://10.0.0.9:8080/api/whep'
+    ])
   })
 
   it('reconnects with exponential backoff after a failure', async () => {
     const fetchMock = whepFetchMock()
     vi.stubGlobal('fetch', fetchMock)
-    const { result } = renderHook(() => useWhepStream(WHEP_URL))
+    const { result } = renderHook(() => useWhepStream(WHEP_URL, TOKEN))
     await flush()
 
     act(() => FakePeerConnection.instances[0].simulateState('failed'))
@@ -90,11 +98,11 @@ describe('useWhepStream', () => {
 
   it('retries when the WHEP POST fails', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 503 })))
-    const { result } = renderHook(() => useWhepStream(WHEP_URL))
+    const { result } = renderHook(() => useWhepStream(WHEP_URL, TOKEN))
     await flush()
 
     expect(result.current.state).toBe('reconnecting')
-    expect(result.current.error).toBe('Stream server returned HTTP 503.')
+    expect(result.current.error).toBe('Too many people are watching this camera.')
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1001)
     })
@@ -102,9 +110,9 @@ describe('useWhepStream', () => {
   })
 
   it('sends DELETE to the session resource and closes the connection on unmount', async () => {
-    const fetchMock = whepFetchMock({ location: '/perch/whep/session-7' })
+    const fetchMock = whepFetchMock({ location: '/api/whep/session-7' })
     vi.stubGlobal('fetch', fetchMock)
-    const { unmount } = renderHook(() => useWhepStream(WHEP_URL))
+    const { unmount } = renderHook(() => useWhepStream(WHEP_URL, TOKEN))
     await flush()
     const pc = FakePeerConnection.instances[0]
 
@@ -112,7 +120,7 @@ describe('useWhepStream', () => {
 
     expect(pc.closed).toBe(true)
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://192.168.1.100:8889/perch/whep/session-7',
+      'http://192.168.1.100:8080/api/whep/session-7',
       expect.objectContaining({ method: 'DELETE' })
     )
     await vi.advanceTimersByTimeAsync(20_000)
@@ -122,7 +130,7 @@ describe('useWhepStream', () => {
   describe('transient disconnects', () => {
     it('waits out a brief "disconnected" and keeps the stream when it recovers', async () => {
       vi.stubGlobal('fetch', whepFetchMock())
-      const { result } = renderHook(() => useWhepStream(WHEP_URL))
+      const { result } = renderHook(() => useWhepStream(WHEP_URL, TOKEN))
       await flush()
       const pc = FakePeerConnection.instances[0]
       act(() => pc.simulateState('connected'))
@@ -143,7 +151,7 @@ describe('useWhepStream', () => {
 
     it('reconnects when "disconnected" lasts longer than the grace period', async () => {
       vi.stubGlobal('fetch', whepFetchMock())
-      const { result } = renderHook(() => useWhepStream(WHEP_URL))
+      const { result } = renderHook(() => useWhepStream(WHEP_URL, TOKEN))
       await flush()
       const pc = FakePeerConnection.instances[0]
       act(() => pc.simulateState('connected'))
@@ -167,7 +175,7 @@ describe('useWhepStream', () => {
 
     it('treats "failed" and "closed" as immediate failures', async () => {
       vi.stubGlobal('fetch', whepFetchMock())
-      const { result } = renderHook(() => useWhepStream(WHEP_URL))
+      const { result } = renderHook(() => useWhepStream(WHEP_URL, TOKEN))
       await flush()
 
       act(() => FakePeerConnection.instances[0].simulateState('closed'))
@@ -180,7 +188,7 @@ describe('useWhepStream', () => {
     it('aborts a pending WHEP POST on unmount without leaking a connection or retrying', async () => {
       const fetchMock = whepFetchMock({ hold: true })
       vi.stubGlobal('fetch', fetchMock)
-      const { unmount } = renderHook(() => useWhepStream(WHEP_URL))
+      const { unmount } = renderHook(() => useWhepStream(WHEP_URL, TOKEN))
       await flush()
       const post = fetchMock.mock.calls[0][1] as RequestInit
 
@@ -198,7 +206,7 @@ describe('useWhepStream', () => {
       FakePeerConnection.holdOffer = true
       const fetchMock = whepFetchMock()
       vi.stubGlobal('fetch', fetchMock)
-      const { unmount } = renderHook(() => useWhepStream(WHEP_URL))
+      const { unmount } = renderHook(() => useWhepStream(WHEP_URL, TOKEN))
       await flush()
 
       unmount()
@@ -212,16 +220,16 @@ describe('useWhepStream', () => {
 
     it('deletes the server session when unmounted while the answer is being applied', async () => {
       FakePeerConnection.holdAnswer = true
-      const fetchMock = whepFetchMock({ location: '/perch/whep/session-3' })
+      const fetchMock = whepFetchMock({ location: '/api/whep/session-3' })
       vi.stubGlobal('fetch', fetchMock)
-      const { unmount } = renderHook(() => useWhepStream(WHEP_URL))
+      const { unmount } = renderHook(() => useWhepStream(WHEP_URL, TOKEN))
       await flush()
 
       unmount()
       await flush()
 
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://192.168.1.100:8889/perch/whep/session-3',
+        'http://192.168.1.100:8080/api/whep/session-3',
         expect.objectContaining({ method: 'DELETE' })
       )
       await vi.advanceTimersByTimeAsync(30_000)
@@ -231,7 +239,7 @@ describe('useWhepStream', () => {
     it('cleans up a reconnect attempt that is still negotiating when the component unmounts', async () => {
       const fetchMock = whepFetchMock()
       vi.stubGlobal('fetch', fetchMock)
-      const { unmount } = renderHook(() => useWhepStream(WHEP_URL))
+      const { unmount } = renderHook(() => useWhepStream(WHEP_URL, TOKEN))
       await flush()
       act(() => FakePeerConnection.instances[0].simulateState('failed'))
 
@@ -251,7 +259,7 @@ describe('useWhepStream', () => {
 
     it('leaves exactly one live connection after a StrictMode double mount', async () => {
       vi.stubGlobal('fetch', whepFetchMock())
-      const { result } = renderHook(() => useWhepStream(WHEP_URL), { wrapper: StrictMode })
+      const { result } = renderHook(() => useWhepStream(WHEP_URL, TOKEN), { wrapper: StrictMode })
       await flush()
 
       const open = FakePeerConnection.instances.filter(pc => !pc.closed)
@@ -263,9 +271,9 @@ describe('useWhepStream', () => {
     })
 
     it('ends the session when the page is hidden (tab closed)', async () => {
-      const fetchMock = whepFetchMock({ location: '/perch/whep/session-5' })
+      const fetchMock = whepFetchMock({ location: '/api/whep/session-5' })
       vi.stubGlobal('fetch', fetchMock)
-      renderHook(() => useWhepStream(WHEP_URL))
+      renderHook(() => useWhepStream(WHEP_URL, TOKEN))
       await flush()
       const pc = FakePeerConnection.instances[0]
 
@@ -275,7 +283,7 @@ describe('useWhepStream', () => {
 
       expect(pc.closed).toBe(true)
       const deleteCall = fetchMock.mock.calls.find(([, init]) => init?.method === 'DELETE')
-      expect(deleteCall?.[0]).toBe('http://192.168.1.100:8889/perch/whep/session-5')
+      expect(deleteCall?.[0]).toBe('http://192.168.1.100:8080/api/whep/session-5')
       expect(deleteCall?.[1]).toEqual(expect.objectContaining({ keepalive: true }))
     })
   })

@@ -1,0 +1,91 @@
+package com.perch.cam.viewer
+
+import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.stateIn
+
+sealed interface LinkState {
+    object Connecting : LinkState
+    data class Online(val status: CameraStatus) : LinkState
+    /** Nothing answered; Perch keeps trying. */
+    object Unreachable : LinkState
+    /** The camera has a new access code. */
+    object SignedOut : LinkState
+}
+
+/** One paired camera and its current state. It only talks to the camera while a screen shows it. */
+class CameraLink(
+    val id: String,
+    scope: CoroutineScope,
+    private val camera: () -> PairedCamera,
+    private val onStatus: (CameraStatus) -> Unit = {}
+) {
+    val client = CameraClient(camera = camera)
+    val name: String get() = camera().name
+
+    val state: StateFlow<LinkState> = flow {
+        var failures = 0
+        while (true) {
+            val next = try {
+                val status = client.status()
+                failures = 0
+                onStatus(status)
+                LinkState.Online(status)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CameraHttpException) {
+                failures++
+                if (e.status == 401) LinkState.SignedOut else LinkState.Unreachable
+            } catch (e: Exception) {
+                failures++
+                LinkState.Unreachable
+            }
+            // One lost request on Wi-Fi is normal and must not blank the picture.
+            if (failures != 1 || next == LinkState.SignedOut) emit(next)
+            // The camera blocks an address for a minute after 5 wrong codes, so ask rarely then.
+            delay(if (next == LinkState.SignedOut) 30_000L else minOf(2_000L + failures * 1_000L, 10_000L))
+        }
+    }.stateIn(scope, SharingStarted.WhileSubscribed(3_000), LinkState.Connecting)
+}
+
+/** One [CameraLink] per paired camera, shared by all screens. */
+class CameraLinks private constructor(private val store: CameraStore) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val links = HashMap<String, CameraLink>()
+
+    @Synchronized
+    fun forCameras(cameras: List<PairedCamera>): List<CameraLink> {
+        links.keys.retainAll(cameras.map { it.id }.toSet())
+        return cameras.map { c -> links.getOrPut(c.id) { create(c) } }
+    }
+
+    private fun create(first: PairedCamera) = CameraLink(
+        id = first.id,
+        scope = scope,
+        camera = { store.cameras.value.firstOrNull { it.id == first.id } ?: first },
+        onStatus = { s -> if (s.hosts.isNotEmpty()) store.refresh(s.cameraId, s.name.ifBlank { first.name }, s.hosts) }
+    )
+
+    companion object {
+        @Volatile
+        private var instance: CameraLinks? = null
+
+        fun get(context: Context): CameraLinks = instance ?: synchronized(this) {
+            instance ?: CameraLinks(CameraStore.get(context)).also { instance = it }
+        }
+
+        /** The camera phone looking at its own clips, through the same API as every other viewer. */
+        fun toThisPhone(id: String, name: String, port: Int, token: String, scope: CoroutineScope): CameraLink {
+            val self = PairedCamera(id, name, port, token, listOf("127.0.0.1"))
+            return CameraLink(id, scope, { self })
+        }
+    }
+}

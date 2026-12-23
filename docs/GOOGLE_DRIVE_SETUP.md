@@ -31,24 +31,26 @@ Follow these steps once per Google Cloud project, then connect from the app.
 ---
 
 ## 5. Connect from the app
-**Settings → Cloud Backup → Connect Google Drive**
+On the camera phone: **Settings → Connect Google Drive**
 
 1. Pick your Google account.
 2. Approve the Drive access prompt.
-3. Perch makes a real Drive call to confirm it works. Only then does it show **Google Drive connected**, with your account and real storage usage. If anything fails you get the reason right on the screen and nothing is marked as connected.
+3. Perch makes a real Drive call to confirm it works. Only then does it show your account and real storage usage. If anything fails you get the reason right on the screen and nothing is marked as connected.
 
-Backups then run automatically: right after each segment is saved, and every 15/30/60 minutes as a safety net. **WiFi Only** (default) holds uploads until you're on an unmetered network.
+Backups then run automatically: right after each clip is saved, and every 15/30/60 minutes as a safety net. **Only on Wi-Fi** (default) holds uploads until you're on an unmetered network.
 
 ## 6. What happens to the files
 
-- Each finished segment (e.g. `PERCH_20260928_193000.mp4`) is recorded in the app's database as `PENDING`, uploaded, then marked `UPLOADED` with its Drive file ID. The **Recordings** screen shows the state of each one.
-- **Local storage is capped** (Settings → Local Storage, default 8 GB). With **Delete After Upload** on, the phone copy is removed once it is safely in Drive and the recording stays listed as *Drive only*. If the cap is reached, the oldest already-uploaded files go first, then the oldest not-yet-uploaded ones, so a long outage can lose old footage but never fills the phone.
+- Each saved clip is uploaded to **Perch Recordings** in your Drive with the camera's name and the time.
+- **Drive clean-up**: Perch deletes its own clips after 14 days, and the oldest ones when they take more than 10 GB in total. Change both in Settings, or choose *Never* and *No limit*. The limits count the clips of **all cameras** on the same Google account, and the strictest camera wins. Deleted clips do **not** go to Drive's trash, because files there still use space. Perch cannot see or delete any other file. Clips uploaded by versions from before this feature are never deleted, and those installs start with both limits off.
+- If Drive itself is full, Perch deletes its oldest clips to make room for the new one, but only when at least one limit is on.
+- **Space on the phone is capped** (Settings → Space for clips, default 8 GB). The oldest clips that are already in Drive go first, then the oldest others. Viewers open a clip that is only in Drive through a link.
 
 ## Troubleshooting
 
 | What you see | What it means |
 |--------------|---------------|
-| Notification *Google Drive needs you to sign in* and **Sign-in required** in Settings | Google revoked or expired the grant. Tap **Reconnect**. Uploads pause (nothing is lost) until you do. Apps left in *Testing* mode can have grants expire after a few days: moving the consent screen to *In production* avoids that. |
+| Notification *Google Drive needs you to sign in* and **Sign in again** | Google revoked or expired the grant. Tap **Sign in again** in Settings. Uploads pause (nothing is lost) until you do. Apps left in *Testing* mode can have grants expire after a few days: moving the consent screen to *In production* avoids that. |
 | *Google rejected the sign-in* when connecting | The OAuth client doesn't match this build: check the package name and the SHA-1 of the key actually used to sign it (debug vs release). |
 | Notification *Google Drive is full* | Backups pause until you free space. Local retention keeps the phone from filling in the meantime. |
-| Uploads stay pending | Check WiFi Only, that the phone has internet, and the **Last backup** time in Settings. |
+| Uploads stay pending | Check Only on Wi-Fi, that the phone has internet. |

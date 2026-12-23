@@ -7,17 +7,22 @@ import android.content.Context
 import android.os.Build
 import androidx.work.Configuration
 import com.perch.cam.data.PerchDatabase
+import com.perch.cam.data.PerchPreferences
 
 class PerchApp : Application(), Configuration.Provider {
 
     companion object {
         const val CHANNEL_RECORDING_ID = "perch_recording_channel"
         const val CHANNEL_ALERTS_ID = "perch_alerts_channel"
+        const val CHANNEL_WATCHING_ID = "perch_watching_channel"
+        /** The green of the app, for its notifications. */
+        const val COLOR = 0xFF0B6B4B.toInt()
         lateinit var instance: PerchApp
             private set
     }
 
     val database: PerchDatabase by lazy {
+        PerchPreferences(this) // first: it recognises an old install by the database that is already there
         PerchDatabase.getDatabase(this)
     }
 
@@ -59,6 +64,17 @@ class PerchApp : Application(), Configuration.Provider {
 
             notificationManager.createNotificationChannel(recordingChannel)
             notificationManager.createNotificationChannel(alertsChannel)
+
+            // On the viewer phone, while it waits for alerts. Android asks for a visible notification.
+            val watchingChannel = NotificationChannel(
+                CHANNEL_WATCHING_ID,
+                getString(R.string.channel_watching_name),
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                description = getString(R.string.channel_watching_desc)
+                setShowBadge(false)
+            }
+            notificationManager.createNotificationChannel(watchingChannel)
         }
     }
 }

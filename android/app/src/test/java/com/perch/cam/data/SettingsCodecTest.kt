@@ -1,5 +1,7 @@
 package com.perch.cam.data
 
+import com.perch.cam.camera.NightMode
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -35,12 +37,20 @@ class SettingsCodecTest {
 
     /** Every field differs from its default, so a field the codec forgets cannot round-trip. */
     private val everythingChanged = PerchSettings(
+        role = PhoneRole.VIEWER,
+        cameraId = "cam-1",
+        cameraName = "Porch",
+        viewerMode = ViewerMode.DAY,
+        recordMode = RecordMode.CONTINUOUS,
+        driveKeepDays = 30,
+        driveMaxGb = 50,
+        alertsPeopleOnly = false,
         continuousRecording = false,
         recordAudio = true,
         videoQuality = VideoQuality.UHD,
-        segmentDurationMinutes = 2,
+        segmentDurationMinutes = 10,
         maxStorageGb = 32,
-        deleteAfterUpload = false,
+        deleteAfterUpload = true,
         googleDriveConnected = true,
         googleDriveAccount = "me@example.com",
         autoUpload = false,
@@ -48,7 +58,19 @@ class SettingsCodecTest {
         wifiOnly = false,
         motionDetectionEnabled = false,
         motionSensitivity = 0.25f,
-        faceDetectionEnabled = false,
+        objectDetectionEnabled = false,
+        viewerAlerts = ViewerAlerts.PEOPLE,
+        zoom = 2.5f,
+        exposure = -3,
+        frontCamera = true,
+        nightMode = NightMode.ON,
+        nightLight = true,
+        viewersCanHear = false,
+        speakerVolume = 40,
+        greetingEnabled = true,
+        greetingDelaySeconds = 60,
+        greetingMessageId = "package",
+        takeMessages = true,
         pushNotificationsEnabled = false,
         streamingEnabled = true,
         streamWhipUrl = "http://10.0.0.2:8889/perch/whip",
@@ -82,6 +104,30 @@ class SettingsCodecTest {
     @Test
     fun anEmptyStoreGivesTheDefaults() {
         assertEquals(PerchSettings(), SettingsCodec.decode(MapStore(), cipher))
+    }
+
+    @Test
+    fun anInstallFromBeforeRolesStaysACameraAndLosesNothing() {
+        val s = SettingsCodec.decode(MapStore(mutableMapOf("drive_account" to "me@example.com")), cipher)
+        assertEquals(PhoneRole.CAMERA, s.role)
+        assertEquals(RecordMode.CONTINUOUS, s.recordMode)
+        assertEquals("no Drive clip may be deleted without a choice", 0, s.driveKeepDays)
+        assertEquals(0, s.driveMaxGb)
+    }
+
+    @Test
+    fun anOldInstallWithoutDriveStaysACameraToo() {
+        val saved = SettingsCodec.decode(MapStore(mutableMapOf("video_quality" to "720p", "continuous_recording" to true)), cipher)
+        assertEquals(PhoneRole.CAMERA, saved.role)
+        assertEquals("a phone that never saved a setting", PhoneRole.CAMERA, SettingsCodec.decode(MapStore(), cipher, usedBefore = true).role)
+        assertEquals("a new install asks first", PhoneRole.UNSET, SettingsCodec.decode(MapStore(), cipher).role)
+    }
+
+    @Test
+    fun aNewInstallThatWasOpenedButNotSetUpDoesNotBecomeACamera() {
+        val store = MapStore()
+        SettingsCodec.encode(SettingsCodec.decode(store, cipher), store, cipher)
+        assertEquals(PhoneRole.UNSET, SettingsCodec.decode(store, cipher, usedBefore = true).role)
     }
 
     @Test
@@ -132,7 +178,7 @@ class VideoQualityTest {
     @Test
     fun labelsRoundTrip() {
         for (q in VideoQuality.entries) assertEquals(q, VideoQuality.fromLabel(q.label))
-        assertEquals(listOf("720p", "1080p", "4K"), VideoQuality.labels)
+        assertEquals(listOf("720p", "1080p", "1440p", "4K"), VideoQuality.labels)
     }
 
     @Test

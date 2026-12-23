@@ -1,15 +1,43 @@
 export type CameraFacing = 'back' | 'front'
-export type VideoQuality = '720p' | '1080p' | '4K'
+export type VideoQuality = '720p' | '1080p' | '1440p' | '4K'
+export type NightMode = 'AUTO' | 'ON' | 'OFF'
+export type ObjectKind = 'person' | 'pet' | 'vehicle'
 export type BackupState = 'disconnected' | 'connected' | 'needs_auth'
-export type EventType = 'MOTION' | 'FACE_STRANGER' | 'FACE_RECOGNIZED' | 'TAMPER' | 'PET' | 'SYSTEM'
+/** FACE_* are people that an older version of the camera app saved. */
+export type EventType =
+  | 'PERSON'
+  | 'PET'
+  | 'VEHICLE'
+  | 'MOTION'
+  | 'MESSAGE'
+  | 'GREETING'
+  | 'SYSTEM'
+  | 'FACE_STRANGER'
+  | 'FACE_RECOGNIZED'
 
-export const VIDEO_QUALITIES: readonly VideoQuality[] = ['720p', '1080p', '4K']
+export type RecordMode = 'MOTION' | 'CONTINUOUS'
+export type ClipState = 'ready' | 'recording' | 'drive_only' | 'deleted' | 'none'
 
-export interface FaceBox {
+export const VIDEO_QUALITIES: readonly VideoQuality[] = ['720p', '1080p', '1440p', '4K']
+const NIGHT_MODES: readonly NightMode[] = ['AUTO', 'ON', 'OFF']
+const OBJECT_KINDS: readonly ObjectKind[] = ['person', 'pet', 'vehicle']
+
+/** Something recognised in the picture: its top-left corner and size as fractions of the frame. */
+export interface SeenObject {
+  kind: ObjectKind
   x: number
   y: number
   w: number
   h: number
+}
+
+export interface CameraLimits {
+  minZoom: number
+  maxZoom: number
+  /** Equal to `maxExposure` when this camera cannot change it. */
+  minExposure: number
+  maxExposure: number
+  light: boolean
 }
 
 export interface BatteryInfo {
@@ -37,20 +65,36 @@ export interface BackupInfo {
 
 export interface Status {
   deviceName: string
+  cameraId: string
+  cameraName: string
+  hosts: string[]
+  recordMode: RecordMode
+  savingClip: boolean
+  viewers: number
   timestamp: number
   recording: boolean
   recordingSeconds: number
   segmentMinutes: number
-  streaming: boolean
-  /** Reported by newer phone builds; tolerated and passed through, not displayed. */
-  streamState?: string
   motion: boolean
-  faceCount: number
-  faces: FaceBox[]
+  people: number
+  objects: SeenObject[]
   flashlight: boolean
   sirenActive: boolean
   camera: CameraFacing
+  /** What is recorded now. It can be lower than the setting. */
   videoQuality: VideoQuality
+  supportedQualities: VideoQuality[]
+  paused: boolean
+  /** It is dark and the camera works with its night settings. */
+  night: boolean
+  zoom: number
+  exposure: number
+  limits: CameraLimits
+  canHear: boolean
+  /** Somebody listens or talks now. */
+  inCall: boolean
+  /** The phone says a message now. */
+  speaking: boolean
   throttled: boolean
   battery: BatteryInfo | null
   storage: StorageInfo | null
@@ -63,8 +107,65 @@ export interface PerchEvent {
   title: string
   description: string
   timestamp: number
-  faceCount: number
-  confidence: number
+  people: number
+  /** The same visit as an event before it. */
+  ongoing: boolean
+  hasSnapshot: boolean
+  clipState: ClipState
+  clipId: number | null
+  clipStart: number | null
+  clipSeconds: number | null
+  clipBytes: number | null
+  clipBackedUp: boolean
+  driveFileId: string | null
+}
+
+export interface CameraSettings {
+  cameraName: string
+  recordMode: RecordMode
+  motionDetection: boolean
+  motionSensitivity: number
+  objectDetection: boolean
+  videoQuality: VideoQuality
+  nightMode: NightMode
+  nightLight: boolean
+  /** 0 means that clips are never deleted because of their age. */
+  driveKeepDays: number
+  /** 0 means no limit. */
+  driveMaxGb: number
+  maxStorageGb: number
+  alertsPeopleOnly: boolean
+  cameraNotifications: boolean
+  recordAudio: boolean
+  viewersCanHear: boolean
+  speakerVolume: number
+  greeting: boolean
+  greetingDelaySeconds: number
+  greetingMessageId: string
+  takeMessages: boolean
+  micAllowed: boolean
+  driveConnected: boolean
+}
+
+/** The two read-only settings can only be changed on the camera phone. */
+export type SettingsChange = Partial<Omit<CameraSettings, 'micAllowed' | 'driveConnected'>>
+
+/** Something the camera phone can say. */
+export interface StoredMessage {
+  id: string
+  name: string
+  /** Null for a recorded voice. */
+  text: string | null
+  seconds: number
+}
+
+export const MAX_MESSAGES = 30
+export const MAX_MESSAGE_LENGTH = 300
+
+export interface CameraChange {
+  zoom?: number
+  exposure?: number
+  focus?: { x: number; y: number }
 }
 
 export interface ClientConfig {
@@ -72,18 +173,29 @@ export interface ClientConfig {
   token: string
 }
 
+export interface RequestOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
 export const REQUEST_TIMEOUT_MS = 5000
+/** Clips can take minutes, so only a download that stopped moving is given up. */
+export const DOWNLOAD_STALL_MS = 20_000
+/** The camera sends a sign of life about every 50 seconds. */
+export const STREAM_SILENCE_MS = 120_000
+export const EVENT_PAGE_SIZE = 500
+const MAX_EVENT_PAGES = 20
 
 export class PerchApiError extends Error {}
 
 export class UnauthorizedError extends PerchApiError {
   constructor() {
-    super('The phone rejected the access token.')
+    super('The camera refused the saved code.')
   }
 }
 
 export class NetworkError extends PerchApiError {
-  constructor(message = 'Cannot reach the phone. Check the URL and that you are on the same network.') {
+  constructor(message = 'The camera can\'t be reached.') {
     super(message)
   }
 }
@@ -117,17 +229,32 @@ const numberOrNull = (value: unknown): number | null =>
 
 const stringOr = (value: unknown, fallback: string): string => (typeof value === 'string' ? value : fallback)
 
-function normalizeFaces(value: unknown): FaceBox[] {
+function normalizeObjects(value: unknown): SeenObject[] {
   if (!Array.isArray(value)) return []
-  const faces: FaceBox[] = []
+  const objects: SeenObject[] = []
   for (const item of value) {
     if (!isRecord(item)) continue
     const { x, y, w, h } = item
-    if ([x, y, w, h].every(n => typeof n === 'number' && Number.isFinite(n))) {
-      faces.push({ x: x as number, y: y as number, w: w as number, h: h as number })
+    const kind = OBJECT_KINDS.find(known => known === item.kind)
+    if (kind && [x, y, w, h].every(n => typeof n === 'number' && Number.isFinite(n))) {
+      objects.push({ kind, x: x as number, y: y as number, w: w as number, h: h as number })
     }
   }
-  return faces
+  return objects
+}
+
+const toQuality = (value: unknown): VideoQuality => VIDEO_QUALITIES.find(quality => quality === value) ?? '1080p'
+
+/** A camera that does not report its limits gets none of the controls that need them. */
+function normalizeLimits(value: unknown): CameraLimits {
+  const limits = isRecord(value) ? value : {}
+  return {
+    minZoom: numberOr(limits.minZoom, 1) || 1,
+    maxZoom: numberOr(limits.maxZoom, 1) || 1,
+    minExposure: numberOr(limits.minExposure, 0),
+    maxExposure: numberOr(limits.maxExposure, 0),
+    light: limits.light === true,
+  }
 }
 
 function normalizeBattery(value: unknown): BatteryInfo | null {
@@ -167,50 +294,136 @@ function normalizeBackup(value: unknown): BackupInfo | null {
 /** Validates a status payload, filling safe defaults so one bad field cannot break the page. */
 export function normalizeStatus(raw: unknown): Status {
   if (!isRecord(raw)) throw new TypeError('Status is not an object.')
-  const faces = normalizeFaces(raw.faces)
-  const status: Status = {
+  const objects = normalizeObjects(raw.objects)
+  return {
     deviceName: stringOr(raw.deviceName, 'Phone'),
+    cameraId: stringOr(raw.cameraId, ''),
+    cameraName: stringOr(raw.cameraName, ''),
+    hosts: Array.isArray(raw.hosts) ? raw.hosts.filter(host => typeof host === 'string') : [],
+    recordMode: raw.recordMode === 'CONTINUOUS' ? 'CONTINUOUS' : 'MOTION',
+    savingClip: raw.savingClip === true,
+    viewers: numberOr(raw.viewers, 0),
     timestamp: numberOr(raw.timestamp, 0),
     recording: raw.recording === true,
     recordingSeconds: numberOr(raw.recordingSeconds, 0),
     segmentMinutes: numberOr(raw.segmentMinutes, 0),
-    streaming: raw.streaming === true,
     motion: raw.motion === true,
-    faceCount: numberOr(raw.faceCount, faces.length),
-    faces,
+    people: numberOr(raw.people, objects.filter(({ kind }) => kind === 'person').length),
+    objects,
     flashlight: raw.flashlight === true,
     sirenActive: raw.sirenActive === true,
     camera: raw.camera === 'front' ? 'front' : 'back',
-    videoQuality: VIDEO_QUALITIES.find(quality => quality === raw.videoQuality) ?? '1080p',
+    videoQuality: toQuality(raw.videoQuality),
+    supportedQualities: Array.isArray(raw.supportedQualities)
+      ? VIDEO_QUALITIES.filter(quality => (raw.supportedQualities as unknown[]).includes(quality))
+      : [],
+    paused: raw.paused === true,
+    night: raw.night === true,
+    zoom: numberOr(raw.zoom, 1),
+    exposure: numberOr(raw.exposure, 0),
+    limits: normalizeLimits(raw.limits),
+    canHear: raw.canHear === true,
+    inCall: raw.inCall === true,
+    speaking: raw.speaking === true,
     throttled: raw.throttled === true,
     battery: normalizeBattery(raw.battery),
     storage: normalizeStorage(raw.storage),
     backup: normalizeBackup(raw.backup),
   }
-  if (typeof raw.streamState === 'string') status.streamState = raw.streamState
-  return status
+}
+
+const CLIP_STATES: readonly ClipState[] = ['ready', 'recording', 'drive_only', 'deleted', 'none']
+
+function normalizeEvent(item: unknown): PerchEvent | null {
+  if (!isRecord(item)) return null
+  const id = numberOrNull(item.id)
+  const timestamp = numberOrNull(item.timestamp)
+  if (id === null || timestamp === null || typeof item.type !== 'string') return null
+  const clipId = numberOrNull(item.clipId)
+  const clipState = CLIP_STATES.find(state => state === item.clipState) ?? 'none'
+  return {
+    id,
+    type: item.type as EventType,
+    title: stringOr(item.title, ''),
+    description: stringOr(item.description, ''),
+    timestamp,
+    people: numberOr(item.people, 0),
+    ongoing: item.ongoing === true,
+    hasSnapshot: item.hasSnapshot === true,
+    // Without an id there is nothing to ask the phone for.
+    clipState: clipState === 'ready' && clipId === null ? 'none' : clipState,
+    clipId,
+    clipStart: numberOrNull(item.clipStart),
+    clipSeconds: numberOrNull(item.clipSeconds),
+    clipBytes: numberOrNull(item.clipBytes),
+    clipBackedUp: item.clipBackedUp === true,
+    driveFileId: typeof item.driveFileId === 'string' && item.driveFileId ? item.driveFileId : null,
+  }
 }
 
 /** Validates the events payload, dropping entries that cannot be shown. */
 export function normalizeEvents(raw: unknown): PerchEvent[] {
   if (!Array.isArray(raw)) throw new TypeError('Events is not an array.')
-  const events: PerchEvent[] = []
-  for (const item of raw) {
-    if (!isRecord(item)) continue
-    const id = numberOrNull(item.id)
-    const timestamp = numberOrNull(item.timestamp)
-    if (id === null || timestamp === null || typeof item.type !== 'string') continue
-    events.push({
-      id,
-      type: item.type as EventType,
-      title: stringOr(item.title, ''),
-      description: stringOr(item.description, ''),
-      timestamp,
-      faceCount: numberOr(item.faceCount, 0),
-      confidence: numberOr(item.confidence, 0),
+  return raw.map(normalizeEvent).filter(event => event !== null)
+}
+
+export function normalizeSettings(raw: unknown): CameraSettings {
+  if (!isRecord(raw)) throw new TypeError('Settings is not an object.')
+  return {
+    cameraName: stringOr(raw.cameraName, ''),
+    recordMode: raw.recordMode === 'CONTINUOUS' ? 'CONTINUOUS' : 'MOTION',
+    motionDetection: raw.motionDetection !== false,
+    motionSensitivity: numberOr(raw.motionSensitivity, 0.7),
+    objectDetection: raw.objectDetection !== false,
+    videoQuality: toQuality(raw.videoQuality),
+    nightMode: NIGHT_MODES.find(mode => mode === raw.nightMode) ?? 'AUTO',
+    nightLight: raw.nightLight === true,
+    driveKeepDays: numberOr(raw.driveKeepDays, 0),
+    driveMaxGb: numberOr(raw.driveMaxGb, 0),
+    maxStorageGb: numberOr(raw.maxStorageGb, 8),
+    alertsPeopleOnly: raw.alertsPeopleOnly === true,
+    cameraNotifications: raw.cameraNotifications !== false,
+    recordAudio: raw.recordAudio === true,
+    viewersCanHear: raw.viewersCanHear === true,
+    speakerVolume: numberOr(raw.speakerVolume, 80),
+    greeting: raw.greeting === true,
+    greetingDelaySeconds: numberOr(raw.greetingDelaySeconds, 15),
+    greetingMessageId: stringOr(raw.greetingMessageId, ''),
+    takeMessages: raw.takeMessages === true,
+    micAllowed: raw.micAllowed === true,
+    driveConnected: raw.driveConnected === true,
+  }
+}
+
+function normalizeMessage(raw: unknown): StoredMessage | null {
+  if (!isRecord(raw) || typeof raw.id !== 'string' || !raw.id) return null
+  const text = typeof raw.text === 'string' ? raw.text : null
+  return { id: raw.id, name: stringOr(raw.name, '') || text || 'Message', text, seconds: numberOr(raw.seconds, 0) }
+}
+
+export function normalizeMessages(raw: unknown): StoredMessage[] {
+  if (!Array.isArray(raw)) throw new TypeError('Messages is not an array.')
+  return raw.map(normalizeMessage).filter(message => message !== null)
+}
+
+/**
+ * Reads server-sent events from pieces of text that can end anywhere. Returns the events that each
+ * piece completed; lines that are not an event, such as the sign of life, are skipped.
+ */
+export function eventReader(): (text: string) => PerchEvent[] {
+  let rest = ''
+  return text => {
+    const lines = (rest + text).split(/\r?\n/)
+    rest = lines.pop() ?? ''
+    return lines.flatMap(line => {
+      if (!line.startsWith('data:')) return []
+      try {
+        return normalizeEvents([JSON.parse(line.slice(5))])
+      } catch {
+        return []
+      }
     })
   }
-  return events
 }
 
 async function errorMessage(response: Response): Promise<string> {
@@ -220,9 +433,18 @@ async function errorMessage(response: Response): Promise<string> {
   } catch {
     // Fall through to the generic message.
   }
-  return `Phone returned HTTP ${response.status}.`
+  return `The camera answered with an error (${response.status}).`
 }
 
+async function failOnError(response: Response): Promise<void> {
+  if (response.status === 401) throw new UnauthorizedError()
+  if (response.status === 429) throw new RateLimitedError()
+  if (!response.ok) throw new HttpError(response.status, await errorMessage(response))
+}
+
+const timedOut = () => new NetworkError('The camera did not answer in time.')
+
+/** Talks to one camera phone at one address. */
 export class PerchClient {
   private readonly baseUrl: string
   private readonly token: string
@@ -232,17 +454,49 @@ export class PerchClient {
     this.token = config.token
   }
 
-  getStatus(): Promise<Status> {
-    return this.request('GET', '/api/status', normalizeStatus)
+  getStatus(options?: RequestOptions): Promise<Status> {
+    return this.request('GET', '/api/status', normalizeStatus, undefined, options)
   }
 
-  getEvents(limit = 50): Promise<PerchEvent[]> {
-    return this.request('GET', `/api/events?limit=${encodeURIComponent(String(limit))}`, normalizeEvents)
+  /** Everything in the time range (`to` is exclusive), newest first, however many there are. */
+  async getEvents(from: number, to: number, signal?: AbortSignal): Promise<PerchEvent[]> {
+    const all = new Map<number, PerchEvent>()
+    let end = to
+    for (let page = 0; page < MAX_EVENT_PAGES; page++) {
+      const path = `/api/events?limit=${EVENT_PAGE_SIZE}&from=${from}&to=${end}`
+      const { events, rows } = await this.request(
+        'GET',
+        path,
+        raw => ({ events: normalizeEvents(raw), rows: (raw as unknown[]).length }),
+        undefined,
+        { signal },
+      )
+      events.forEach(event => all.set(event.id, event))
+      if (rows < EVENT_PAGE_SIZE || events.length === 0) break
+      const oldest = events.reduce((min, event) => Math.min(min, event.timestamp), Infinity)
+      // The same millisecond can hold more than one event, so the next page includes it again.
+      if (oldest + 1 >= end) break
+      end = oldest + 1
+    }
+    return [...all.values()].sort((a, b) => b.timestamp - a.timestamp || b.id - a.id)
   }
 
-  /** Sets the flashlight, or toggles it when `on` is omitted. */
-  setFlashlight(on?: boolean): Promise<Status> {
-    return this.request('POST', '/api/flashlight', normalizeStatus, on === undefined ? undefined : { on })
+  /** The current version of one event, or null when the camera no longer has it. */
+  async getEvent(id: number, timestamp: number, signal?: AbortSignal): Promise<PerchEvent | null> {
+    const events = await this.getEvents(timestamp, timestamp + 1, signal)
+    return events.find(event => event.id === id) ?? null
+  }
+
+  getSettings(): Promise<CameraSettings> {
+    return this.request('GET', '/api/settings', normalizeSettings)
+  }
+
+  changeSettings(change: SettingsChange): Promise<CameraSettings> {
+    return this.request('POST', '/api/settings', normalizeSettings, change)
+  }
+
+  setFlashlight(on: boolean): Promise<Status> {
+    return this.request('POST', '/api/flashlight', normalizeStatus, { on })
   }
 
   startSiren(seconds: number): Promise<Status> {
@@ -257,53 +511,190 @@ export class PerchClient {
     return this.request('POST', '/api/camera/flip', normalizeStatus)
   }
 
-  setQuality(quality: VideoQuality): Promise<Status> {
-    return this.request('POST', '/api/quality', normalizeStatus, { quality })
+  adjustCamera(change: CameraChange): Promise<Status> {
+    return this.request('POST', '/api/camera', normalizeStatus, change)
+  }
+
+  restartCamera(): Promise<Status> {
+    return this.request('POST', '/api/camera/restart', normalizeStatus)
+  }
+
+  setRecording(on: boolean): Promise<Status> {
+    return this.request('POST', '/api/recording', normalizeStatus, { on })
+  }
+
+  getMessages(): Promise<StoredMessage[]> {
+    return this.request('GET', '/api/messages', normalizeMessages)
+  }
+
+  addMessage(text: string): Promise<void> {
+    return this.request('POST', '/api/messages', () => undefined, { text })
+  }
+
+  deleteMessage(id: string): Promise<void> {
+    return this.request('DELETE', `/api/messages/${encodeURIComponent(id)}`, () => undefined)
+  }
+
+  playMessage(id: string): Promise<void> {
+    return this.request('POST', `/api/messages/${encodeURIComponent(id)}/play`, () => undefined)
+  }
+
+  /** The phone says it once and does not keep it. */
+  say(text: string): Promise<void> {
+    return this.request('POST', '/api/say', () => undefined, { text })
+  }
+
+  getMessageAudio(id: string, signal: AbortSignal): Promise<Blob> {
+    return this.download(`/api/messages/${encodeURIComponent(id)}/audio`, 'audio/mp4', signal)
+  }
+
+  getVisitorAudio(eventId: number, signal: AbortSignal): Promise<Blob> {
+    return this.download(`/api/events/${eventId}/audio`, 'audio/mp4', signal)
+  }
+
+  getSnapshot(eventId: number, signal: AbortSignal): Promise<Blob> {
+    return this.download(`/api/events/${eventId}/snapshot`, 'image/jpeg', signal)
+  }
+
+  /** `onProgress` gets the received and total bytes; the total is null when the camera did not say. */
+  getClip(
+    clipId: number,
+    signal: AbortSignal,
+    onProgress?: (received: number, total: number | null) => void,
+  ): Promise<Blob> {
+    return this.download(`/api/clips/${clipId}/video`, 'video/mp4', signal, onProgress)
+  }
+
+  /**
+   * Hands over new events as they happen, until the connection ends. Always rejects: the camera
+   * never ends it by itself. The events come without their clip.
+   */
+  async streamEvents(signal: AbortSignal, onOpen: () => void, onEvent: (event: PerchEvent) => void): Promise<never> {
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    let timer = setTimeout(cancel, REQUEST_TIMEOUT_MS)
+    if (signal.aborted) cancel()
+    signal.addEventListener('abort', cancel)
+    try {
+      const response = await this.send('/api/events/stream', { method: 'GET', signal: controller.signal })
+      await failOnError(response)
+      onOpen()
+      const read = eventReader()
+      const decoder = new TextDecoder()
+      const reader = response.body?.getReader()
+      while (reader) {
+        clearTimeout(timer)
+        timer = setTimeout(cancel, STREAM_SILENCE_MS)
+        const { done, value } = await reader.read()
+        if (done || signal.aborted) break
+        read(decoder.decode(value, { stream: true })).forEach(onEvent)
+      }
+      throw new NetworkError()
+    } catch (error) {
+      throw error instanceof PerchApiError ? error : new NetworkError()
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', cancel)
+      cancel()
+    }
+  }
+
+  private send(path: string, init: RequestInit): Promise<Response> {
+    return fetch(`${this.baseUrl}${path}`, {
+      ...init,
+      headers: { ...init.headers, Authorization: `Bearer ${this.token}` },
+      // A redirect must never carry the token to another address.
+      redirect: 'error',
+    })
   }
 
   /** The timeout covers the whole exchange, including reading the response body. */
   private async request<T>(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'DELETE',
     path: string,
     parse: (raw: unknown) => T,
     body?: unknown,
+    { signal, timeoutMs = REQUEST_TIMEOUT_MS }: RequestOptions = {},
   ): Promise<T> {
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
-    const timedOut = () => new NetworkError('The phone did not respond in time.')
-    const headers: Record<string, string> = { Authorization: `Bearer ${this.token}` }
-    if (body !== undefined) headers['Content-Type'] = 'application/json'
+    const cancel = () => controller.abort()
+    const timer = setTimeout(cancel, timeoutMs)
+    if (signal?.aborted) cancel()
+    signal?.addEventListener('abort', cancel)
 
     try {
       let response: Response
       try {
-        response = await fetch(`${this.baseUrl}${path}`, {
+        response = await this.send(path, {
           method,
-          headers,
+          headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
           body: body === undefined ? undefined : JSON.stringify(body),
           signal: controller.signal,
         })
       } catch {
         throw controller.signal.aborted ? timedOut() : new NetworkError()
       }
-
-      if (response.status === 401) throw new UnauthorizedError()
-      if (response.status === 429) throw new RateLimitedError()
-      if (!response.ok) throw new HttpError(response.status, await errorMessage(response))
-
+      await failOnError(response)
       try {
         return parse(await response.json())
       } catch {
         throw controller.signal.aborted
           ? timedOut()
-          : new HttpError(response.status, 'The phone sent an unreadable response.')
+          : new HttpError(response.status, 'The camera sent an answer that can\'t be read.')
       }
     } finally {
       clearTimeout(timer)
+      signal?.removeEventListener('abort', cancel)
+    }
+  }
+
+  private async download(
+    path: string,
+    type: string,
+    signal: AbortSignal,
+    onProgress?: (received: number, total: number | null) => void,
+  ): Promise<Blob> {
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    let timer = setTimeout(cancel, DOWNLOAD_STALL_MS)
+    const moving = () => {
+      clearTimeout(timer)
+      timer = setTimeout(cancel, DOWNLOAD_STALL_MS)
+    }
+    if (signal.aborted) cancel()
+    signal.addEventListener('abort', cancel)
+
+    try {
+      const response = await this.send(path, { method: 'GET', signal: controller.signal })
+      await failOnError(response)
+      const length = Number(response.headers.get('Content-Length'))
+      const total = length > 0 ? length : null
+      const chunks: Uint8Array<ArrayBuffer>[] = []
+      let received = 0
+      const reader = response.body?.getReader()
+      while (reader) {
+        const { done, value } = await reader.read()
+        if (done) break
+        moving()
+        chunks.push(value)
+        received += value.byteLength
+        onProgress?.(received, total)
+      }
+      if (received === 0 || (total !== null && received !== total)) {
+        throw new NetworkError('The download stopped early.')
+      }
+      return new Blob(chunks, { type })
+    } catch (error) {
+      if (error instanceof PerchApiError) throw error
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+      throw controller.signal.aborted ? timedOut() : new NetworkError()
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', cancel)
     }
   }
 }
 
 export function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : 'Unexpected error.'
+  return error instanceof PerchApiError ? error.message : 'Something went wrong.'
 }

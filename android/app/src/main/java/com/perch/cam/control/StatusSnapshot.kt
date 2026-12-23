@@ -1,7 +1,9 @@
 package com.perch.cam.control
 
-import com.perch.cam.camera.FaceBox
+import com.perch.cam.camera.CameraEngine
 import com.perch.cam.data.AlertEvent
+import com.perch.cam.detection.DetectedObject
+import com.perch.cam.detection.ObjectKind
 
 data class BatteryInfo(val percent: Int, val charging: Boolean, val temperatureC: Float)
 
@@ -22,6 +24,14 @@ data class BackupInfo(
 /** Everything `GET /api/status` reports. See docs/CONTROL_API.md for the wire format. */
 data class StatusSnapshot(
     val deviceName: String,
+    val cameraId: String,
+    val cameraName: String,
+    /** Every address this phone has now, so a paired viewer keeps up when one changes. */
+    val hosts: List<String>,
+    val recordMode: String,
+    val savingClip: Boolean,
+    val lastClipAt: Long?,
+    val viewers: Int,
     val timestamp: Long,
     val recording: Boolean,
     val recordingSeconds: Long,
@@ -29,11 +39,23 @@ data class StatusSnapshot(
     val streaming: Boolean,
     val streamState: String,
     val motion: Boolean,
-    val faceCount: Int,
-    val faces: List<FaceBox>,
+    val objects: List<DetectedObject>,
     val flashlight: Boolean,
     val camera: String,
+    /** What is recorded now, which can be lower than the setting. */
     val videoQuality: String,
+    val supportedQualities: List<String>,
+    /** Recording was paused by somebody; the live view goes on. */
+    val paused: Boolean,
+    val night: Boolean,
+    val zoom: Float,
+    val exposure: Int,
+    val limits: CameraEngine.Limits,
+    /** Live sound is available: allowed in the settings, and by the phone. */
+    val canHear: Boolean,
+    /** Somebody is listening or talking through the phone now. */
+    val inCall: Boolean,
+    val speaking: Boolean,
     val throttled: Boolean,
     val sirenActive: Boolean,
     val battery: BatteryInfo,
@@ -42,6 +64,13 @@ data class StatusSnapshot(
 ) {
     fun toJsonMap(): Map<String, Any?> = linkedMapOf(
         "deviceName" to deviceName,
+        "cameraId" to cameraId,
+        "cameraName" to cameraName,
+        "hosts" to hosts,
+        "recordMode" to recordMode,
+        "savingClip" to savingClip,
+        "lastClipAt" to lastClipAt,
+        "viewers" to viewers,
         "timestamp" to timestamp,
         "recording" to recording,
         "recordingSeconds" to recordingSeconds,
@@ -49,11 +78,26 @@ data class StatusSnapshot(
         "streaming" to streaming,
         "streamState" to streamState,
         "motion" to motion,
-        "faceCount" to faceCount,
-        "faces" to faces.map { mapOf("x" to it.x, "y" to it.y, "w" to it.w, "h" to it.h) },
+        "people" to objects.count { it.kind == ObjectKind.PERSON },
+        "objects" to objects.map {
+            mapOf("kind" to it.kind.wire, "x" to it.box.x, "y" to it.box.y, "w" to it.box.w, "h" to it.box.h)
+        },
         "flashlight" to flashlight,
         "camera" to camera,
         "videoQuality" to videoQuality,
+        "supportedQualities" to supportedQualities,
+        "paused" to paused,
+        "night" to night,
+        "zoom" to zoom,
+        "exposure" to exposure,
+        "limits" to mapOf(
+            "minZoom" to limits.minZoom, "maxZoom" to limits.maxZoom,
+            "minExposure" to limits.minExposure, "maxExposure" to limits.maxExposure,
+            "light" to limits.hasLight
+        ),
+        "canHear" to canHear,
+        "inCall" to inCall,
+        "speaking" to speaking,
         "throttled" to throttled,
         "sirenActive" to sirenActive,
         "battery" to mapOf(
@@ -85,6 +129,7 @@ fun AlertEvent.toJsonMap(): Map<String, Any?> = linkedMapOf(
     "title" to title,
     "description" to description,
     "timestamp" to timestamp,
-    "faceCount" to faceCount,
-    "confidence" to confidence
+    "people" to faceCount,
+    "ongoing" to isOngoing,
+    "hasSnapshot" to (snapshotPath != null)
 )
