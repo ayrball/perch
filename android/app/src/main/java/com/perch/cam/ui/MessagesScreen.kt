@@ -192,7 +192,7 @@ fun ColumnScope.MessagesPanel(link: CameraLink) {
             title = { Text("Store your message", fontSize = 20.sp) },
             text = {
                 Column {
-                    OutlinedTextField(name, { name = it.take(60) }, singleLine = true, placeholder = { Text("Name, such as Come in") })
+                    OutlinedTextField(name, { name = it.take(60) }, singleLine = true, shape = RoundedCornerShape(16.dp), placeholder = { Text("Name, such as Come in") })
                     TextButton({ if (player.playing == "new") player.stop() else run { player.play("new", file.readBytes()) } }) {
                         Text(if (player.playing == "new") "Stop" else "Listen first")
                     }

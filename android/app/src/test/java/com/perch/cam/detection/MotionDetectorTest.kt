@@ -72,6 +72,26 @@ class MotionDetectorTest {
         assertTrue(d.see(frame(add = 40, block = Triple(110, 60, 40))).hasMotion)
     }
 
+    /** A night picture: everything between 4 and 20, with grain. */
+    private fun night(block: Triple<Int, Int, Int>? = null): ByteBuffer {
+        val b = ByteBuffer.allocate(w * h)
+        for (y in 0 until h) for (x in 0 until w) {
+            val v = if (block != null && x in block.first until block.first + block.third && y in block.second until block.second + block.third) 4
+            else 14 + (x / 40 + y / 40) % 3 * 3
+            b.put((v + random.nextInt(7) - 3).coerceIn(0, 255).toByte())
+        }
+        b.flip()
+        return b
+    }
+
+    @Test
+    fun aPersonInTheDarkIsMotionAndGrainIsNot() {
+        val d = MotionDetector()
+        repeat(200) { assertFalse("frame $it", d.see(night()).hasMotion) }
+        d.see(night(Triple(100, 60, 40)))
+        assertTrue(d.see(night(Triple(108, 60, 40))).hasMotion)
+    }
+
     @Test
     fun aCarThatParksBecomesBackground() {
         val d = MotionDetector().apply { settle() }

@@ -173,7 +173,7 @@ class ViewerAlertService : Service() {
         )
         val text = if (more > 0) "$camera, and $more more" else camera
         val builder = NotificationCompat.Builder(this, PerchApp.CHANNEL_ALERTS_ID)
-            .setSmallIcon(R.drawable.ic_notification)
+            .setSmallIcon(R.drawable.ic_notification).setColor(PerchApp.COLOR)
             .setContentTitle(event.title)
             .setContentText(text)
             .setWhen(event.timestamp)
@@ -207,7 +207,7 @@ class ViewerAlertService : Service() {
         }
         val tap = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, PerchApp.CHANNEL_WATCHING_ID)
-            .setSmallIcon(R.drawable.ic_notification)
+            .setSmallIcon(R.drawable.ic_notification).setColor(PerchApp.COLOR)
             .setContentTitle("Perch alerts are on")
             .setContentText(text)
             .setOngoing(true)

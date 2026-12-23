@@ -44,8 +44,12 @@ export class FakePeerConnection extends EventTarget {
     FakePeerConnection.instances.push(this)
   }
 
-  addTransceiver(kind: string, init?: { direction?: string }): void {
+  /** Every track given to the sender of a sound connection, newest last. */
+  readonly sent: unknown[] = []
+
+  addTransceiver(kind: string, init?: { direction?: string }) {
     this.transceivers.push({ kind, direction: init?.direction })
+    return { sender: { replaceTrack: async (track: unknown) => void this.sent.push(track) } }
   }
 
   async createOffer(): Promise<Description> {
@@ -98,8 +102,8 @@ export class FakePeerConnection extends EventTarget {
     this.onconnectionstatechange?.()
   }
 
-  simulateTrack(): void {
-    this.ontrack?.({ track: { kind: 'video' } })
+  simulateTrack(kind = 'video'): void {
+    this.ontrack?.({ track: { kind } })
   }
 
   private assertOpen(): void {

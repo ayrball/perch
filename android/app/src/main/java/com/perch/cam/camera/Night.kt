@@ -25,8 +25,9 @@ class NightPolicy {
         val light: Boolean
         if (exposureMs != null && iso != null && exposureMs > 0 && iso > 0) {
             val scene = mean / (exposureMs * iso / 100f)
-            dark = scene < DARK_SCENE
-            light = scene > LIGHT_SCENE
+            // Almost black is dark, whatever the phone says about its exposure.
+            dark = scene < DARK_SCENE || mean < BLACK_MEAN
+            light = scene > LIGHT_SCENE && mean > DARK_MEAN
         } else {
             dark = mean < DARK_MEAN
             light = mean > LIGHT_MEAN
@@ -47,6 +48,7 @@ class NightPolicy {
         const val HOLD_MS = 4_000L
         const val DARK_SCENE = 0.25f
         const val LIGHT_SCENE = 0.7f
+        const val BLACK_MEAN = 25
         const val DARK_MEAN = 45
         const val LIGHT_MEAN = 115
     }

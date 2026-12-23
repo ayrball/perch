@@ -15,6 +15,8 @@ class PerchApp : Application(), Configuration.Provider {
         const val CHANNEL_RECORDING_ID = "perch_recording_channel"
         const val CHANNEL_ALERTS_ID = "perch_alerts_channel"
         const val CHANNEL_WATCHING_ID = "perch_watching_channel"
+        /** The green of the app, for its notifications. */
+        const val COLOR = 0xFF0B6B4B.toInt()
         lateinit var instance: PerchApp
             private set
     }

@@ -77,15 +77,69 @@ describe('Day', () => {
     await openDay()
 
     expect(rows()).toEqual([
-      expect.stringMatching(/9:00.*MotionGarden/),
-      expect.stringMatching(/8:00.*PersonFront door/),
-      expect.stringMatching(/7:00.*Storage fullGarden/)
+      expect.stringMatching(/MotionGarden.*9:00/),
+      expect.stringMatching(/PersonFront door.*8:00/),
+      expect.stringMatching(/Garden: Storage full.*7:00/)
     ])
     const bars = screen.getAllByTestId('hour')
     expect(bars).toHaveLength(24)
     expect(bars[8].className).toBe('bar person')
     expect(bars[9].className).toBe('bar')
     expect(screen.getByRole('img', { name: /2 events.*People seen/ })).toBeDefined()
+  })
+
+  it('filters by kind, and only offers kinds that are there', async () => {
+    phones[FRONT].events = [
+      makeEvent({ id: 1, timestamp: at('2026-12-22T08:00:00'), type: 'PERSON' }),
+      makeEvent({ id: 2, timestamp: at('2026-12-22T09:00:00') }),
+      makeEvent({ id: 3, timestamp: at('2026-12-22T10:00:00'), type: 'GREETING', description: 'Hello.' })
+    ]
+    await openDay()
+    const filters = within(screen.getByRole('group', { name: 'Show' }))
+    expect(filters.getAllByRole('button').map(button => button.textContent)).toEqual(['All', 'People', 'Motion'])
+    fireEvent.click(filters.getByRole('button', { name: 'People' }))
+    expect(rows()).toEqual([expect.stringContaining('Person')])
+
+    phones[FRONT].events = [makeEvent({ id: 2, timestamp: at('2026-12-22T09:00:00') })]
+    await wait(EVENTS_POLL_MS)
+    expect(rows()).toEqual([expect.stringContaining('Motion')])
+  })
+
+  it('shows a greeting as a quiet line with nothing to open', async () => {
+    phones[FRONT].events = [makeEvent({ timestamp: at('2026-12-22T10:00:00'), type: 'GREETING', description: 'How can I help?' })]
+    await openDay()
+    const row = screen.getByRole('listitem')
+    expect(row.textContent).toContain('Front door said: How can I help?')
+    expect(within(row).queryByRole('button')).toBeNull()
+  })
+
+  it('plays the words of a visitor in the list, one at a time, and frees them', async () => {
+    phones[FRONT].events = [1, 2].map(id =>
+      makeEvent({ id, timestamp: at('2026-12-22T10:00:00') + id, type: 'MESSAGE', clipState: 'none' })
+    )
+    const { unmount } = await openDay()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Play message' })[0])
+    await wait()
+    expect(count(`GET ${FRONT}/api/events/2/audio`)).toBe(1)
+    expect(screen.getAllByRole('button', { name: 'Pause message' })).toHaveLength(1)
+
+    click('Play message')
+    await wait()
+    expect(count(`GET ${FRONT}/api/events/1/audio`)).toBe(1)
+    expect(screen.getAllByRole('button', { name: 'Pause message' })).toHaveLength(1)
+    expect(urls.open.size).toBe(2)
+    unmount()
+    expect(urls.open.size).toBe(0)
+  })
+
+  it('opens the live view and comes back to the same button', async () => {
+    await openDay()
+    click('Open live view of Front door')
+    await wait()
+    expect(document.documentElement.dataset.look).toBe('wall')
+    click('Back')
+    await wait()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open live view of Front door' }))
   })
 
   it('asks for local days, and only today again', async () => {

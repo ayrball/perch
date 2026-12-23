@@ -135,14 +135,17 @@ fun GroupTitle(text: String) = Text(
 )
 
 @Composable
-fun ValueRow(label: String, value: String, enabled: Boolean = true, onClick: (() -> Unit)? = null) {
+fun ValueRow(label: String, value: String, enabled: Boolean = true, icon: ImageVector? = null, onClick: (() -> Unit)? = null) {
     Row(
         Modifier.fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else Modifier)
             .heightIn(min = 54.dp).padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, Modifier.weight(1f, fill = false).padding(end = 16.dp), fontSize = 16.sp)
+        Row(Modifier.weight(1f, fill = false).padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) Icon(icon, null, Modifier.padding(end = 16.dp).size(24.dp), tint = palette.muted)
+            Text(label, fontSize = 16.sp)
+        }
         Text(
             value, Modifier.weight(1f, fill = false), fontSize = 16.sp, maxLines = 2, textAlign = TextAlign.End, overflow = TextOverflow.Ellipsis,
             color = if (onClick != null && enabled) palette.accent else palette.muted
@@ -218,7 +221,7 @@ fun TextRow(
             title = { Text(label, fontSize = 20.sp) },
             text = {
                 OutlinedTextField(
-                    text, { text = it }, singleLine = true, placeholder = { Text(hint) }, visualTransformation = transformation,
+                    text, { text = it }, singleLine = true, shape = RoundedCornerShape(16.dp), placeholder = { Text(hint) }, visualTransformation = transformation,
                     isError = problem != null, supportingText = problem?.let { { Text(it) } }
                 )
             },

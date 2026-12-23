@@ -21,6 +21,8 @@ android {
         }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // -Psecond installs next to the normal app, to try camera and viewer on one phone.
+        if (project.hasProperty("second")) applicationIdSuffix = ".second"
         vectorDrawables {
             useSupportLibrary = true
         }

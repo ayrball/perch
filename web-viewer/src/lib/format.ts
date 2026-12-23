@@ -24,7 +24,7 @@ export function formatBytes(bytes: number): string {
 
 export function formatTime(timestamp: number, withSeconds = false): string {
   return new Date(timestamp).toLocaleTimeString(undefined, {
-    hour: '2-digit',
+    hour: 'numeric',
     minute: '2-digit',
     ...(withSeconds ? { second: '2-digit' } : {}),
   })

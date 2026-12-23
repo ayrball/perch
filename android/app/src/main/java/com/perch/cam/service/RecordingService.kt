@@ -412,7 +412,7 @@ class RecordingService : Service() {
         val pendingStop = PendingIntent.getService(this, 1, stopIntent, PendingIntent.FLAG_IMMUTABLE)
 
         val builder = NotificationCompat.Builder(this, PerchApp.CHANNEL_RECORDING_ID)
-            .setSmallIcon(R.drawable.ic_notification)
+            .setSmallIcon(R.drawable.ic_notification).setColor(PerchApp.COLOR)
             .setContentTitle("Perch is on · $uptime")
             .setContentText(details)
             .setOngoing(true)

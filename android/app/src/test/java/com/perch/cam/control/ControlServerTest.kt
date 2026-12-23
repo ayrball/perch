@@ -152,9 +152,16 @@ class ControlServerTest {
             assertEquals("a normal request must still be served promptly", 200, request("GET", "/api/status").first)
             assertTrue("took ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 3_000)
 
-            // The dribblers are cut off with 408 once the deadline passes.
-            val reply = slow[0].also { it.soTimeout = 5_000 }.getInputStream().readBytes().decodeToString()
-            assertTrue("expected 408, got: ${reply.take(40)}", reply.startsWith("HTTP/1.1 408"))
+            // The dribblers are cut off once the deadline passes. The 408 gets lost when a byte
+            // arrives after the server closed: then the connection is reset.
+            val reply = try {
+                slow[0].also { it.soTimeout = 5_000 }.getInputStream().readBytes().decodeToString()
+            } catch (e: java.net.SocketTimeoutException) {
+                throw AssertionError("still connected after the deadline", e)
+            } catch (_: java.net.SocketException) {
+                null
+            }
+            assertTrue("expected 408, got: ${reply?.take(40)}", reply == null || reply.startsWith("HTTP/1.1 408"))
         } finally {
             slow.forEach { runCatching { it.close() } }
         }

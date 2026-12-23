@@ -31,6 +31,19 @@ describe('whepConnect', () => {
     expect(session.resourceUrl).toBe('http://192.168.1.100:8080/api/whep/session-1')
   })
 
+  it('offers only sound, both ways, on a connection of its own', async () => {
+    vi.stubGlobal('fetch', whepFetchMock())
+    const pc = new FakePeerConnection()
+    const session = await whepConnect(asPeerConnection(pc), WHEP_URL, TOKEN, { media: 'sound' })
+    expect(pc.transceivers).toEqual([{ kind: 'audio', direction: 'sendrecv' }])
+    expect(session.sender).not.toBeNull()
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 503 })))
+    await expect(
+      whepConnect(asPeerConnection(new FakePeerConnection()), WHEP_URL, TOKEN, { media: 'sound' })
+    ).rejects.toThrow('Two people already listen or talk to this camera.')
+  })
+
   it('ignores a session address outside this camera, because the DELETE carries the token', async () => {
     for (const location of ['http://other:8080/api/whep/1', '//other/api/whep/1', '/api/siren', 'http://192.168.1.100:9/api/whep/1']) {
       vi.stubGlobal('fetch', whepFetchMock({ location }))

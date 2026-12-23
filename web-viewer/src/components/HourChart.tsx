@@ -2,10 +2,11 @@ import { describeHours, hourName, type Hour } from '../lib/day'
 
 const TICKS = [0, 6, 12, 18]
 
+/** One bar for each hour. The green part of a bar had a person. */
 export function HourChart({ hours }: { hours: Hour[] }) {
   const most = Math.max(1, ...hours.map(hour => hour.events))
   const total = hours.reduce((sum, hour) => sum + hour.events, 0)
-  const people = hours.some(hour => hour.person)
+  const people = hours.reduce((sum, hour) => sum + hour.people, 0)
 
   return (
     <figure className="hours">
@@ -15,10 +16,12 @@ export function HourChart({ hours }: { hours: Hour[] }) {
             <div
               key={index}
               data-testid="hour"
-              className={hour.person ? 'bar person' : 'bar'}
+              className={hour.people > 0 ? 'bar person' : 'bar'}
               title={hour.events > 0 ? `${hourName(index)}: ${hour.events}` : undefined}
-              style={{ height: hour.events > 0 ? `max(4px, ${(hour.events / most) * 100}%)` : 0 }}
-            />
+              style={{ height: hour.events > 0 ? `max(5px, ${(hour.events / most) * 100}%)` : 0 }}
+            >
+              {hour.people > 0 && <span style={{ height: `max(5px, ${(hour.people / hour.events) * 100}%)` }} />}
+            </div>
           ))}
         </div>
         <div className="ticks">
@@ -29,7 +32,12 @@ export function HourChart({ hours }: { hours: Hour[] }) {
       </div>
       <figcaption className="muted" aria-hidden="true">
         {total === 0 ? 'No activity' : `${total} ${total === 1 ? 'event' : 'events'}`}
-        {people && '. Green hours had a person.'}
+        {people > 0 && (
+          <span className="legend">
+            <span className="swatch" />
+            {people} with a person
+          </span>
+        )}
       </figcaption>
     </figure>
   )

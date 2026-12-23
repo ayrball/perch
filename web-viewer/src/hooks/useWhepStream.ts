@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { backoffDelay, describeWhepError, whepConnect, whepDisconnect } from '../lib/whep'
+import { backoffDelay, describeWhepError, whepConnect, whepDisconnect, type LiveMedia } from '../lib/whep'
 
 export type StreamState = 'idle' | 'connecting' | 'live' | 'reconnecting'
 
@@ -9,17 +9,21 @@ export const DISCONNECT_GRACE_MS = 4000
 export interface WhepStream {
   stream: MediaStream | null
   state: StreamState
+  /** Sends this page's microphone while a sound connection is open. */
+  sender: RTCRtpSender | null
   error: string | null
 }
 
-/** Watches the camera's live video while `whepUrl` is set, and reconnects by itself. */
-export function useWhepStream(whepUrl: string | null, token: string): WhepStream {
+/** Receives the camera's live video or sound while `whepUrl` is set, and reconnects by itself. */
+export function useWhepStream(whepUrl: string | null, token: string, media: LiveMedia = 'video'): WhepStream {
   const [stream, setStream] = useState<MediaStream | null>(null)
+  const [sender, setSender] = useState<RTCRtpSender | null>(null)
   const [state, setState] = useState<StreamState>(whepUrl ? 'connecting' : 'idle')
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     setStream(null)
+    setSender(null)
     setError(null)
     if (!whepUrl) {
       setState('idle')
@@ -27,6 +31,7 @@ export function useWhepStream(whepUrl: string | null, token: string): WhepStream
     }
     setState('connecting')
 
+    const interrupted = `The live ${media} was interrupted.`
     let stopped = false
     let failures = 0
     let retryTimer: ReturnType<typeof setTimeout> | undefined
@@ -35,7 +40,7 @@ export function useWhepStream(whepUrl: string | null, token: string): WhepStream
 
     const connect = () => {
       const pc = new RTCPeerConnection()
-      const media = new MediaStream()
+      const received = new MediaStream()
       const abort = new AbortController()
       let resourceUrl: string | null = null
       let graceTimer: ReturnType<typeof setTimeout> | undefined
@@ -56,6 +61,7 @@ export function useWhepStream(whepUrl: string | null, token: string): WhepStream
         if (finished || stopped) return
         teardown()
         setStream(null)
+        setSender(null)
         setError(message)
         setState('reconnecting')
         retryTimer = setTimeout(connect, backoffDelay(failures))
@@ -66,8 +72,8 @@ export function useWhepStream(whepUrl: string | null, token: string): WhepStream
       failCurrent = fail
 
       pc.ontrack = event => {
-        media.addTrack(event.track)
-        setStream(media)
+        received.addTrack(event.track)
+        setStream(received)
       }
 
       pc.onconnectionstatechange = () => {
@@ -79,17 +85,18 @@ export function useWhepStream(whepUrl: string | null, token: string): WhepStream
           setError(null)
           setState('live')
         } else if (next === 'disconnected') {
-          graceTimer ??= setTimeout(() => fail('The live video was interrupted.'), DISCONNECT_GRACE_MS)
+          graceTimer ??= setTimeout(() => fail(interrupted), DISCONNECT_GRACE_MS)
         } else if (next === 'failed' || next === 'closed') {
-          fail('The live video was interrupted.')
+          fail(interrupted)
         }
       }
 
-      whepConnect(pc, whepUrl, token, { signal: abort.signal })
+      whepConnect(pc, whepUrl, token, { media, signal: abort.signal })
         .then(session => {
           resourceUrl = session.resourceUrl
           // The page may have been torn down while the answer was in flight.
-          if (finished && resourceUrl) void whepDisconnect(resourceUrl, token)
+          if (!finished) setSender(session.sender)
+          else if (resourceUrl) void whepDisconnect(resourceUrl, token)
         })
         .catch(err => fail(describeWhepError(err)))
     }
@@ -106,7 +113,7 @@ export function useWhepStream(whepUrl: string | null, token: string): WhepStream
       clearTimeout(retryTimer)
       teardownCurrent()
     }
-  }, [whepUrl, token])
+  }, [whepUrl, token, media])
 
-  return { stream, state, error }
+  return { stream, sender, state, error }
 }

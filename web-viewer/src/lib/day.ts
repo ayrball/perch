@@ -18,7 +18,8 @@ export interface DayRange {
 
 export interface Hour {
   events: number
-  person: boolean
+  /** How many of them had a person. */
+  people: number
 }
 
 /** Moves by whole calendar days, so a day can last 23 or 25 hours. */
@@ -31,22 +32,80 @@ export function dayRange(timestamp: number): DayRange {
   return { from: startOfDay(timestamp), to: startOfDay(timestamp, 1) }
 }
 
-export const isPerson = (event: Pick<PerchEvent, 'type'>): boolean => event.type.startsWith('FACE_')
+/** What an event is about, in the words of the filter. */
+export type EventKind = 'person' | 'motion' | 'pet' | 'vehicle' | 'message' | 'greeting' | 'system'
 
-export function eventLabel(event: Pick<PerchEvent, 'type' | 'title'>): string {
-  if (isPerson(event)) return 'Person'
-  if (event.type === 'MOTION') return 'Motion'
-  return event.title || 'Camera notice'
+type Typed = Pick<PerchEvent, 'type'>
+
+export function eventKind({ type }: Typed): EventKind {
+  switch (type) {
+    case 'PERSON':
+    case 'FACE_STRANGER':
+    case 'FACE_RECOGNIZED':
+      return 'person'
+    case 'PET':
+      return 'pet'
+    case 'VEHICLE':
+      return 'vehicle'
+    case 'MOTION':
+      return 'motion'
+    case 'MESSAGE':
+      return 'message'
+    case 'GREETING':
+      return 'greeting'
+    default:
+      return 'system'
+  }
 }
 
-/** 24 clock hours. Problems with the camera itself (SYSTEM) are not activity and are left out. */
+/** What the camera itself did. Not something that happened in front of it. */
+export const isQuiet = (event: Typed): boolean => ['greeting', 'system'].includes(eventKind(event))
+
+export function eventLabel(event: Pick<PerchEvent, 'type' | 'title' | 'people'>): string {
+  switch (eventKind(event)) {
+    case 'person':
+      return event.people > 1 ? `${event.people} people` : 'Person'
+    case 'pet':
+      return 'Pet'
+    case 'vehicle':
+      return 'Vehicle'
+    case 'motion':
+      return 'Motion'
+    case 'message':
+      return 'Message'
+    case 'greeting':
+      return 'Greeting'
+    case 'system':
+      return event.title || 'Camera notice'
+  }
+}
+
+export type EventFilter = 'all' | 'person' | 'motion' | 'pet' | 'vehicle' | 'message'
+
+const FILTERS: [EventFilter, string][] = [
+  ['all', 'All'],
+  ['person', 'People'],
+  ['motion', 'Motion'],
+  ['pet', 'Pets'],
+  ['vehicle', 'Vehicles'],
+  ['message', 'Messages'],
+]
+
+/** The filters that would show something, in a fixed order. Empty when there is nothing to choose. */
+export function filtersFor(events: Typed[]): [EventFilter, string][] {
+  const kinds = new Set<string>(events.map(eventKind))
+  const found = FILTERS.filter(([id]) => id === 'all' || kinds.has(id))
+  return found.length > 2 ? found : []
+}
+
+/** 24 clock hours. What the camera itself did is not activity and is left out. */
 export function hoursOf(events: PerchEvent[], { from, to }: DayRange): Hour[] {
-  const hours: Hour[] = Array.from({ length: 24 }, () => ({ events: 0, person: false }))
+  const hours: Hour[] = Array.from({ length: 24 }, () => ({ events: 0, people: 0 }))
   for (const event of events) {
-    if (event.type === 'SYSTEM' || event.timestamp < from || event.timestamp >= to) continue
+    if (isQuiet(event) || event.timestamp < from || event.timestamp >= to) continue
     const hour = hours[new Date(event.timestamp).getHours()]
     hour.events++
-    if (isPerson(event)) hour.person = true
+    if (eventKind(event) === 'person') hour.people++
   }
   return hours
 }
@@ -59,7 +118,7 @@ export function describeHours(hours: Hour[]): string {
   const total = hours.reduce((sum, hour) => sum + hour.events, 0)
   if (total === 0) return 'No activity.'
   const busiest = hours.reduce((best, hour, index) => (hour.events > hours[best].events ? index : best), 0)
-  const people = hours.flatMap((hour, index) => (hour.person ? [hourName(index)] : []))
+  const people = hours.flatMap((hour, index) => (hour.people > 0 ? [hourName(index)] : []))
   return [
     `${total} ${total === 1 ? 'event' : 'events'}.`,
     `Busiest hour: ${hourName(busiest)}, with ${hours[busiest].events}.`,

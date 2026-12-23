@@ -4,6 +4,8 @@ import { useClip, useSnapshot, type ClipLoad } from '../hooks/useMedia'
 import type { PerchClient, PerchEvent } from '../lib/api'
 import { eventLabel, type DayEvent } from '../lib/day'
 import { clipFilename, formatBytes, formatClock } from '../lib/format'
+import { Icon } from './Icon'
+import { IconButton } from './IconButton'
 
 export const RECORDING_POLL_MS = 4000
 /** Playback starts a little before the event, so you see what led to it. */
@@ -98,9 +100,7 @@ export function ClipView({ events, openKey, clientFor, onOpen, onClose }: ClipVi
             {new Date(event.timestamp).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' })}
           </p>
         </div>
-        <button className="button" onClick={onClose}>
-          Close
-        </button>
+        <IconButton icon="close" label="Close" onClick={onClose} />
       </header>
 
       {load.state === 'ready' ? (
@@ -112,22 +112,14 @@ export function ClipView({ events, openKey, clientFor, onOpen, onClose }: ClipVi
 
       <footer className="clip-footer">
         <div className="button-row">
-          <button
-            className="button"
-            aria-label="Previous event"
-            aria-disabled={!older}
-            onClick={() => older && onOpen(older.key)}
-          >
-            Previous
-          </button>
-          <button className="button" aria-label="Next event" aria-disabled={!newer} onClick={() => newer && onOpen(newer.key)}>
-            Next
-          </button>
+          <IconButton icon="back" label="Previous event" aria-disabled={!older} onClick={() => older && onOpen(older.key)} />
+          <IconButton icon="next" label="Next event" aria-disabled={!newer} onClick={() => newer && onOpen(newer.key)} />
         </div>
         <div className="button-row">
           {event.clipBackedUp && event.clipState !== 'deleted' && <p className="muted">Saved to Drive</p>}
           {load.state === 'ready' && (
             <a className="button" href={load.url} download={clipFilename(event.cameraName, event.timestamp)}>
+              <Icon name="download" size={20} />
               Download
             </a>
           )}
@@ -191,9 +183,11 @@ function Player({ url, event }: { url: string; event: DayEvent }) {
         />
       </div>
       <div className="player">
-        <button className="button" onClick={() => (playing ? videoRef.current?.pause() : play())}>
-          {playing ? 'Pause' : 'Play'}
-        </button>
+        <IconButton
+          icon={playing ? 'pause' : 'play'}
+          label={playing ? 'Pause' : 'Play'}
+          onClick={() => (playing ? videoRef.current?.pause() : play())}
+        />
         <input
           type="range"
           min={0}
@@ -255,7 +249,7 @@ function ClipNote({ event, online, load, onRetry }: { event: DayEvent; online: b
     case 'deleted':
       return <p>This clip was deleted from the phone and from Google Drive.</p>
     case 'none':
-      return <p>{event.type === 'SYSTEM' && event.description ? event.description : 'There is no clip of this event.'}</p>
+      return <p>There is no clip of this event.</p>
     case 'ready':
       if (tooLarge(event)) {
         return <p>This clip is {formatBytes(event.clipBytes ?? 0)}, too large to play in a browser. Watch it in the Perch app on a phone.</p>

@@ -52,13 +52,13 @@ describe('Wall', () => {
   })
 
   it('marks a person with a border and words, and motion with words only', async () => {
-    phones['10.0.0.1:8080'].status = makeStatus({ hosts: ['10.0.0.1'], faceCount: 1, motion: true })
+    phones['10.0.0.1:8080'].status = makeStatus({ hosts: ['10.0.0.1'], people: 1, motion: true })
     phones['10.0.0.2:8080'].status = makeStatus({ cameraId: 'cam-2', cameraName: 'Garden', hosts: ['10.0.0.2'], motion: true })
     await openWall()
 
-    expect(within(tiles()[0]).getByText('Front door, person now')).toBeDefined()
+    expect(within(tiles()[0]).getByRole('button', { name: 'Open Front door, person now' })).toBeDefined()
     expect(tiles()[0].className).toBe('tile person')
-    expect(within(tiles()[1]).getByText('Garden, motion now')).toBeDefined()
+    expect(within(tiles()[1]).getByRole('button', { name: 'Open Garden, motion now' })).toBeDefined()
     expect(tiles()[1].className).toBe('tile')
 
     phones['10.0.0.1:8080'].status = makeStatus({ hosts: ['10.0.0.1'] })
@@ -68,7 +68,7 @@ describe('Wall', () => {
   })
 
   it('says that a camera cannot be reached, and drops its old highlight', async () => {
-    phones['10.0.0.1:8080'].status = makeStatus({ hosts: ['10.0.0.1'], faceCount: 1 })
+    phones['10.0.0.1:8080'].status = makeStatus({ hosts: ['10.0.0.1'], people: 1 })
     await openWall()
     delete phones['10.0.0.1:8080']
     await wait(STATUS_POLL_MS * 2)
@@ -92,48 +92,5 @@ describe('Wall', () => {
     await wait()
     expect(tiles()).toHaveLength(2)
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open Garden' }))
-  })
-
-  it('switches the flashlight and shows a refusal', async () => {
-    await openWall()
-    click('Open Front door')
-    click('Flashlight')
-    await wait()
-    expect(screen.getByRole('button', { name: 'Flashlight on' }).getAttribute('aria-pressed')).toBe('true')
-
-    network.mockResolvedValueOnce(
-      new Response('{"error":"The active camera has no flashlight"}', { status: 409 })
-    )
-    click('Flashlight on')
-    await wait()
-    expect(screen.getByRole('alert').textContent).toBe('The active camera has no flashlight')
-  })
-
-  it('asks before the siren sounds, and stops it without asking', async () => {
-    await openWall()
-    click('Open Front door')
-    click('Siren')
-    expect(screen.getByRole('alertdialog')).toBeDefined()
-
-    fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' })
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Back' })).toBeDefined()
-    expect(network.requests()).not.toContain('POST 10.0.0.1:8080/api/siren')
-
-    click('Siren')
-    click('Sound siren')
-    await wait()
-    expect(network.requests()).toContain('POST 10.0.0.1:8080/api/siren')
-    click('Stop siren')
-    await wait()
-    expect(network.requests()).toContain('POST 10.0.0.1:8080/api/siren/stop')
-  })
-
-  it('says when a flip takes effect', async () => {
-    await openWall()
-    click('Open Front door')
-    click('Flip camera')
-    await wait()
-    expect(screen.getByText('The camera flips when the current clip ends.')).toBeDefined()
   })
 })

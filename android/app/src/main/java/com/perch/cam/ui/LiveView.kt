@@ -87,7 +87,7 @@ fun LiveView(
 
     LaunchedEffect(online, problem) { onLive(online && problem == null) }
 
-    Box(modifier.clipToBounds().background(Color.Black), contentAlignment = Alignment.Center) {
+    Box(modifier.clipToBounds().background(around), contentAlignment = Alignment.Center) {
         // Without cropping, this box is exactly as large as the picture, and so is what lies over it.
         Box(if (fill) Modifier.fillMaxSize() else Modifier) {
           AndroidView(

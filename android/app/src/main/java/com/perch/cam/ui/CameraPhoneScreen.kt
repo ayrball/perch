@@ -15,7 +15,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BatteryFull
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -112,7 +116,7 @@ fun CameraPhoneScreen(
             )
         }
         Line()
-        ValueRow("Clips", "See the day", onClick = onClips)
+        ValueRow("Clips", "See the day", icon = Icons.Outlined.VideoLibrary, onClick = onClips)
         Line()
         ValueRow(
             "Google Drive",
@@ -124,16 +128,17 @@ fun CameraPhoneScreen(
                 clips.waiting > 0 -> "${clips.waiting} to save"
                 else -> "All saved"
             },
-            onClick = onSettings
+            icon = Icons.Outlined.Cloud, onClick = onSettings
         )
         Line()
         if (service != null) ValueRow(
             "Battery",
             "${battery.levelPercentage}%${if (battery.isPluggedIn) "" else ", not charging"}, " +
-                (if (battery.isOverheating) "too hot, " else "") + "${battery.temperatureCelsius.roundToInt()} °C"
+                (if (battery.isOverheating) "too hot, " else "") + "${battery.temperatureCelsius.roundToInt()} °C",
+            icon = Icons.Outlined.BatteryFull
         )
         if (service != null) Line()
-        ValueRow("Add a viewer", if (viewers == 0) "Show code" else "$viewers watching", onClick = onAddViewer)
+        ValueRow("Add a viewer", if (viewers == 0) "Show code" else "$viewers watching", icon = Icons.Outlined.QrCode2, onClick = onAddViewer)
         Line()
     }
     val button: @Composable () -> Unit = {

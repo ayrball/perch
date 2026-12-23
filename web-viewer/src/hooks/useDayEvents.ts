@@ -18,14 +18,23 @@ export interface DayEvents {
   missing: string[]
 }
 
+interface Loader {
+  cameraId: string
+  stop: () => void
+  reload: () => void
+}
+
+/** How often each camera had news. A higher number loads its events again at once. */
+export type News = Record<string, number>
+
 /** Loads one day from every camera. Only today is asked for again, because the past does not change. */
-export function useDayEvents(links: LinkedCamera[], { from, to }: DayRange, isToday: boolean): DayEvents {
+export function useDayEvents(links: LinkedCamera[], { from, to }: DayRange, isToday: boolean, news: News = {}): DayEvents {
   const [loaded, setLoaded] = useState<Record<string, Loaded>>({})
   const [failed, setFailed] = useState<Record<string, boolean>>({})
   const linksRef = useRef(links)
   linksRef.current = links
 
-  const loaders = useRef(new Map<string, () => void>())
+  const loaders = useRef(new Map<string, Loader>())
   const linkKey = ({ camera, client, whepUrl }: LinkedCamera) => (client ? `${camera.id} ${whepUrl} ${camera.token}` : null)
   // Changes when a camera comes, goes, or answers on another address.
   const reachable = links.map(linkKey).join()
@@ -38,9 +47,9 @@ export function useDayEvents(links: LinkedCamera[], { from, to }: DayRange, isTo
       const key = linkKey(link)
       if (key) wanted.set(`${key} ${from} ${to} ${isToday}`, link)
     }
-    for (const [key, stop] of running) {
+    for (const [key, loader] of running) {
       if (wanted.has(key)) continue
-      stop()
+      loader.stop()
       running.delete(key)
     }
     for (const [key, { camera, client }] of wanted) {
@@ -48,11 +57,15 @@ export function useDayEvents(links: LinkedCamera[], { from, to }: DayRange, isTo
       const controller = new AbortController()
       const { signal } = controller
       let timer: ReturnType<typeof setTimeout> | undefined
+      let loading = false
+      let stale = false
       const later = () => {
         timer = setTimeout(() => (document.hidden ? later() : void load()), EVENTS_POLL_MS)
       }
       const load = async () => {
         let again = isToday
+        loading = true
+        stale = false
         try {
           const events = await client.getEvents(from, to, signal)
           if (signal.aborted) return
@@ -63,11 +76,23 @@ export function useDayEvents(links: LinkedCamera[], { from, to }: DayRange, isTo
           setFailed(all => ({ ...all, [camera.id]: true }))
           again = true
         }
-        if (again) later()
+        loading = false
+        if (stale) void load()
+        else if (again) later()
       }
-      running.set(key, () => {
-        controller.abort()
-        clearTimeout(timer)
+      running.set(key, {
+        cameraId: camera.id,
+        stop: () => {
+          controller.abort()
+          clearTimeout(timer)
+        },
+        reload: () => {
+          // An answer that is already on its way can be older than the news.
+          stale = loading
+          if (loading) return
+          clearTimeout(timer)
+          void load()
+        },
       })
       void load()
     }
@@ -76,10 +101,20 @@ export function useDayEvents(links: LinkedCamera[], { from, to }: DayRange, isTo
   useEffect(() => {
     const running = loaders.current
     return () => {
-      running.forEach(stop => stop())
+      running.forEach(loader => loader.stop())
       running.clear()
     }
   }, [])
+
+  const heard = useRef(news)
+  useEffect(() => {
+    const before = heard.current
+    heard.current = news
+    if (!isToday || document.hidden) return
+    loaders.current.forEach(({ cameraId, reload }) => {
+      if (news[cameraId] !== before[cameraId]) reload()
+    })
+  }, [news, isToday])
 
   const names = links.map(({ camera }) => `${camera.id} ${camera.name}`).join('\n')
   const events = useMemo(

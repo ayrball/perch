@@ -39,6 +39,13 @@ class NightPolicyTest {
     }
 
     @Test
+    fun anAlmostBlackPictureIsNightWhateverTheExposureSays() {
+        assertTrue(run(5, 12, 10f, 200))
+        assertTrue(run(10, 30, 10f, 100))
+        assertFalse(run(5, 110, 10f, 100))
+    }
+
+    @Test
     fun aChoiceByHandWins() {
         assertTrue(run(1, 200, 1f, 100, NightMode.ON))
         assertFalse(run(10, 5, 100f, 6400, NightMode.OFF))

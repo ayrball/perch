@@ -6,7 +6,9 @@ import {
   PerchClient,
   REQUEST_TIMEOUT_MS,
   RateLimitedError,
+  STREAM_SILENCE_MS,
   UnauthorizedError,
+  eventReader,
   normalizeEvents,
   normalizeStatus
 } from '../lib/api'
@@ -267,6 +269,71 @@ describe('getClip', () => {
   })
 })
 
+describe('messages', () => {
+  it('stores, plays, deletes and says, without reading the answer as a status', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ said: 'x' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const api = client()
+    await api.addMessage('Hi')
+    await api.playMessage('a/b')
+    await api.deleteMessage('a')
+    await api.say('Hello')
+    expect(callsOf(fetchMock).map(([url, init]) => `${init.method} ${new URL(url).pathname} ${init.body ?? ''}`.trim())).toEqual([
+      'POST /api/messages {"text":"Hi"}',
+      'POST /api/messages/a%2Fb/play',
+      'DELETE /api/messages/a',
+      'POST /api/say {"text":"Hello"}'
+    ])
+  })
+})
+
+describe('event stream', () => {
+  const line = (id: number) => `data: ${JSON.stringify(makeEvent({ id, timestamp: 5, title: 'Tür' }))}\n\n`
+
+  it('reads events from pieces that end anywhere', () => {
+    const read = eventReader()
+    const text = `:\n\n${line(1)}data: broken\n\n${line(2).replace(/\n/g, '\r\n')}`
+    const events = [...text].flatMap(char => read(char))
+    expect(events.map(event => event.id)).toEqual([1, 2])
+  })
+
+  function openStream() {
+    let push!: ReadableStreamDefaultController<Uint8Array>
+    const fetchMock = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({ start: controller => void (push = controller) })))
+    vi.stubGlobal('fetch', fetchMock)
+    const events: string[] = []
+    const opened = vi.fn()
+    const abort = new AbortController()
+    const ended = client().streamEvents(abort.signal, opened, event => events.push(`${event.id} ${event.title}`)).catch(error => error)
+    return { fetchMock, events, opened, abort, ended, push: () => push }
+  }
+
+  it('sends the token, keeps letters whole and rejects when the camera ends it', async () => {
+    const { fetchMock, events, opened, ended, push } = openStream()
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledTimes(1))
+    expect(headersOf(callsOf(fetchMock)[0]).Authorization).toBe('Bearer secret-token')
+    const bytes = new TextEncoder().encode(line(3))
+    const middle = bytes.indexOf(0xc3) + 1
+    push().enqueue(bytes.slice(0, middle))
+    push().enqueue(bytes.slice(middle))
+    push().close()
+    expect(await ended).toBeInstanceOf(NetworkError)
+    expect(events).toEqual(['3 Tür'])
+  })
+
+  it('outlives a normal request, but not a silent camera', async () => {
+    vi.useFakeTimers()
+    const { ended, opened } = openStream()
+    const done = vi.fn()
+    void ended.then(done)
+    await vi.advanceTimersByTimeAsync(STREAM_SILENCE_MS - 1)
+    expect(opened).toHaveBeenCalled()
+    expect(callsOf(vi.mocked(fetch) as never)[0][1].signal?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(2)
+    expect(callsOf(vi.mocked(fetch) as never)[0][1].signal?.aborted).toBe(true)
+  })
+})
+
 describe('normalizeStatus', () => {
   it('passes a complete status through unchanged', () => {
     const status = makeStatus()
@@ -278,7 +345,10 @@ describe('normalizeStatus', () => {
     const status = normalizeStatus({ deviceName: 'Cam', battery: { percent: 50, temperatureC: null } })
 
     expect(status.deviceName).toBe('Cam')
-    expect(status.faces).toEqual([])
+    expect(status.objects).toEqual([])
+    expect(status.supportedQualities).toEqual([])
+    expect(status.limits).toEqual({ minZoom: 1, maxZoom: 1, minExposure: 0, maxExposure: 0, light: false })
+    expect([status.canHear, status.paused, status.zoom]).toEqual([false, false, 1])
     expect(status.backup).toBeNull()
     expect(status.storage).toBeNull()
     expect(status.battery).toEqual({ percent: 50, charging: false, temperatureC: null })
@@ -286,13 +356,18 @@ describe('normalizeStatus', () => {
     expect(status.videoQuality).toBe('1080p')
   })
 
-  it('drops malformed face boxes and falls back to the face count of the list', () => {
+  it('drops malformed objects and counts the people in the list when the number is missing', () => {
+    const box = { x: 0.1, y: 0.2, w: 0.3, h: 0.4 }
     const status = normalizeStatus({
-      faces: [{ x: 0.1, y: 0.2, w: 0.3, h: 0.4 }, { x: 'a' }, null, 7]
+      objects: [{ kind: 'person', ...box }, { kind: 'pet', ...box }, { kind: 'ghost', ...box }, box, { kind: 'pet', x: 'a' }, null, 7]
     })
 
-    expect(status.faces).toEqual([{ x: 0.1, y: 0.2, w: 0.3, h: 0.4 }])
-    expect(status.faceCount).toBe(1)
+    expect(status.objects).toEqual([{ kind: 'person', ...box }, { kind: 'pet', ...box }])
+    expect(status.people).toBe(1)
+  })
+
+  it('knows every quality, in order, and leaves out unknown ones', () => {
+    expect(normalizeStatus({ supportedQualities: ['4K', '8K', '1440p'] }).supportedQualities).toEqual(['1440p', '4K'])
   })
 
   it('rejects unknown enum values and non-finite numbers', () => {
@@ -336,7 +411,7 @@ describe('normalizeEvents', () => {
     ])
 
     expect(events).toEqual([
-      makeEvent({ id: 1, title: 'Motion', description: '', timestamp: 5, confidence: 0 })
+      makeEvent({ id: 1, title: 'Motion', description: '', timestamp: 5 })
     ])
   })
 

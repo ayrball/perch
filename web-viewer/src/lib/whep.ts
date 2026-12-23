@@ -11,7 +11,7 @@ export class WhepAuthError extends WhepError {
 }
 
 export function describeWhepError(error: unknown): string {
-  return error instanceof WhepError ? error.message : 'Live video could not start.'
+  return error instanceof WhepError ? error.message : 'The live connection could not start.'
 }
 
 /** 1s, 2s, 4s, 8s, then 15s. `attempt` is the number of failures so far, starting at 0. */
@@ -36,7 +36,12 @@ export function waitForIceGathering(pc: RTCPeerConnection, timeoutMs: number): P
   })
 }
 
+/** Sound has a connection of its own, so nobody opens the phone's microphone only by watching. */
+export type LiveMedia = 'video' | 'sound'
+
 export interface WhepSession {
+  /** Sends this page's microphone. Only for sound. */
+  sender: RTCRtpSender | null
   /** Absolute URL of the session resource to DELETE on teardown, if the server provided one. */
   resourceUrl: string | null
 }
@@ -62,22 +67,25 @@ function resolveResource(location: string | null, endpoint: string): string | nu
 }
 
 /**
- * Negotiates a receive-only WHEP session (non-trickle ICE) on `pc`:
+ * Negotiates a WHEP session (non-trickle ICE) on `pc`: receive-only video, or sound both ways.
  * POST the SDP offer, expect 201 with the answer SDP and a Location header.
  */
 export async function whepConnect(
   pc: RTCPeerConnection,
   whepUrl: string,
   token: string,
-  options: { iceTimeoutMs?: number; signal?: AbortSignal } = {},
+  options: { media?: LiveMedia; iceTimeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<WhepSession> {
-  pc.addTransceiver('video', { direction: 'recvonly' })
+  const sound = options.media === 'sound'
+  const transceiver = sound
+    ? pc.addTransceiver('audio', { direction: 'sendrecv' })
+    : pc.addTransceiver('video', { direction: 'recvonly' })
 
   await pc.setLocalDescription(await pc.createOffer())
   await waitForIceGathering(pc, options.iceTimeoutMs ?? ICE_GATHER_TIMEOUT_MS)
 
   const offerSdp = pc.localDescription?.sdp
-  if (!offerSdp) throw new WhepError('This browser could not start live video.')
+  if (!offerSdp) throw new WhepError(`This browser could not start live ${sound ? 'sound' : 'video'}.`)
 
   let response: Response
   try {
@@ -94,7 +102,11 @@ export async function whepConnect(
   }
 
   if (response.status === 401 || response.status === 403) throw new WhepAuthError()
-  if (response.status === 503) throw new WhepError('Too many people are watching this camera.')
+  if (response.status === 503) {
+    throw new WhepError(
+      sound ? 'Two people already listen or talk to this camera.' : 'Too many people are watching this camera.',
+    )
+  }
   if (response.status !== 201) {
     throw new WhepError(`The camera answered with an error (${response.status}).`)
   }
@@ -109,7 +121,7 @@ export async function whepConnect(
     throw new WhepError('The camera sent an invalid answer.')
   }
 
-  return { resourceUrl }
+  return { resourceUrl, sender: sound ? transceiver.sender : null }
 }
 
 /** Best-effort DELETE of the WHEP session resource. */

@@ -59,7 +59,7 @@ describe('finding the camera', () => {
     link.start()
     await wait()
 
-    phones[HOME].status = makeStatus({ cameraId: 'cam-2', faceCount: 1 })
+    phones[HOME].status = makeStatus({ cameraId: 'cam-2', people: 1 })
     await wait(STATUS_POLL_MS)
 
     expect(link.state.connection).toBe('offline')
@@ -127,7 +127,7 @@ describe('losing the camera', () => {
   })
 
   it('forgets the old status while offline', async () => {
-    const phones: Record<string, FakePhone> = { [HOME]: fakePhone({ status: makeStatus({ faceCount: 1 }) }) }
+    const phones: Record<string, FakePhone> = { [HOME]: fakePhone({ status: makeStatus({ people: 1 }) }) }
     const { link } = setUp(phones)
     link.start()
     await wait()

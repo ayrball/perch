@@ -1,18 +1,43 @@
 export type CameraFacing = 'back' | 'front'
-export type VideoQuality = '720p' | '1080p' | '4K'
+export type VideoQuality = '720p' | '1080p' | '1440p' | '4K'
+export type NightMode = 'AUTO' | 'ON' | 'OFF'
+export type ObjectKind = 'person' | 'pet' | 'vehicle'
 export type BackupState = 'disconnected' | 'connected' | 'needs_auth'
-export type EventType = 'MOTION' | 'FACE_STRANGER' | 'FACE_RECOGNIZED' | 'TAMPER' | 'PET' | 'SYSTEM'
+/** FACE_* are people that an older version of the camera app saved. */
+export type EventType =
+  | 'PERSON'
+  | 'PET'
+  | 'VEHICLE'
+  | 'MOTION'
+  | 'MESSAGE'
+  | 'GREETING'
+  | 'SYSTEM'
+  | 'FACE_STRANGER'
+  | 'FACE_RECOGNIZED'
 
 export type RecordMode = 'MOTION' | 'CONTINUOUS'
 export type ClipState = 'ready' | 'recording' | 'drive_only' | 'deleted' | 'none'
 
-export const VIDEO_QUALITIES: readonly VideoQuality[] = ['720p', '1080p', '4K']
+export const VIDEO_QUALITIES: readonly VideoQuality[] = ['720p', '1080p', '1440p', '4K']
+const NIGHT_MODES: readonly NightMode[] = ['AUTO', 'ON', 'OFF']
+const OBJECT_KINDS: readonly ObjectKind[] = ['person', 'pet', 'vehicle']
 
-export interface FaceBox {
+/** Something recognised in the picture: its top-left corner and size as fractions of the frame. */
+export interface SeenObject {
+  kind: ObjectKind
   x: number
   y: number
   w: number
   h: number
+}
+
+export interface CameraLimits {
+  minZoom: number
+  maxZoom: number
+  /** Equal to `maxExposure` when this camera cannot change it. */
+  minExposure: number
+  maxExposure: number
+  light: boolean
 }
 
 export interface BatteryInfo {
@@ -51,12 +76,25 @@ export interface Status {
   recordingSeconds: number
   segmentMinutes: number
   motion: boolean
-  faceCount: number
-  faces: FaceBox[]
+  people: number
+  objects: SeenObject[]
   flashlight: boolean
   sirenActive: boolean
   camera: CameraFacing
+  /** What is recorded now. It can be lower than the setting. */
   videoQuality: VideoQuality
+  supportedQualities: VideoQuality[]
+  paused: boolean
+  /** It is dark and the camera works with its night settings. */
+  night: boolean
+  zoom: number
+  exposure: number
+  limits: CameraLimits
+  canHear: boolean
+  /** Somebody listens or talks now. */
+  inCall: boolean
+  /** The phone says a message now. */
+  speaking: boolean
   throttled: boolean
   battery: BatteryInfo | null
   storage: StorageInfo | null
@@ -69,8 +107,9 @@ export interface PerchEvent {
   title: string
   description: string
   timestamp: number
-  faceCount: number
-  confidence: number
+  people: number
+  /** The same visit as an event before it. */
+  ongoing: boolean
   hasSnapshot: boolean
   clipState: ClipState
   clipId: number | null
@@ -84,19 +123,50 @@ export interface PerchEvent {
 export interface CameraSettings {
   cameraName: string
   recordMode: RecordMode
+  motionDetection: boolean
   motionSensitivity: number
+  objectDetection: boolean
   videoQuality: VideoQuality
+  nightMode: NightMode
+  nightLight: boolean
   /** 0 means that clips are never deleted because of their age. */
   driveKeepDays: number
   /** 0 means no limit. */
   driveMaxGb: number
+  maxStorageGb: number
   alertsPeopleOnly: boolean
+  cameraNotifications: boolean
   recordAudio: boolean
+  viewersCanHear: boolean
+  speakerVolume: number
+  greeting: boolean
+  greetingDelaySeconds: number
+  greetingMessageId: string
+  takeMessages: boolean
+  micAllowed: boolean
   driveConnected: boolean
 }
 
 /** The two read-only settings can only be changed on the camera phone. */
-export type SettingsChange = Partial<Omit<CameraSettings, 'recordAudio' | 'driveConnected'>>
+export type SettingsChange = Partial<Omit<CameraSettings, 'micAllowed' | 'driveConnected'>>
+
+/** Something the camera phone can say. */
+export interface StoredMessage {
+  id: string
+  name: string
+  /** Null for a recorded voice. */
+  text: string | null
+  seconds: number
+}
+
+export const MAX_MESSAGES = 30
+export const MAX_MESSAGE_LENGTH = 300
+
+export interface CameraChange {
+  zoom?: number
+  exposure?: number
+  focus?: { x: number; y: number }
+}
 
 export interface ClientConfig {
   controlUrl: string
@@ -111,6 +181,8 @@ export interface RequestOptions {
 export const REQUEST_TIMEOUT_MS = 5000
 /** Clips can take minutes, so only a download that stopped moving is given up. */
 export const DOWNLOAD_STALL_MS = 20_000
+/** The camera sends a sign of life about every 50 seconds. */
+export const STREAM_SILENCE_MS = 120_000
 export const EVENT_PAGE_SIZE = 500
 const MAX_EVENT_PAGES = 20
 
@@ -157,17 +229,32 @@ const numberOrNull = (value: unknown): number | null =>
 
 const stringOr = (value: unknown, fallback: string): string => (typeof value === 'string' ? value : fallback)
 
-function normalizeFaces(value: unknown): FaceBox[] {
+function normalizeObjects(value: unknown): SeenObject[] {
   if (!Array.isArray(value)) return []
-  const faces: FaceBox[] = []
+  const objects: SeenObject[] = []
   for (const item of value) {
     if (!isRecord(item)) continue
     const { x, y, w, h } = item
-    if ([x, y, w, h].every(n => typeof n === 'number' && Number.isFinite(n))) {
-      faces.push({ x: x as number, y: y as number, w: w as number, h: h as number })
+    const kind = OBJECT_KINDS.find(known => known === item.kind)
+    if (kind && [x, y, w, h].every(n => typeof n === 'number' && Number.isFinite(n))) {
+      objects.push({ kind, x: x as number, y: y as number, w: w as number, h: h as number })
     }
   }
-  return faces
+  return objects
+}
+
+const toQuality = (value: unknown): VideoQuality => VIDEO_QUALITIES.find(quality => quality === value) ?? '1080p'
+
+/** A camera that does not report its limits gets none of the controls that need them. */
+function normalizeLimits(value: unknown): CameraLimits {
+  const limits = isRecord(value) ? value : {}
+  return {
+    minZoom: numberOr(limits.minZoom, 1) || 1,
+    maxZoom: numberOr(limits.maxZoom, 1) || 1,
+    minExposure: numberOr(limits.minExposure, 0),
+    maxExposure: numberOr(limits.maxExposure, 0),
+    light: limits.light === true,
+  }
 }
 
 function normalizeBattery(value: unknown): BatteryInfo | null {
@@ -207,7 +294,7 @@ function normalizeBackup(value: unknown): BackupInfo | null {
 /** Validates a status payload, filling safe defaults so one bad field cannot break the page. */
 export function normalizeStatus(raw: unknown): Status {
   if (!isRecord(raw)) throw new TypeError('Status is not an object.')
-  const faces = normalizeFaces(raw.faces)
+  const objects = normalizeObjects(raw.objects)
   return {
     deviceName: stringOr(raw.deviceName, 'Phone'),
     cameraId: stringOr(raw.cameraId, ''),
@@ -221,12 +308,23 @@ export function normalizeStatus(raw: unknown): Status {
     recordingSeconds: numberOr(raw.recordingSeconds, 0),
     segmentMinutes: numberOr(raw.segmentMinutes, 0),
     motion: raw.motion === true,
-    faceCount: numberOr(raw.faceCount, faces.length),
-    faces,
+    people: numberOr(raw.people, objects.filter(({ kind }) => kind === 'person').length),
+    objects,
     flashlight: raw.flashlight === true,
     sirenActive: raw.sirenActive === true,
     camera: raw.camera === 'front' ? 'front' : 'back',
-    videoQuality: VIDEO_QUALITIES.find(quality => quality === raw.videoQuality) ?? '1080p',
+    videoQuality: toQuality(raw.videoQuality),
+    supportedQualities: Array.isArray(raw.supportedQualities)
+      ? VIDEO_QUALITIES.filter(quality => (raw.supportedQualities as unknown[]).includes(quality))
+      : [],
+    paused: raw.paused === true,
+    night: raw.night === true,
+    zoom: numberOr(raw.zoom, 1),
+    exposure: numberOr(raw.exposure, 0),
+    limits: normalizeLimits(raw.limits),
+    canHear: raw.canHear === true,
+    inCall: raw.inCall === true,
+    speaking: raw.speaking === true,
     throttled: raw.throttled === true,
     battery: normalizeBattery(raw.battery),
     storage: normalizeStorage(raw.storage),
@@ -249,8 +347,8 @@ function normalizeEvent(item: unknown): PerchEvent | null {
     title: stringOr(item.title, ''),
     description: stringOr(item.description, ''),
     timestamp,
-    faceCount: numberOr(item.faceCount, 0),
-    confidence: numberOr(item.confidence, 0),
+    people: numberOr(item.people, 0),
+    ongoing: item.ongoing === true,
     hasSnapshot: item.hasSnapshot === true,
     // Without an id there is nothing to ask the phone for.
     clipState: clipState === 'ready' && clipId === null ? 'none' : clipState,
@@ -274,13 +372,57 @@ export function normalizeSettings(raw: unknown): CameraSettings {
   return {
     cameraName: stringOr(raw.cameraName, ''),
     recordMode: raw.recordMode === 'CONTINUOUS' ? 'CONTINUOUS' : 'MOTION',
+    motionDetection: raw.motionDetection !== false,
     motionSensitivity: numberOr(raw.motionSensitivity, 0.7),
-    videoQuality: VIDEO_QUALITIES.find(quality => quality === raw.videoQuality) ?? '1080p',
+    objectDetection: raw.objectDetection !== false,
+    videoQuality: toQuality(raw.videoQuality),
+    nightMode: NIGHT_MODES.find(mode => mode === raw.nightMode) ?? 'AUTO',
+    nightLight: raw.nightLight === true,
     driveKeepDays: numberOr(raw.driveKeepDays, 0),
     driveMaxGb: numberOr(raw.driveMaxGb, 0),
+    maxStorageGb: numberOr(raw.maxStorageGb, 8),
     alertsPeopleOnly: raw.alertsPeopleOnly === true,
+    cameraNotifications: raw.cameraNotifications !== false,
     recordAudio: raw.recordAudio === true,
+    viewersCanHear: raw.viewersCanHear === true,
+    speakerVolume: numberOr(raw.speakerVolume, 80),
+    greeting: raw.greeting === true,
+    greetingDelaySeconds: numberOr(raw.greetingDelaySeconds, 15),
+    greetingMessageId: stringOr(raw.greetingMessageId, ''),
+    takeMessages: raw.takeMessages === true,
+    micAllowed: raw.micAllowed === true,
     driveConnected: raw.driveConnected === true,
+  }
+}
+
+function normalizeMessage(raw: unknown): StoredMessage | null {
+  if (!isRecord(raw) || typeof raw.id !== 'string' || !raw.id) return null
+  const text = typeof raw.text === 'string' ? raw.text : null
+  return { id: raw.id, name: stringOr(raw.name, '') || text || 'Message', text, seconds: numberOr(raw.seconds, 0) }
+}
+
+export function normalizeMessages(raw: unknown): StoredMessage[] {
+  if (!Array.isArray(raw)) throw new TypeError('Messages is not an array.')
+  return raw.map(normalizeMessage).filter(message => message !== null)
+}
+
+/**
+ * Reads server-sent events from pieces of text that can end anywhere. Returns the events that each
+ * piece completed; lines that are not an event, such as the sign of life, are skipped.
+ */
+export function eventReader(): (text: string) => PerchEvent[] {
+  let rest = ''
+  return text => {
+    const lines = (rest + text).split(/\r?\n/)
+    rest = lines.pop() ?? ''
+    return lines.flatMap(line => {
+      if (!line.startsWith('data:')) return []
+      try {
+        return normalizeEvents([JSON.parse(line.slice(5))])
+      } catch {
+        return []
+      }
+    })
   }
 }
 
@@ -369,6 +511,47 @@ export class PerchClient {
     return this.request('POST', '/api/camera/flip', normalizeStatus)
   }
 
+  adjustCamera(change: CameraChange): Promise<Status> {
+    return this.request('POST', '/api/camera', normalizeStatus, change)
+  }
+
+  restartCamera(): Promise<Status> {
+    return this.request('POST', '/api/camera/restart', normalizeStatus)
+  }
+
+  setRecording(on: boolean): Promise<Status> {
+    return this.request('POST', '/api/recording', normalizeStatus, { on })
+  }
+
+  getMessages(): Promise<StoredMessage[]> {
+    return this.request('GET', '/api/messages', normalizeMessages)
+  }
+
+  addMessage(text: string): Promise<void> {
+    return this.request('POST', '/api/messages', () => undefined, { text })
+  }
+
+  deleteMessage(id: string): Promise<void> {
+    return this.request('DELETE', `/api/messages/${encodeURIComponent(id)}`, () => undefined)
+  }
+
+  playMessage(id: string): Promise<void> {
+    return this.request('POST', `/api/messages/${encodeURIComponent(id)}/play`, () => undefined)
+  }
+
+  /** The phone says it once and does not keep it. */
+  say(text: string): Promise<void> {
+    return this.request('POST', '/api/say', () => undefined, { text })
+  }
+
+  getMessageAudio(id: string, signal: AbortSignal): Promise<Blob> {
+    return this.download(`/api/messages/${encodeURIComponent(id)}/audio`, 'audio/mp4', signal)
+  }
+
+  getVisitorAudio(eventId: number, signal: AbortSignal): Promise<Blob> {
+    return this.download(`/api/events/${eventId}/audio`, 'audio/mp4', signal)
+  }
+
   getSnapshot(eventId: number, signal: AbortSignal): Promise<Blob> {
     return this.download(`/api/events/${eventId}/snapshot`, 'image/jpeg', signal)
   }
@@ -382,6 +565,40 @@ export class PerchClient {
     return this.download(`/api/clips/${clipId}/video`, 'video/mp4', signal, onProgress)
   }
 
+  /**
+   * Hands over new events as they happen, until the connection ends. Always rejects: the camera
+   * never ends it by itself. The events come without their clip.
+   */
+  async streamEvents(signal: AbortSignal, onOpen: () => void, onEvent: (event: PerchEvent) => void): Promise<never> {
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    let timer = setTimeout(cancel, REQUEST_TIMEOUT_MS)
+    if (signal.aborted) cancel()
+    signal.addEventListener('abort', cancel)
+    try {
+      const response = await this.send('/api/events/stream', { method: 'GET', signal: controller.signal })
+      await failOnError(response)
+      onOpen()
+      const read = eventReader()
+      const decoder = new TextDecoder()
+      const reader = response.body?.getReader()
+      while (reader) {
+        clearTimeout(timer)
+        timer = setTimeout(cancel, STREAM_SILENCE_MS)
+        const { done, value } = await reader.read()
+        if (done || signal.aborted) break
+        read(decoder.decode(value, { stream: true })).forEach(onEvent)
+      }
+      throw new NetworkError()
+    } catch (error) {
+      throw error instanceof PerchApiError ? error : new NetworkError()
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', cancel)
+      cancel()
+    }
+  }
+
   private send(path: string, init: RequestInit): Promise<Response> {
     return fetch(`${this.baseUrl}${path}`, {
       ...init,
@@ -393,7 +610,7 @@ export class PerchClient {
 
   /** The timeout covers the whole exchange, including reading the response body. */
   private async request<T>(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'DELETE',
     path: string,
     parse: (raw: unknown) => T,
     body?: unknown,

@@ -212,7 +212,7 @@ class AlertManager(
         )
 
         val builder = NotificationCompat.Builder(context, PerchApp.CHANNEL_ALERTS_ID)
-            .setSmallIcon(R.drawable.ic_notification)
+            .setSmallIcon(R.drawable.ic_notification).setColor(PerchApp.COLOR)
             .setContentTitle(title)
             .setContentText(message)
             .setPriority(NotificationCompat.PRIORITY_HIGH)

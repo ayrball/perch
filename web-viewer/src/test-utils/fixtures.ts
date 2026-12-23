@@ -1,4 +1,4 @@
-import type { BackupInfo, CameraSettings, PerchEvent, Status } from '../lib/api'
+import type { BackupInfo, CameraSettings, PerchEvent, Status, StoredMessage } from '../lib/api'
 import type { Camera } from '../lib/cameras'
 
 export function makeCamera(overrides: Partial<Camera> = {}): Camera {
@@ -16,12 +16,25 @@ export function makeSettings(overrides: Partial<CameraSettings> = {}): CameraSet
   return {
     cameraName: 'Front door',
     recordMode: 'MOTION',
+    motionDetection: true,
     motionSensitivity: 0.7,
+    objectDetection: true,
     videoQuality: '1080p',
+    nightMode: 'AUTO',
+    nightLight: false,
     driveKeepDays: 14,
     driveMaxGb: 10,
+    maxStorageGb: 8,
     alertsPeopleOnly: true,
+    cameraNotifications: true,
     recordAudio: false,
+    viewersCanHear: true,
+    speakerVolume: 80,
+    greeting: false,
+    greetingDelaySeconds: 15,
+    greetingMessageId: 'hello',
+    takeMessages: false,
+    micAllowed: true,
     driveConnected: true,
     ...overrides
   }
@@ -55,18 +68,31 @@ export function makeStatus(overrides: Partial<Status> = {}): Status {
     recordingSeconds: 252,
     segmentMinutes: 5,
     motion: false,
-    faceCount: 0,
-    faces: [],
+    people: 0,
+    objects: [],
     flashlight: false,
     sirenActive: false,
     camera: 'back',
     videoQuality: '1080p',
+    supportedQualities: ['720p', '1080p', '1440p', '4K'],
+    paused: false,
+    night: false,
+    zoom: 1,
+    exposure: 0,
+    limits: { minZoom: 1, maxZoom: 8, minExposure: -12, maxExposure: 12, light: true },
+    canHear: true,
+    inCall: false,
+    speaking: false,
     throttled: false,
     battery: { percent: 87, charging: true, temperatureC: 31.27 },
     storage: { usedBytes: 2 * 1024 ** 3, limitBytes: 8 * 1024 ** 3, freeBytes: 20 * 1024 ** 3 },
     backup: makeBackup(),
     ...overrides
   }
+}
+
+export function makeMessage(overrides: Partial<StoredMessage> = {}): StoredMessage {
+  return { id: 'hello', name: 'Hello. How can I help you?', text: 'Hello. How can I help you?', seconds: 0, ...overrides }
 }
 
 export function makeEvent(overrides: Partial<PerchEvent> = {}): PerchEvent {
@@ -76,8 +102,8 @@ export function makeEvent(overrides: Partial<PerchEvent> = {}): PerchEvent {
     title: 'Motion Detected',
     description: 'Movement in the hallway',
     timestamp: Date.now(),
-    faceCount: 0,
-    confidence: 0.8,
+    people: 0,
+    ongoing: false,
     hasSnapshot: false,
     clipState: 'none',
     clipId: null,

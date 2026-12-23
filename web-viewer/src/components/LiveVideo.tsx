@@ -1,7 +1,8 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { usePageInUse } from '../hooks/usePageInUse'
 import { useWhepStream } from '../hooks/useWhepStream'
 import type { LinkedCamera } from '../hooks/useCameraLinks'
+import { videoRect, type Rect } from '../lib/videoRect'
 
 /** Why there is no picture, in one or two plain sentences. */
 function explain({ connection, camera }: LinkedCamera, streamError: string | null): string {
@@ -19,17 +20,45 @@ function explain({ connection, camera }: LinkedCamera, streamError: string | nul
   }
 }
 
+/** Follows the picture inside the video element, for example when the phone or the window turns. */
+function usePicture(ref: RefObject<HTMLVideoElement | null>, stream: MediaStream | null): Rect | null {
+  const [picture, setPicture] = useState<Rect | null>(null)
+  useEffect(() => {
+    const video = ref.current
+    if (!video || !stream) return setPicture(null)
+    const measure = () =>
+      setPicture(old => {
+        const next = videoRect(video.clientWidth, video.clientHeight, video.videoWidth, video.videoHeight)
+        return JSON.stringify(old) === JSON.stringify(next) ? old : next
+      })
+    const observer = new ResizeObserver(measure)
+    observer.observe(video)
+    video.addEventListener('resize', measure)
+    video.addEventListener('loadedmetadata', measure)
+    measure()
+    return () => {
+      observer.disconnect()
+      video.removeEventListener('resize', measure)
+      video.removeEventListener('loadedmetadata', measure)
+    }
+  }, [ref, stream])
+  return picture
+}
+
 interface LiveVideoProps {
   link: LinkedCamera
   /** Fill the space and cut off the edges, or show the whole picture. */
   fit: 'cover' | 'contain'
+  /** Goes over the video. Gets the place of the picture, or null while there is none. */
+  children?: false | null | ((picture: Rect | null) => ReactNode)
 }
 
-export function LiveVideo({ link, fit }: LiveVideoProps) {
+export function LiveVideo({ link, fit, children }: LiveVideoProps) {
   // A camera serves only a few viewers and gets warm from each, so a forgotten tab gives its place back.
   const inUse = usePageInUse()
   const { stream, error } = useWhepStream(inUse ? link.whepUrl : null, link.camera.token)
   const videoRef = useRef<HTMLVideoElement>(null)
+  const picture = usePicture(videoRef, stream)
 
   useEffect(() => {
     const video = videoRef.current
@@ -56,6 +85,7 @@ export function LiveVideo({ link, fit }: LiveVideoProps) {
           {explain(link, error)}
         </p>
       )}
+      {children && children(picture)}
     </div>
   )
 }

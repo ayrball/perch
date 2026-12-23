@@ -1,4 +1,6 @@
 import type { Mode } from '../lib/cameras'
+import { IconButton } from './IconButton'
+import { Segments } from './Segments'
 
 interface ViewBarProps {
   mode: Mode
@@ -6,22 +8,17 @@ interface ViewBarProps {
   onSettings: () => void
 }
 
-const MODES: { id: Mode; label: string }[] = [
-  { id: 'wall', label: 'Wall' },
-  { id: 'day', label: 'Day' },
-]
+const MODES = [
+  ['wall', 'Wall'],
+  ['day', 'Day'],
+] as const
 
 export function ViewBar({ mode, onMode, onSettings }: ViewBarProps) {
   return (
-    <div className="view-bar">
-      <div role="group" aria-label="View" className="switch">
-        {MODES.map(({ id, label }) => (
-          <button key={id} aria-pressed={mode === id} onClick={() => onMode(id)}>
-            {label}
-          </button>
-        ))}
-      </div>
-      <button onClick={onSettings}>Settings</button>
-    </div>
+    <header className="view-bar">
+      <h1>Perch</h1>
+      <Segments label="View" value={mode} options={MODES} onChange={onMode} />
+      <IconButton icon="settings" label="Settings" className="plain" onClick={onSettings} />
+    </header>
   )
 }

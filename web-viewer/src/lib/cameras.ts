@@ -143,3 +143,22 @@ export function saveMode(mode: Mode): void {
     // Only a convenience: the page still works without it.
   }
 }
+
+const BOXES_KEY = 'perch.viewer.boxes'
+
+/** Boxes around recognised people, pets and vehicles. On until somebody turns them off. */
+export function loadBoxes(): boolean {
+  try {
+    return storage()?.getItem(BOXES_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+
+export function saveBoxes(on: boolean): void {
+  try {
+    storage()?.setItem(BOXES_KEY, on ? 'on' : 'off')
+  } catch {
+    // Only a convenience: the page still works without it.
+  }
+}

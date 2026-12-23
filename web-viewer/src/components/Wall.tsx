@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { LinkedCamera } from '../hooks/useCameraLinks'
 import { gridSpans, wallRows } from '../lib/grid'
-import { CameraActions } from './CameraActions'
 import { LiveVideo } from './LiveVideo'
+import { LiveView } from './LiveView'
 
 interface WallProps {
   links: LinkedCamera[]
   bar: ReactNode
-  /** False while a dialog covers the wall, so its Escape does not also leave the camera. */
+  /** The camera that fills the page, or null for all of them. */
+  openId: string | null
+  onOpen: (cameraId: string) => void
+  onBack: () => void
+  onSettings: () => void
+  /** False while a dialog covers the wall. */
   active: boolean
 }
 
@@ -26,76 +31,82 @@ function useSize() {
   return { ref, ...size }
 }
 
-function tileLabel({ camera, status }: LinkedCamera): { text: string; person: boolean } {
-  if (status && status.faceCount > 0) return { text: `${camera.name}, person now`, person: true }
-  return { text: status?.motion ? `${camera.name}, motion now` : camera.name, person: false }
+/** What happens there now, or null when nothing does. */
+export function nowText({ status }: LinkedCamera): string | null {
+  if (!status) return null
+  if (status.people > 0) return status.people === 1 ? 'Person' : `${status.people} people`
+  return status.motion ? 'Motion' : null
 }
 
-export function Wall({ links, bar, active }: WallProps) {
+export function Wall({ links, bar, openId, onOpen, onBack, onSettings, active }: WallProps) {
   const { ref, width, height } = useSize()
-  const [openId, setOpenId] = useState<string | null>(null)
   const tiles = useRef(new Map<string, HTMLButtonElement>())
   const backButton = useRef<HTMLButtonElement>(null)
-  const returnTo = useRef<string | null>(null)
+  const wasOpen = useRef<string | null>(null)
 
   const open = links.find(({ camera }) => camera.id === openId) ?? null
   // The opened camera keeps its tile, so its video goes on without connecting again.
   const shown = open ? [open] : links
   const { columns, spans } = gridSpans(wallRows(shown.length, width, height))
 
-  const back = () => {
-    returnTo.current = openId
-    setOpenId(null)
-  }
-
+  const shownId = open?.camera.id ?? null
   useEffect(() => {
-    if (openId) backButton.current?.focus()
-    else if (returnTo.current) tiles.current.get(returnTo.current)?.focus()
-    returnTo.current = null
-  }, [openId])
-
-  useEffect(() => {
-    if (!openId || !active) return
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') back()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  })
+    if (shownId) backButton.current?.focus()
+    else if (wasOpen.current) tiles.current.get(wasOpen.current)?.focus()
+    wasOpen.current = shownId
+  }, [shownId])
 
   return (
-    <main className="wall">
-      <h1 className="visually-hidden">Live cameras</h1>
-      {bar}
+    <main className={open ? 'wall open' : 'wall'}>
+      {!open && bar}
       <div ref={ref} className="wall-grid" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
         {shown.map((link, index) => {
-          const { camera } = link
-          const { text, person } = tileLabel(link)
+          const { camera, status } = link
+          const now = nowText(link)
+          const person = (status?.people ?? 0) > 0
           return (
             <div
               key={camera.id}
-              className={person ? 'tile person' : 'tile'}
+              className={person && !open ? 'tile person' : 'tile'}
               data-testid="tile"
               style={{ gridColumn: `span ${spans[index]}` }}
             >
-              <LiveVideo link={link} fit={open ? 'contain' : 'cover'} />
-              <p className="tile-label">{text}</p>
+              <LiveVideo link={link} fit={open ? 'contain' : 'cover'}>
+                {open &&
+                  (picture => (
+                    <LiveView
+                      key={camera.id}
+                      link={link}
+                      picture={picture}
+                      active={active}
+                      backRef={backButton}
+                      onBack={onBack}
+                      onSettings={onSettings}
+                    />
+                  ))}
+              </LiveVideo>
               {!open && (
-                <button
-                  ref={element => {
-                    if (element) tiles.current.set(camera.id, element)
-                    else tiles.current.delete(camera.id)
-                  }}
-                  className="tile-open"
-                  aria-label={`Open ${text}`}
-                  onClick={() => setOpenId(camera.id)}
-                />
+                <>
+                  <p className="tile-label">
+                    <span className={status ? 'dot on' : 'dot'} />
+                    <span className="tile-name">{camera.name}</span>
+                    {now && <span className="tile-now">{now}</span>}
+                  </p>
+                  <button
+                    ref={element => {
+                      if (element) tiles.current.set(camera.id, element)
+                      else tiles.current.delete(camera.id)
+                    }}
+                    className="tile-open"
+                    aria-label={now ? `Open ${camera.name}, ${now.toLowerCase()} now` : `Open ${camera.name}`}
+                    onClick={() => onOpen(camera.id)}
+                  />
+                </>
               )}
             </div>
           )
         })}
       </div>
-      {open && <CameraActions key={open.camera.id} link={open} onBack={back} backRef={backButton} />}
     </main>
   )
 }

@@ -151,7 +151,7 @@ fun AddCameraScreen(onAdd: (PairedCamera) -> Unit, onBack: () -> Unit) = Screen 
                 .addOnFailureListener { problem = "The scanner can't start on this phone yet. Paste the code instead." }
         }
         Text("Or paste the code", Modifier.padding(top = 32.dp, bottom = 8.dp), fontSize = 16.sp)
-        OutlinedTextField(text, { text = it; problem = null }, Modifier.fillMaxWidth(), minLines = 3, maxLines = 5, placeholder = { Text("perch1.") })
+        OutlinedTextField(text, { text = it; problem = null }, Modifier.fillMaxWidth(), minLines = 3, maxLines = 5, shape = RoundedCornerShape(16.dp), placeholder = { Text("perch1.") })
         QuietButton("Add camera", Modifier.padding(top = 12.dp), enabled = text.isNotBlank()) { use(text) }
         problem?.let { Note(it, Modifier.padding(top = 16.dp), danger = true) }
     }

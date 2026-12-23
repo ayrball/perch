@@ -60,7 +60,8 @@ class MotionDetector(
         framesLearned++
 
         val shift = wholePictureChange()
-        val base = 34f - sensitivity * 22f
+        // In the dark everything differs less, so less has to change. [noise] still guards against grain.
+        val base = (34f - sensitivity * 22f) * (brightness.bright / 120f).coerceIn(0.3f, 1f)
         var changedCells = 0
         for (i in 0 until CELLS) {
             val diff = abs(cells[i] - background[i] - shift)

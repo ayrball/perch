@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { dayRange, describeHours, eventLabel, hoursOf, mergeEvents, startOfDay } from '../lib/day'
+import { dayRange, describeHours, eventLabel, filtersFor, hoursOf, mergeEvents, startOfDay } from '../lib/day'
 import { clipFilename, formatBytes, formatClock } from '../lib/format'
 import { gridSpans, wallRows } from '../lib/grid'
+import type { EventType } from '../lib/api'
 import { makeEvent } from '../test-utils/fixtures'
 
 const at = (text: string) => new Date(text).getTime()
@@ -42,7 +43,7 @@ describe('events per hour', () => {
       [
         makeEvent({ timestamp: at('2026-12-21T23:59:59.999') }),
         makeEvent({ timestamp: at('2026-12-22T00:00:00') }),
-        makeEvent({ timestamp: at('2026-12-22T08:59:59.999'), type: 'FACE_STRANGER' }),
+        makeEvent({ timestamp: at('2026-12-22T08:59:59.999'), type: 'PERSON' }),
         makeEvent({ timestamp: at('2026-12-22T08:10:00') }),
         makeEvent({ timestamp: at('2026-12-22T23:59:59.999') }),
         makeEvent({ timestamp: at('2026-12-23T00:00:00') })
@@ -50,9 +51,9 @@ describe('events per hour', () => {
       range
     )
     expect(hours).toHaveLength(24)
-    expect(hours[0]).toEqual({ events: 1, person: false })
-    expect(hours[8]).toEqual({ events: 2, person: true })
-    expect(hours[23]).toEqual({ events: 1, person: false })
+    expect(hours[0]).toEqual({ events: 1, people: 0 })
+    expect(hours[8]).toEqual({ events: 2, people: 1 })
+    expect(hours[23]).toEqual({ events: 1, people: 0 })
     expect(hours.reduce((sum, hour) => sum + hour.events, 0)).toBe(4)
   })
 
@@ -63,8 +64,9 @@ describe('events per hour', () => {
     expect(hours[2].events).toBe(2)
   })
 
-  it('leaves out problems with the camera itself', () => {
-    expect(hoursOf([makeEvent({ type: 'SYSTEM', timestamp: range.from })], range)[0].events).toBe(0)
+  it('leaves out what the camera itself did', () => {
+    const own = [makeEvent({ type: 'SYSTEM', timestamp: range.from }), makeEvent({ type: 'GREETING', timestamp: range.from })]
+    expect(hoursOf(own, range)[0].events).toBe(0)
   })
 
   it('says the same in words', () => {
@@ -84,10 +86,22 @@ describe('events of all cameras', () => {
   })
 
   it('are named in plain words', () => {
-    expect(eventLabel({ type: 'FACE_STRANGER', title: 'x' })).toBe('Person')
-    expect(eventLabel({ type: 'FACE_RECOGNIZED', title: 'x' })).toBe('Person')
-    expect(eventLabel({ type: 'MOTION', title: 'Motion Detected' })).toBe('Motion')
-    expect(eventLabel({ type: 'SYSTEM', title: 'Storage full' })).toBe('Storage full')
+    const label = (type: EventType, title = 'x', people = 0) => eventLabel({ type, title, people })
+    expect(label('PERSON', 'x', 1)).toBe('Person')
+    expect(label('PERSON', 'x', 2)).toBe('2 people')
+    expect(label('FACE_STRANGER')).toBe('Person')
+    expect(label('FACE_RECOGNIZED')).toBe('Person')
+    expect(label('MOTION', 'Motion Detected')).toBe('Motion')
+    expect(label('MESSAGE')).toBe('Message')
+    expect(label('SYSTEM', 'Storage full')).toBe('Storage full')
+  })
+
+  it('can be filtered by the kinds that are there', () => {
+    const labels = (...types: EventType[]) => filtersFor(types.map(type => makeEvent({ type }))).map(([, label]) => label)
+    expect(labels('MOTION', 'FACE_STRANGER', 'MESSAGE', 'SYSTEM')).toEqual(['All', 'People', 'Motion', 'Messages'])
+    expect(labels('VEHICLE', 'PET')).toEqual(['All', 'Pets', 'Vehicles'])
+    expect(labels('MOTION', 'MOTION', 'GREETING')).toEqual([])
+    expect(labels()).toEqual([])
   })
 })
 
