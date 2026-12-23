@@ -25,7 +25,7 @@ data class DetectedObject(val kind: ObjectKind, val box: Box, val score: Float)
  * Not thread-safe.
  */
 class ObjectTracker {
-    private class Track(var seen: DetectedObject, var lastSeenMs: Long, var hits: Int, var moved: Boolean)
+    private class Track(var seen: DetectedObject, var lastSeenMs: Long, var hits: Int, var moved: Boolean, var misses: Int = 0)
 
     private val tracks = mutableListOf<Track>()
 
@@ -34,21 +34,27 @@ class ObjectTracker {
         val free = tracks.toMutableList()
         for (o in found.sortedByDescending { it.score }) {
             val match = free.filter { it.seen.kind == o.kind && near(it.seen.box, o.box) }
-                .maxByOrNull { it.seen.box.overlap(o.box) }
+                .maxByOrNull { it.seen.box.overlap(o.box) - it.seen.box.distance(o.box) }
             val track = match?.also {
                 free.remove(it)
-                it.seen = o; it.lastSeenMs = nowMs; it.hits++
+                it.seen = o; it.lastSeenMs = nowMs; it.hits++; it.misses = 0
             } ?: Track(o, nowMs, 1, false).also { tracks.add(it) }
             if (motion != null && motion.intersects(o.box)) track.moved = true
         }
         tracks.removeAll { t ->
             val age = nowMs - t.lastSeenMs
-            age > KEEP_MS || (age > MISSED_MS && looked.contains(t.seen.box.centerX, t.seen.box.centerY))
+            val missed = age > 0 && looked.contains(t.seen.box.centerX, t.seen.box.centerY)
+            if (missed) t.misses++
+            age > KEEP_MS || (missed && (age > MISSED_MS || (t.misses >= MISSED_LOOKS && age > MISSED_LOOKS_MS)))
         }
     }
 
     /** What is in view now. */
-    fun current(): List<DetectedObject> = tracks.filter { it.hits >= 2 && it.moved }.map { it.seen }
+    fun current(): List<DetectedObject> {
+        val sure = tracks.filter { it.hits >= 2 && it.moved }.sortedWith(compareByDescending<Track> { it.lastSeenMs }.thenByDescending { it.seen.box.area })
+        // Half a body at the edge of a close look and the whole body later are one person.
+        return sure.filterIndexed { i, t -> sure.take(i).none { it.seen.kind == t.seen.kind && it.seen.box.covers(t.seen.box) } }.map { it.seen }
+    }
 
     /** Where to look again, even when nothing moves. */
     fun lastPerson(): Box? = tracks.filter { it.seen.kind == ObjectKind.PERSON }.map { it.seen.box }.reduceOrNull(Box::union)
@@ -65,6 +71,8 @@ class ObjectTracker {
     private companion object {
         /** A person who turns or bends is easily missed for a moment. */
         const val MISSED_MS = 2_500L
+        const val MISSED_LOOKS = 4
+        const val MISSED_LOOKS_MS = 1_000L
         const val KEEP_MS = 6_000L
     }
 }

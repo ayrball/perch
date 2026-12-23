@@ -45,6 +45,29 @@ class ObjectTrackerTest {
     }
 
     @Test
+    fun halfABodyAndTheWholeBodyAreOnePerson() {
+        val half = DetectedObject(ObjectKind.PERSON, Box(0.4f, 0.3f, 0.1f, 0.12f), 0.7f)
+        repeat(2) { see(it * 200L, person(), half, motion = all) }
+        assertEquals(1, tracker.current().size)
+    }
+
+    @Test
+    fun aGroupThatWalksKeepsItsSize() {
+        for (step in 0..40) {
+            val x = 0.05f + step * 0.015f
+            see(step * 200L, person(x), person(x + 0.13f), person(x + 0.26f), motion = all)
+            if (step > 0) assertEquals("step $step", 3, tracker.current().size)
+        }
+    }
+
+    @Test
+    fun afterSeveralLooksWithoutThemSomebodyIsGoneSooner() {
+        repeat(2) { see(it * 200L, person(), motion = all) }
+        for (t in 400L..1_400L step 200) see(t)
+        assertTrue(tracker.current().isEmpty())
+    }
+
+    @Test
     fun lookingElsewhereSaysNothingAboutAPerson() {
         repeat(2) { see(it * 200L, person(), motion = all) }
         see(4_000, looked = Box(0.7f, 0f, 0.3f, 1f))

@@ -88,7 +88,7 @@ Same setup, with a 140 s video as the camera: an empty street, then people walki
 | Talk, Listen, Say, stored messages, brightness, night view | Work from the viewer |
 | Web viewer in headless Chromium against the app | Pairs, shows events, plays a clip, reads settings and messages. The emulator's network does not carry WebRTC to the computer, so live video there was only checked against a mock |
 
-The emulator's camera records at most 720p, has no zoom and no flashlight, and ran without sound.
+Zoom, focus and the flashlight switch were tried on the emulator's front camera, which pretends to have them. The emulator records at most 720p (4K falls back to it without stopping) and ran without sound.
 
 ## Manual pass on real hardware (the previous version)
 
@@ -113,7 +113,7 @@ Recordings at twice the needed size; a recorder that reported "recording" while 
 
 ## Not covered yet
 - This version on real phones, with real Wi-Fi between them, and over Tailscale.
-- 1440p and 4K, zoom, tap to focus, Low Light Boost and the flashlight at night: the emulator has none of them.
+- 1440p and 4K, Low Light Boost, and a real zoom, focus and flashlight.
 - How it sounds: loudness and echo while both sides talk.
 - Battery use of the alerts on a viewer phone over a whole day.
 - The web viewer in Firefox and Safari, and with several real cameras.

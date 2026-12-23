@@ -116,7 +116,7 @@ fun MainButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = t
 @Composable
 fun QuietButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, danger: Boolean = false, onClick: () -> Unit) {
     Button(
-        onClick, modifier.heightIn(min = 50.dp), enabled = enabled, shape = CircleShape, elevation = null,
+        onClick, modifier.heightIn(min = 54.dp), enabled = enabled, shape = CircleShape, elevation = null,
         colors = ButtonDefaults.buttonColors(containerColor = palette.quiet, contentColor = if (danger) palette.danger else palette.ink)
     ) { Text(text, fontSize = 16.sp) }
 }

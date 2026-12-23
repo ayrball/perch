@@ -66,6 +66,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.perch.cam.camera.NightMode
@@ -162,6 +163,7 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
             }
         }
     }
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val line: @Composable () -> Unit = {
         val person = (status?.people ?: 0) > 0
         val special = message ?: sound.problem ?: when {
@@ -172,7 +174,7 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
         }
         Text(
             special ?: status?.let { listOf(now(it), it.quality).filter(String::isNotEmpty).joinToString(", ") }.orEmpty(),
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (landscape) 6.dp else 12.dp),
             color = if (special == null && person) palette.accent else palette.muted, fontSize = 15.sp
         )
     }
@@ -194,7 +196,7 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
             }
         },
         {
-            TalkButton(sound.isTalking, status != null) { on ->
+            TalkButton(sound.isTalking, status != null, if (landscape) 60.dp else 80.dp) { on ->
                 if (!on) sound.talk(false)
                 else if (PermissionHelper.hasAudioPermission(context)) {
                     // A talk with somebody goes both ways.
@@ -207,7 +209,7 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
         { RoundButton(Icons.Outlined.Tune, "More", enabled = status != null) { sheet = "more" } }
     )
 
-    if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+    if (landscape) {
         Row(Modifier.weight(1f)) {
             picture(Modifier.weight(1f).fillMaxHeight())
             Column(Modifier.width(196.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
@@ -246,12 +248,12 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
 
 /** Hold it like a walkie-talkie, or tap it once to talk with free hands and again to stop. */
 @Composable
-private fun TalkButton(talking: Boolean, enabled: Boolean, onTalk: (Boolean) -> Unit) {
+private fun TalkButton(talking: Boolean, enabled: Boolean, size: Dp, onTalk: (Boolean) -> Unit) {
     val isTalking by rememberUpdatedState(talking)
     val talk by rememberUpdatedState(onTalk)
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            Modifier.padding(4.dp).size(80.dp).clip(CircleShape)
+            Modifier.padding(4.dp).size(size).clip(CircleShape)
                 .background(if (!enabled) palette.quiet else if (talking) Color(0xFFFF5A4F) else palette.accent)
                 .semantics {
                     role = Role.Button

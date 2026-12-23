@@ -26,6 +26,15 @@ data class Box(val x: Float, val y: Float, val w: Float, val h: Float) {
         return shared / (area + o.area - shared)
     }
 
+    /** Most of the smaller one of the two boxes lies in the other one. */
+    fun covers(o: Box): Boolean {
+        val w = minOf(right, o.right) - maxOf(x, o.x)
+        val h = minOf(bottom, o.bottom) - maxOf(y, o.y)
+        return w > 0 && h > 0 && w * h > 0.6f * minOf(area, o.area)
+    }
+
+    fun distance(o: Box): Float = kotlin.math.hypot(centerX - o.centerX, centerY - o.centerY)
+
     fun clipped(): Box {
         val l = x.coerceIn(0f, 1f); val t = y.coerceIn(0f, 1f)
         return Box(l, t, right.coerceIn(l, 1f) - l, bottom.coerceIn(t, 1f) - t)

@@ -71,7 +71,8 @@ fun LiveView(
     val renderer = remember(link) {
         SurfaceViewRenderer(context).apply {
             init(PeerFactory.egl.eglBaseContext, null)
-            setEnableHardwareScaler(true)
+            // With it, the picture kept its old size after the phone turned.
+            setEnableHardwareScaler(false)
         }
     }
     var problem by remember(link) { mutableStateOf<String?>("Connecting") }

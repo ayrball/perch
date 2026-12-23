@@ -110,7 +110,7 @@ fun Screen(video: Boolean = false, content: @Composable ColumnScope.() -> Unit) 
     val scheme = base.copy(
         primary = p.accent, onPrimary = p.onAccent, background = p.background, onBackground = p.ink,
         surface = p.background, onSurface = p.ink, onSurfaceVariant = p.muted, outline = p.muted, outlineVariant = p.line,
-        surfaceContainer = p.background, surfaceContainerLow = p.background, surfaceContainerHigh = p.background, surfaceContainerHighest = p.quiet, error = p.danger
+        surfaceContainer = p.background, surfaceContainerLow = p.background, surfaceContainerHigh = if (p.dark) p.quiet else p.background, surfaceContainerHighest = p.quiet, error = p.danger
     )
     MaterialTheme(colorScheme = scheme, typography = PerchType) {
         CompositionLocalProvider(LocalPalette provides p, LocalContentColor provides p.ink, LocalTextStyle provides PerchType.bodyLarge) {
