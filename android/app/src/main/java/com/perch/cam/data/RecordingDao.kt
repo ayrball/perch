@@ -13,6 +13,12 @@ interface RecordingDao {
 
     suspend fun getRecordingById(id: Long): RecordingItem?
 
+    /** Recordings that overlap [from] (inclusive) to [to] (exclusive), newest first. */
+    suspend fun recordingsBetween(from: Long, to: Long): List<RecordingItem>
+
+    /** Forgets Drive copies that no longer exist, except uploads newer than [uploadedBefore]. */
+    suspend fun forgetDriveCopies(existingIds: Set<String>, uploadedBefore: Long)
+
     suspend fun insertRecording(item: RecordingItem): Long
 
     suspend fun updateRecording(item: RecordingItem)

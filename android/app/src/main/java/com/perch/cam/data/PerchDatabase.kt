@@ -66,7 +66,8 @@ private fun Cursor.toRecording() = RecordingItem(
     hasMotion = getInt(getColumnIndexOrThrow("hasMotion")) == 1,
     hasFace = getInt(getColumnIndexOrThrow("hasFace")) == 1,
     localAvailable = getInt(getColumnIndexOrThrow("localAvailable")) == 1,
-    recovered = getInt(getColumnIndexOrThrow("recovered")) == 1
+    recovered = getInt(getColumnIndexOrThrow("recovered")) == 1,
+    startedAtTimestamp = getLong(getColumnIndexOrThrow("startedAtTimestamp"))
 )
 
 private fun RecordingItem.toValues() = ContentValues().apply {
@@ -82,6 +83,7 @@ private fun RecordingItem.toValues() = ContentValues().apply {
     put("hasFace", if (hasFace) 1 else 0)
     put("localAvailable", if (localAvailable) 1 else 0)
     put("recovered", if (recovered) 1 else 0)
+    put("startedAtTimestamp", startedAtTimestamp)
 }
 
 private class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : RecordingDao {
@@ -132,6 +134,28 @@ private class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : Recor
 
     override suspend fun getRecordingById(id: Long): RecordingItem? = withContext(Dispatchers.IO) {
         query("SELECT * FROM recordings WHERE id = ? LIMIT 1", id.toString()).firstOrNull()
+    }
+
+    override suspend fun recordingsBetween(from: Long, to: Long): List<RecordingItem> = withContext(Dispatchers.IO) {
+        // Rows from older builds have no start time, so it is worked out the way RecordingItem does.
+        val start = "(CASE WHEN startedAtTimestamp > 0 THEN startedAtTimestamp ELSE createdAtTimestamp - durationSeconds * 1000 END)"
+        // Durations are whole seconds, so a clip can be up to one second longer than its row says.
+        query(
+            "SELECT * FROM recordings WHERE $start < CAST(? AS INTEGER) AND $start + durationSeconds * 1000 + 1000 >= CAST(? AS INTEGER) " +
+                "ORDER BY $start DESC LIMIT $LIST_LIMIT",
+            to.toString(), from.toString()
+        )
+    }
+
+    override suspend fun forgetDriveCopies(existingIds: Set<String>, uploadedBefore: Long): Unit = withContext(Dispatchers.IO) {
+        val gone = query(
+            "SELECT * FROM recordings WHERE driveFileId IS NOT NULL AND createdAtTimestamp < CAST(? AS INTEGER)",
+            uploadedBefore.toString()
+        ).filter { it.driveFileId !in existingIds }
+        if (gone.isEmpty()) return@withContext
+        val values = ContentValues().apply { putNull("driveFileId") }
+        gone.forEach { dbHelper.writableDatabase.update("recordings", values, "id = ?", arrayOf(it.id.toString())) }
+        refreshFlow()
     }
 
     override suspend fun insertRecording(item: RecordingItem): Long = withContext(Dispatchers.IO) {
@@ -204,9 +228,24 @@ private class NativeAlertDao(private val dbHelper: SQLiteOpenHelper) : AlertDao 
         _alertsFlow.value = loadAllFromDb()
     }
 
-    private fun loadAllFromDb(): List<AlertEvent> {
+    private fun loadAllFromDb(): List<AlertEvent> =
+        query("SELECT * FROM alert_events ORDER BY timestamp DESC LIMIT $LIST_LIMIT")
+
+    override suspend fun alertsBetween(from: Long, to: Long, limit: Int): List<AlertEvent> = withContext(Dispatchers.IO) {
+        query(
+            "SELECT * FROM alert_events WHERE timestamp >= CAST(? AS INTEGER) AND timestamp < CAST(? AS INTEGER) " +
+                "ORDER BY timestamp DESC LIMIT CAST(? AS INTEGER)",
+            from.toString(), to.toString(), limit.toString()
+        )
+    }
+
+    override suspend fun getAlertById(id: Long): AlertEvent? = withContext(Dispatchers.IO) {
+        query("SELECT * FROM alert_events WHERE id = CAST(? AS INTEGER)", id.toString()).firstOrNull()
+    }
+
+    private fun query(sql: String, vararg args: String): List<AlertEvent> {
         val list = mutableListOf<AlertEvent>()
-        dbHelper.readableDatabase.rawQuery("SELECT * FROM alert_events ORDER BY timestamp DESC LIMIT $LIST_LIMIT", null).use { c ->
+        dbHelper.readableDatabase.rawQuery(sql, args).use { c ->
             while (c.moveToNext()) {
                 list.add(
                     AlertEvent(

@@ -68,7 +68,8 @@ class AlertManager(
             snapshot = takeSnapshot(snapshot),
             notificationId = ID_MOTION,
             notificationTitle = "⚠️ Motion Detected",
-            notificationText = "Perch detected movement in your camera zone."
+            notificationText = "Perch detected movement in your camera zone.",
+            silent = preferences.settingsFlow.value.alertsPeopleOnly
         )
     }
 
@@ -148,14 +149,15 @@ class AlertManager(
         notificationId: Int,
         notificationTitle: String,
         notificationText: String,
-        alwaysNotify: Boolean = false
+        alwaysNotify: Boolean = false,
+        silent: Boolean = false
     ) {
         coroutineScope.launch {
             // Rotating the frame upright is the expensive part; it happens here, on IO.
             val jpeg = snapshot?.let { SnapshotEncoder.upright(it) }
             val path = jpeg?.let { saveSnapshot(it, event) }
             saveAlert(event.copy(snapshotPath = path))
-            sendNotification(notificationId, notificationTitle, notificationText, jpeg, alwaysNotify)
+            if (!silent) sendNotification(notificationId, notificationTitle, notificationText, jpeg, alwaysNotify)
         }
     }
 

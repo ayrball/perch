@@ -15,8 +15,9 @@ class BootPolicyTest {
         autoStart: Boolean = true,
         continuous: Boolean = true,
         camera: Boolean = true,
-        sdk: Int = 36
-    ) = BootPolicy.decide(action, autoStart, continuous, camera, sdk)
+        sdk: Int = 36,
+        isCamera: Boolean = true
+    ) = BootPolicy.decide(action, autoStart, isCamera, continuous, camera, sdk)
 
     @Test
     fun everyTriggerActionIsHandledAndNothingElse() {
@@ -24,6 +25,13 @@ class BootPolicyTest {
         // The receiver is exported: arbitrary or missing actions must do nothing.
         assertEquals(BootDecision.IGNORE, decide(action = "com.evil.WAKE_CAMERA"))
         assertEquals(BootDecision.IGNORE, decide(action = null))
+    }
+
+    @Test
+    fun aViewerPhoneNeverStartsTheCamera() {
+        for (sdk in listOf(26, 30, 31, 36)) for (camera in listOf(true, false)) {
+            assertEquals(BootDecision.IGNORE, decide(isCamera = false, sdk = sdk, camera = camera))
+        }
     }
 
     @Test

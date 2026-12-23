@@ -5,9 +5,19 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.security.SecureRandom
+import java.util.UUID
 
 data class PerchSettings(
+    val role: PhoneRole = PhoneRole.UNSET,
+    /** Random and permanent, so a viewer recognises this camera when its address or name changes. */
+    val cameraId: String = "",
+    val cameraName: String = "",
+
+    // Viewer
+    val viewerMode: ViewerMode = ViewerMode.WALL,
+
     // Recording
+    val recordMode: RecordMode = RecordMode.MOTION,
     val continuousRecording: Boolean = true,
     // Off by default: recording sound has consent rules that differ by country (see README).
     val recordAudio: Boolean = false,
@@ -16,7 +26,8 @@ data class PerchSettings(
 
     // Local storage
     val maxStorageGb: Int = 8,
-    val deleteAfterUpload: Boolean = true,
+    // Off: a viewer can only play clips that are still on the phone, and the size limit frees space.
+    val deleteAfterUpload: Boolean = false,
 
     // Cloud Backup (nothing is connected until the user signs in from Settings)
     val googleDriveConnected: Boolean = false,
@@ -24,12 +35,17 @@ data class PerchSettings(
     val autoUpload: Boolean = true,
     val uploadIntervalMinutes: Int = 15,
     val wifiOnly: Boolean = true,
+    /** Delete Perch's own Drive clips after this many days; 0 keeps them. */
+    val driveKeepDays: Int = DEFAULT_KEEP_DAYS,
+    /** Most space Perch's clips may take in Drive, all cameras together; 0 is no limit. */
+    val driveMaxGb: Int = DEFAULT_MAX_GB,
 
     // Detection
     val motionDetectionEnabled: Boolean = true,
     val motionSensitivity: Float = 0.70f, // 0.0 to 1.0
     val faceDetectionEnabled: Boolean = true,
     val pushNotificationsEnabled: Boolean = true,
+    val alertsPeopleOnly: Boolean = true,
 
     // Live streaming (WHIP publish to a MediaMTX server)
     val streamingEnabled: Boolean = false,
@@ -44,7 +60,12 @@ data class PerchSettings(
 
     // System
     val autoStartOnBoot: Boolean = true
-)
+) {
+    companion object {
+        const val DEFAULT_KEEP_DAYS = 14
+        const val DEFAULT_MAX_GB = 10
+    }
+}
 
 /** Where settings are read from and written to: SharedPreferences in the app, a map in tests. */
 interface SettingsStore {
@@ -79,7 +100,20 @@ object SettingsCodec {
         val storedAccount = store.getString("drive_account", d.googleDriveAccount)
         val account = if (storedAccount == LEGACY_PLACEHOLDER_ACCOUNT) "" else storedAccount
         fun secret(key: String) = cipher.decrypt(store.getString(key, ""))
+        // An install from before roles existed was always a camera. It keeps recording
+        // everything, and Perch deletes none of its Drive clips, until the user chooses otherwise.
+        val oldInstall = store.getString("role", "").isEmpty() &&
+            (account.isNotEmpty() || store.getString("control_token", "").isNotEmpty())
+        val oldKeepsAll = account.isNotEmpty() && store.getInt("drive_keep_days", -1) == -1
         return PerchSettings(
+            role = enumOrDefault(store.getString("role", ""), if (oldInstall) PhoneRole.CAMERA else d.role),
+            cameraId = store.getString("camera_id", d.cameraId),
+            cameraName = store.getString("camera_name", d.cameraName),
+            viewerMode = enumOrDefault(store.getString("viewer_mode", ""), d.viewerMode),
+            recordMode = enumOrDefault(store.getString("record_mode", ""), if (oldInstall) RecordMode.CONTINUOUS else d.recordMode),
+            driveKeepDays = store.getInt("drive_keep_days", if (oldKeepsAll) 0 else d.driveKeepDays),
+            driveMaxGb = store.getInt("drive_max_gb", if (oldKeepsAll) 0 else d.driveMaxGb),
+            alertsPeopleOnly = store.getBoolean("alerts_people_only", d.alertsPeopleOnly),
             continuousRecording = store.getBoolean("continuous_recording", d.continuousRecording),
             recordAudio = store.getBoolean("record_audio", d.recordAudio),
             videoQuality = VideoQuality.fromLabel(store.getString("video_quality", d.videoQuality.label)),
@@ -107,6 +141,14 @@ object SettingsCodec {
 
     fun encode(s: PerchSettings, store: SettingsStore, cipher: SecretCipher) = store.write {
         putBoolean("continuous_recording", s.continuousRecording)
+        putString("role", s.role.name)
+        putString("camera_id", s.cameraId)
+        putString("camera_name", s.cameraName)
+        putString("viewer_mode", s.viewerMode.name)
+        putString("record_mode", s.recordMode.name)
+        putInt("drive_keep_days", s.driveKeepDays)
+        putInt("drive_max_gb", s.driveMaxGb)
+        putBoolean("alerts_people_only", s.alertsPeopleOnly)
         putBoolean("record_audio", s.recordAudio)
         putString("video_quality", s.videoQuality.label)
         putInt("segment_duration", s.segmentDurationMinutes)
@@ -194,6 +236,19 @@ class PerchPreferences(context: Context) {
             val newSettings = update(flow.value)
             SettingsCodec.encode(newSettings, store, cipher)
             flow.value = newSettings
+        }
+    }
+
+    /** Makes this phone a camera that viewers can pair with. */
+    fun becomeCamera(defaultName: String) {
+        updateSettings { s ->
+            s.copy(
+                role = PhoneRole.CAMERA,
+                cameraId = s.cameraId.ifBlank { UUID.randomUUID().toString() },
+                cameraName = s.cameraName.ifBlank { defaultName },
+                controlServerEnabled = true,
+                controlToken = s.controlToken.ifBlank { generateToken() }
+            )
         }
     }
 

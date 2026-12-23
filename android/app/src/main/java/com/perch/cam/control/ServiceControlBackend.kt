@@ -10,9 +10,13 @@ import com.perch.cam.data.AlertDao
 import com.perch.cam.data.AlertEvent
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.RecordingDao
+import com.perch.cam.data.RecordingItem
 import com.perch.cam.data.UploadStatus
 import com.perch.cam.data.VideoQuality
+import com.perch.cam.streaming.WhepAnswer
+import com.perch.cam.streaming.WhepServer
 import com.perch.cam.util.BatteryStatus
+import com.perch.cam.util.LocalNetwork
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 
@@ -24,7 +28,8 @@ class ServiceControlBackend(
     private val recordingDao: RecordingDao,
     private val alertDao: AlertDao,
     private val siren: SirenPlayer,
-    private val battery: StateFlow<BatteryStatus>
+    private val battery: StateFlow<BatteryStatus>,
+    private val whep: WhepServer
 ) : ControlBackend {
 
     private val backupStore = BackupStatusStore.get(context)
@@ -51,6 +56,13 @@ class ServiceControlBackend(
 
         return StatusSnapshot(
             deviceName = Build.MODEL ?: "Android phone",
+            cameraId = settings.cameraId,
+            cameraName = settings.cameraName,
+            hosts = LocalNetwork.addresses(),
+            recordMode = settings.recordMode.name,
+            savingClip = engine.isSavingClip,
+            lastClipAt = recordingDao.getAllRecordings().first().firstOrNull()?.endedAt,
+            viewers = whep.viewerCount.value,
             timestamp = System.currentTimeMillis(),
             recording = engine.isRecording,
             recordingSeconds = engine.currentRecordingSeconds,
@@ -97,7 +109,23 @@ class ServiceControlBackend(
         return fresh
     }
 
-    override suspend fun events(limit: Int): List<AlertEvent> = alertDao.getRecentAlerts(limit).first()
+    override suspend fun events(limit: Int, from: Long, to: Long): List<AlertEvent> = alertDao.alertsBetween(from, to, limit)
+
+    override suspend fun event(id: Long): AlertEvent? = alertDao.getAlertById(id)
+
+    override suspend fun clips(from: Long, to: Long): List<RecordingItem> = recordingDao.recordingsBetween(from, to)
+
+    override suspend fun clip(id: Long): RecordingItem? = recordingDao.getRecordingById(id)
+
+    override fun currentClipStart(): Long? = cameraEngine.currentSegmentStart
+
+    override fun settings() = RemoteSettings.from(preferences.settingsFlow.value)
+
+    override fun updateSettings(change: RemoteSettingsChange) = preferences.updateSettings(change::applyTo)
+
+    override suspend fun openLive(offerSdp: String): WhepAnswer = whep.open(offerSdp)
+
+    override suspend fun closeLive(sessionId: String): Boolean = whep.close(sessionId)
 
     override fun setFlashlight(on: Boolean?): Boolean =
         cameraEngine.setFlashlight(on ?: !cameraEngine.engineState.value.isFlashlightOn)

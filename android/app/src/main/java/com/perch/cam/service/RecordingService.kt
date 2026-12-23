@@ -19,6 +19,7 @@ import com.perch.cam.R
 import com.perch.cam.backup.BackupScheduler
 import com.perch.cam.camera.CameraEngine
 import com.perch.cam.camera.SegmentedRecorder
+import com.perch.cam.control.AssetPages
 import com.perch.cam.control.ControlApi
 import com.perch.cam.control.ControlServer
 import com.perch.cam.control.ServiceControlBackend
@@ -27,9 +28,11 @@ import com.perch.cam.data.PerchPreferences
 import com.perch.cam.detection.AlertManager
 import com.perch.cam.receiver.ResumeNotifier
 import com.perch.cam.storage.RetentionManager
+import com.perch.cam.streaming.FrameFanOut
 import com.perch.cam.streaming.StreamConfig
 import com.perch.cam.streaming.StreamState
 import com.perch.cam.streaming.WebRTCPublisher
+import com.perch.cam.streaming.WhepServer
 import com.perch.cam.util.BatteryMonitor
 import com.perch.cam.util.BatteryStatus
 import com.perch.cam.util.PermissionHelper
@@ -61,6 +64,7 @@ class RecordingService : Service() {
     private lateinit var retention: RetentionManager
     private lateinit var publisher: WebRTCPublisher
     private lateinit var siren: SirenPlayer
+    private lateinit var whep: WhepServer
     private val serviceLifecycleOwner = ServiceLifecycleOwner()
     lateinit var cameraEngine: CameraEngine
         private set
@@ -106,14 +110,17 @@ class RecordingService : Service() {
         publisher = WebRTCPublisher(this, serviceScope)
         siren = SirenPlayer(this)
 
-        cameraEngine.frameSink = publisher
+        whep = WhepServer(this)
+        cameraEngine.frameSink = FrameFanOut(whep, publisher)
         serviceLifecycleOwner.start()
         cameraEngine.initialize(serviceLifecycleOwner, null)
 
         batteryMonitor = BatteryMonitor(this) { status: BatteryStatus ->
             // A hot phone sheds work: lower analysis rate, 720p recording and a slower stream.
             cameraEngine.setThermalThrottle(status.isOverheating)
-            publisher.setFrameRateLimit(if (status.isOverheating) HOT_STREAM_FPS else StreamConfig.DEFAULT_FPS)
+            val fps = if (status.isOverheating) HOT_STREAM_FPS else StreamConfig.DEFAULT_FPS
+            publisher.setFrameRateLimit(fps)
+            whep.setFrameRateLimit(fps)
         }
         batteryMonitor.start()
 
@@ -149,6 +156,11 @@ class RecordingService : Service() {
                 .map { it.controlServerEnabled to it.controlPort }
                 .distinctUntilChanged()
                 .collect { (enabled, port) -> applyControlServer(enabled, port) }
+        }
+
+        // A new access code signs everybody out, including those watching right now.
+        serviceScope.launch {
+            preferences.settingsFlow.map { it.controlToken }.distinctUntilChanged().drop(1).collect { whep.closeAll() }
         }
 
         // "Continuous Recording" in Settings takes effect immediately, not only at service start.
@@ -206,10 +218,11 @@ class RecordingService : Service() {
             recordingDao = database.recordingDao(),
             alertDao = database.alertDao(),
             siren = siren,
-            battery = batteryMonitor.status
+            battery = batteryMonitor.status,
+            whep = whep
         )
         val api = ControlApi(backend) { preferences.settingsFlow.value.controlToken }
-        controlServer = ControlServer(api, port).also {
+        controlServer = ControlServer(api, port, pages = AssetPages(assets)).also {
             if (!it.start()) Log.e(tag, "Control API could not bind to port $port")
         }
     }
@@ -383,6 +396,8 @@ class RecordingService : Service() {
         // the analysis thread, so the publisher can free its native buffers safely afterwards.
         cameraEngine.release()
         publisher.release()
+        // Not on serviceScope: that is cancelled below, and native memory must still be freed.
+        CoroutineScope(Dispatchers.Default).launch { whep.release() }
         wakeLockManager.releaseWakeLock()
         batteryMonitor.stop()
         serviceLifecycleOwner.stop()

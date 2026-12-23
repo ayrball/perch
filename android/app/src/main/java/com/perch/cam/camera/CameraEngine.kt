@@ -27,6 +27,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import com.perch.cam.data.PerchPreferences
+import com.perch.cam.data.RecordMode
 import com.perch.cam.data.VideoQuality
 import com.perch.cam.detection.AlertManager
 import com.perch.cam.detection.AnalysisScheduler
@@ -58,6 +59,8 @@ data class FaceBox(val x: Float, val y: Float, val w: Float, val h: Float)
 data class CameraEngineState(
     val isInitialized: Boolean = false,
     val isRecording: Boolean = false,
+    /** Something happened in the current file, so it will be kept. */
+    val isSavingClip: Boolean = false,
     val isStreaming: Boolean = false,
     val streamState: StreamState = StreamState.IDLE,
     val isMotionDetectionActive: Boolean = true,
@@ -89,18 +92,16 @@ class CameraEngine(
     private var previewUseCase: Preview? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var activeRecording: Recording? = null
-    private var currentSegmentFile: File? = null
-    private var segmentStartTime = 0L
+    @Volatile
+    private var currentSegment: Segment<File>? = null
+    private val idleHold = IdleHold<File>()
+
+    /** When the file being written now began. */
+    val currentSegmentStart: Long? get() = currentSegment?.startedAtMs
 
     // Tracks whether the user/app wants continuous recording active
     @Volatile
     private var isContinuousRecordingActive = false
-
-    // Segment-level detection flags (latches true if detected during the current segment)
-    @Volatile
-    private var segmentHadMotion = false
-    @Volatile
-    private var segmentHadFace = false
 
     // Camera use cases must be re-bound for a different camera, quality or thermal mode. A bind
     // while recording would kill the segment, so we finalize it first and re-bind in Finalize.
@@ -422,7 +423,8 @@ class CameraEngine(
                 val motionResult = motionDetector.processYPlane(imageProxy)
                 scheduler.onMotionResult(now, motionResult.hasMotion)
                 if (motionResult.hasMotion) {
-                    segmentHadMotion = true
+                    currentSegment?.onMotion(System.currentTimeMillis())
+                    markSavingClip()
                     alertManager.onMotionDetected(motionResult.changedPixelRatio) { SnapshotEncoder.encode(imageProxy) }
                 }
                 if (state.motionDetected != motionResult.hasMotion) {
@@ -450,10 +452,15 @@ class CameraEngine(
         }
     }
 
+    private fun markSavingClip() {
+        if (currentSegment != null && !_engineState.value.isSavingClip) _engineState.update { it.copy(isSavingClip = true) }
+    }
+
     private fun onFaceResult(result: FaceDetectionResult, frame: ImageProxy) {
         scheduler.onFaceResult(SystemClock.elapsedRealtime(), result.faceCount)
         if (result.faceCount > 0) {
-            segmentHadFace = true
+            currentSegment?.onFace(System.currentTimeMillis())
+            markSavingClip()
             alertManager.onFaceDetected(result.faceCount) { SnapshotEncoder.encode(frame) }
         }
         val boxes = if (result.frameWidth > 0 && result.frameHeight > 0) {
@@ -487,16 +494,14 @@ class CameraEngine(
             makeRoomThenRecord(required)
             return
         }
-        segmentHadMotion = false
-        segmentHadFace = false
-
         val settings = preferences.settingsFlow.value
         val enableAudio = settings.recordAudio && PermissionHelper.hasAudioPermission(context)
         val segmentMaxSeconds = settings.segmentDurationMinutes * 60L
 
         val nextFile = segmentedRecorder.createNextRecordingFile()
-        currentSegmentFile = nextFile
-        segmentStartTime = System.currentTimeMillis()
+        val segment = Segment(nextFile, System.currentTimeMillis())
+        currentSegment = segment
+        _engineState.update { it.copy(isSavingClip = ClipPolicy.effectiveMode(settings) == RecordMode.CONTINUOUS) }
 
         val outputOptions = FileOutputOptions.Builder(nextFile).build()
         var pendingRecording = capture.output.prepareRecording(context, outputOptions)
@@ -517,9 +522,12 @@ class CameraEngine(
                     val durationSeconds = event.recordingStats.recordedDurationNanos / 1_000_000_000L
                     _engineState.update { it.copy(currentRecordingSeconds = durationSeconds) }
 
-                    // CHUNK SPLITTING: If current segment has reached configured duration, stop it to rollover
-                    if (isContinuousRecordingActive && durationSeconds >= segmentMaxSeconds) {
-                        Log.d(tag, "Segment reached $durationSeconds seconds (target: $segmentMaxSeconds s). Rolling over...")
+                    val mode = ClipPolicy.effectiveMode(preferences.settingsFlow.value)
+                    val now = System.currentTimeMillis()
+                    if (isContinuousRecordingActive &&
+                        ClipPolicy.shouldRollOver(mode, segment, durationSeconds, segmentMaxSeconds, now)
+                    ) {
+                        Log.d(tag, "Segment ends after $durationSeconds s (activity=${segment.hadActivity})")
                         try {
                             recordingHandle?.stop()
                         } catch (e: Exception) {
@@ -528,7 +536,8 @@ class CameraEngine(
                     }
                 }
                 is VideoRecordEvent.Finalize -> {
-                    val durationSec = (System.currentTimeMillis() - segmentStartTime) / 1000L
+                    val durationSec = (System.currentTimeMillis() - segment.startedAtMs) / 1000L
+                    segment.durationSeconds = durationSec
                     if (event.hasError()) Log.e(tag, "Video recording ended with error ${event.error}")
                     if (event.error == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE) {
                         // The next start checks space and frees it, or waits and raises an alert.
@@ -537,19 +546,15 @@ class CameraEngine(
                     // Errors such as SOURCE_INACTIVE (camera re-bound or taken by another app)
                     // still leave a playable file; onSegmentCompleted skips empty/missing ones.
                     Log.d(tag, "Recording segment finalized: ${nextFile.name} ($durationSec s, error=${event.hasError()})")
-                    segmentedRecorder.onSegmentCompleted(
-                        file = nextFile,
-                        durationSeconds = durationSec,
-                        hasMotion = segmentHadMotion,
-                        hasFace = segmentHadFace
-                    )
+                    keepOrDiscard(segment)
                     val failedFast = event.hasError() && durationSec < MIN_HEALTHY_SEGMENT_SECONDS
 
                     // Only clear activeRecording if it hasn't been superseded
                     if (activeRecording == recordingHandle) {
                         activeRecording = null
                     }
-                    _engineState.update { it.copy(isRecording = false, isRecordingAudio = false, currentRecordingSeconds = 0L) }
+                    if (currentSegment === segment) currentSegment = null
+                    _engineState.update { it.copy(isRecording = false, isSavingClip = false, isRecordingAudio = false, currentRecordingSeconds = 0L) }
 
                     // Camera/quality/thermal changes wait for a segment boundary
                     rebindIfPending()
@@ -575,6 +580,15 @@ class CameraEngine(
         }
         recordingHandle = newRecording
         activeRecording = newRecording
+    }
+
+    private fun keepOrDiscard(segment: Segment<File>) {
+        val decision = idleHold.onFinished(segment, ClipPolicy.effectiveMode(preferences.settingsFlow.value))
+        decision.save.forEach {
+            segmentedRecorder.onSegmentCompleted(it.file, it.durationSeconds, it.hadMotion, it.hadFace, it.startedAtMs)
+        }
+        decision.discard.forEach { segmentedRecorder.discard(it.file) }
+        if (!isContinuousRecordingActive) idleHold.flush()?.let { segmentedRecorder.discard(it.file) }
     }
 
     private fun makeRoomThenRecord(required: Long) {

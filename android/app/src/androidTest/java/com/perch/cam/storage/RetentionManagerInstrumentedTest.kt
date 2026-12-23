@@ -41,6 +41,8 @@ private class InMemoryRecordingDao : RecordingDao {
     override suspend fun getLocalRecordings() = rows.value.filter { it.localAvailable }.sortedBy { it.createdAtTimestamp }
     override suspend fun countByStatus(status: UploadStatus) = rows.value.count { it.uploadStatus == status }
     override suspend fun getRecordingById(id: Long) = rows.value.firstOrNull { it.id == id }
+    override suspend fun recordingsBetween(from: Long, to: Long) = error("not used by retention")
+    override suspend fun forgetDriveCopies(existingIds: Set<String>, uploadedBefore: Long) = error("not used by retention")
     override suspend fun insertRecording(item: RecordingItem) = add(item).id
     override suspend fun updateRecording(item: RecordingItem) = change(item.id) { item }
     override suspend fun updateUploadStatus(id: Long, status: UploadStatus, driveId: String?) =

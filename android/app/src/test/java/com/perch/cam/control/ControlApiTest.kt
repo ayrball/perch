@@ -3,7 +3,13 @@ package com.perch.cam.control
 import com.perch.cam.camera.FaceBox
 import com.perch.cam.data.AlertEvent
 import com.perch.cam.data.AlertType
+import com.perch.cam.data.PerchSettings
+import com.perch.cam.data.RecordMode
+import com.perch.cam.data.RecordingItem
 import com.perch.cam.data.VideoQuality
+import com.perch.cam.streaming.BadOfferException
+import com.perch.cam.streaming.TooManyViewersException
+import com.perch.cam.streaming.WhepAnswer
 import com.perch.cam.util.MiniJson
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -24,6 +30,13 @@ class FakeBackend : ControlBackend {
 
     override suspend fun status() = StatusSnapshot(
         deviceName = "Test Phone",
+        cameraId = "cam-1",
+        cameraName = "Porch",
+        hosts = listOf("192.168.1.5", "100.101.1.2"),
+        recordMode = "MOTION",
+        savingClip = false,
+        lastClipAt = null,
+        viewers = 0,
         timestamp = 1_700_000_000_000,
         recording = true,
         recordingSeconds = 252,
@@ -43,10 +56,24 @@ class FakeBackend : ControlBackend {
         backup = BackupInfo("connected", "me@example.com", true, 15, 2, 40, 4_200_000_000, null)
     )
 
-    override suspend fun events(limit: Int): List<AlertEvent> {
+    var eventList = listOf(AlertEvent(id = 7, type = AlertType.MOTION, title = "Motion Detected", description = "d", timestamp = 5))
+    var clipList = emptyList<RecordingItem>()
+    var perchSettings = PerchSettings(cameraName = "Porch", controlToken = "secret", googleDriveAccount = "me@example.com")
+    var openLiveResult: () -> WhepAnswer = { WhepAnswer("s1", "v=0 answer") }
+    val closedSessions = mutableListOf<String>()
+
+    override suspend fun events(limit: Int, from: Long, to: Long): List<AlertEvent> {
         lastEventLimit = limit
-        return listOf(AlertEvent(id = 7, type = AlertType.MOTION, title = "Motion Detected", description = "d", timestamp = 5))
+        return eventList.filter { it.timestamp in from until to }
     }
+    override suspend fun event(id: Long) = eventList.firstOrNull { it.id == id }
+    override suspend fun clips(from: Long, to: Long) = clipList
+    override suspend fun clip(id: Long) = clipList.firstOrNull { it.id == id }
+    override fun currentClipStart(): Long? = null
+    override fun settings() = RemoteSettings.from(perchSettings)
+    override fun updateSettings(change: RemoteSettingsChange) { perchSettings = change.applyTo(perchSettings) }
+    override suspend fun openLive(offerSdp: String) = openLiveResult()
+    override suspend fun closeLive(sessionId: String) = (sessionId == "s1").also { if (it) closedSessions.add(sessionId) }
 
     override fun setFlashlight(on: Boolean?): Boolean {
         if (!flashlightSupported) return false
@@ -211,5 +238,88 @@ class AuthThrottleTest {
         throttle.recordSuccess("a")
         throttle.recordFailure("a", 10)
         assertFalse(throttle.isBlocked("a", 20))
+    }
+}
+
+class LiveClipAndSettingsRoutesTest {
+
+    private val backend = FakeBackend()
+    private val api = ControlApi(backend) { "t" }
+
+    private fun call(method: String, path: String, body: String = "", auth: String? = "Bearer t") = runBlocking {
+        api.handle(ControlApi.Request(method, path, emptyMap(), auth?.let { mapOf("authorization" to it) } ?: emptyMap(), body))
+    }
+
+    @Test
+    fun liveVideoAnswersWithTheSessionAddress() {
+        val r = call("POST", "/api/whep", "v=0 offer")
+        assertEquals(201, r.status)
+        assertEquals("application/sdp", r.contentType)
+        assertEquals(listOf("Location: /api/whep/s1"), r.headers)
+        assertEquals(200, call("DELETE", "/api/whep/s1").status)
+        assertEquals(listOf("s1"), backend.closedSessions)
+        assertEquals(404, call("DELETE", "/api/whep/other").status)
+    }
+
+    @Test
+    fun liveVideoReportsBadOffersAndFullCameras() {
+        assertEquals(400, call("POST", "/api/whep", "hello").status)
+        backend.openLiveResult = { throw BadOfferException("x") }
+        assertEquals(400, call("POST", "/api/whep", "v=0").status)
+        backend.openLiveResult = { throw TooManyViewersException() }
+        assertEquals(503, call("POST", "/api/whep", "v=0").status)
+    }
+
+    @Test
+    fun everyNewRouteNeedsTheToken() {
+        for ((m, p) in listOf(
+            "POST" to "/api/whep", "DELETE" to "/api/whep/s1", "GET" to "/api/settings", "POST" to "/api/settings",
+            "GET" to "/api/events/7/snapshot", "GET" to "/api/clips/1/video"
+        )) assertEquals("$m $p", 401, call(m, p, "v=0", auth = null).status)
+        assertTrue(backend.closedSessions.isEmpty())
+    }
+
+    @Test
+    fun remoteSettingsNeverContainSecrets() {
+        val body = call("GET", "/api/settings").body
+        assertFalse(body.contains("secret"))
+        assertFalse(body.contains("me@example.com"))
+    }
+
+    @Test
+    fun remoteSettingsChangeOnlyWhatWasSent() {
+        assertEquals(200, call("POST", "/api/settings", """{"recordMode":"CONTINUOUS","driveKeepDays":30}""").status)
+        assertEquals(RecordMode.CONTINUOUS, backend.perchSettings.recordMode)
+        assertEquals(30, backend.perchSettings.driveKeepDays)
+        assertEquals("Porch", backend.perchSettings.cameraName)
+        assertEquals("secret", backend.perchSettings.controlToken)
+    }
+
+    @Test
+    fun aBadSettingChangesNothing() {
+        val before = backend.perchSettings
+        for (bad in listOf(
+            """{"driveKeepDays":-1}""", """{"driveKeepDays":"7"}""", """{"motionSensitivity":2}""", """{"cameraName":"  "}""",
+            """{"recordMode":"OFF"}""", """{"controlToken":"x"}""", """{"cameraName":"Ok","recordMode":null}"""
+        )) assertEquals(bad, 400, call("POST", "/api/settings", bad).status)
+        assertEquals(before, backend.perchSettings)
+    }
+
+    @Test
+    fun eventsSayWhereTheirClipIs() {
+        backend.eventList = listOf(AlertEvent(id = 1, type = AlertType.MOTION, title = "", description = "", timestamp = 50_000))
+        backend.clipList = listOf(RecordingItem(id = 9, filePath = "/private/path.mp4", fileName = "a", durationSeconds = 20, fileSizeBytes = 5, startedAtTimestamp = 45_000))
+        val body = call("GET", "/api/events").body
+        assertTrue(body, body.contains(""""clipState":"ready","clipId":9"""))
+        assertFalse("file paths stay on the phone", body.contains("/private"))
+    }
+
+    @Test
+    fun aMissingFileIsNotFound() {
+        backend.clipList = listOf(RecordingItem(id = 9, filePath = "/nope.mp4", fileName = "a", durationSeconds = 20, fileSizeBytes = 5))
+        assertEquals(404, call("GET", "/api/clips/9/video").status)
+        assertEquals(404, call("GET", "/api/clips/8/video").status)
+        assertEquals(404, call("GET", "/api/clips/..%2F9/video").status)
+        assertEquals(404, call("GET", "/api/events/7/snapshot").status)
     }
 }

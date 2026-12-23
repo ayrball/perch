@@ -28,7 +28,8 @@ class ControlServerTest {
             ControlApi(backend) { token },
             port,
             AuthThrottle(maxFailures = 3, windowMs = 60_000),
-            clock = { now }
+            clock = { now },
+            pages = { path -> if (path == "/") PageAsset("<html>".toByteArray(), "text/html") else null }
         )
         assertTrue(server.start())
     }
@@ -173,5 +174,66 @@ class ControlServerTest {
     fun stopsListening() {
         server.stop()
         assertNotNull(runCatching { Socket("127.0.0.1", port).close() }.exceptionOrNull())
+    }
+
+    private fun serveClip(bytes: ByteArray): java.io.File {
+        val file = java.io.File.createTempFile("perch", ".mp4").apply { deleteOnExit(); writeBytes(bytes) }
+        backend.clipList = listOf(
+            com.perch.cam.data.RecordingItem(id = 1, filePath = file.path, fileName = "c", durationSeconds = 1, fileSizeBytes = bytes.size.toLong())
+        )
+        return file
+    }
+
+    private fun clip(range: String?): HttpURLConnection {
+        val conn = URL("http://127.0.0.1:$port/api/clips/1/video").openConnection() as HttpURLConnection
+        conn.setRequestProperty("Authorization", "Bearer $token")
+        range?.let { conn.setRequestProperty("Range", it) }
+        return conn
+    }
+
+    @Test
+    fun clipsAreSentWholeOrInParts() {
+        val bytes = ByteArray(300_000) { (it % 251).toByte() }
+        serveClip(bytes)
+        clip(null).let {
+            assertEquals(200, it.responseCode)
+            assertEquals("video/mp4", it.contentType)
+            org.junit.Assert.assertArrayEquals(bytes, it.inputStream.readBytes())
+        }
+        clip("bytes=100000-100009").let {
+            assertEquals(206, it.responseCode)
+            assertEquals("bytes 100000-100009/300000", it.getHeaderField("Content-Range"))
+            org.junit.Assert.assertArrayEquals(bytes.copyOfRange(100_000, 100_010), it.inputStream.readBytes())
+        }
+        assertEquals(416, clip("bytes=300000-").responseCode)
+    }
+
+    @Test
+    fun slowDownloadsDoNotBlockTheApi() {
+        serveClip(ByteArray(20_000_000))
+        val slow = List(8) {
+            Socket("127.0.0.1", port).apply {
+                getOutputStream().write("GET /api/clips/1/video HTTP/1.1\r\nAuthorization: Bearer $token\r\n\r\n".toByteArray())
+            }
+        }
+        Thread.sleep(300)
+        assertEquals(200, request("GET", "/api/status").first)
+        slow.forEach { it.close() }
+    }
+
+    @Test
+    fun theViewerPageLoadsWithoutATokenButNothingElseDoes() {
+        val (status, conn) = request("GET", "/", auth = null)
+        assertEquals(200, status)
+        assertEquals("<html>", conn.text())
+        assertEquals(404, request("GET", "/../secrets", auth = null).first)
+        assertEquals(401, request("GET", "/api/status", auth = null).first)
+    }
+
+    @Test
+    fun onlyTheLiveOfferMayBeLarge() {
+        val big = "v=0" + "x".repeat(20_000)
+        assertEquals(201, request("POST", "/api/whep", big).first)
+        assertEquals(413, request("POST", "/api/siren", big).first)
     }
 }

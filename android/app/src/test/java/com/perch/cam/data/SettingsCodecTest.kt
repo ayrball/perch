@@ -35,12 +35,20 @@ class SettingsCodecTest {
 
     /** Every field differs from its default, so a field the codec forgets cannot round-trip. */
     private val everythingChanged = PerchSettings(
+        role = PhoneRole.VIEWER,
+        cameraId = "cam-1",
+        cameraName = "Porch",
+        viewerMode = ViewerMode.DAY,
+        recordMode = RecordMode.CONTINUOUS,
+        driveKeepDays = 30,
+        driveMaxGb = 50,
+        alertsPeopleOnly = false,
         continuousRecording = false,
         recordAudio = true,
         videoQuality = VideoQuality.UHD,
         segmentDurationMinutes = 2,
         maxStorageGb = 32,
-        deleteAfterUpload = false,
+        deleteAfterUpload = true,
         googleDriveConnected = true,
         googleDriveAccount = "me@example.com",
         autoUpload = false,
@@ -82,6 +90,15 @@ class SettingsCodecTest {
     @Test
     fun anEmptyStoreGivesTheDefaults() {
         assertEquals(PerchSettings(), SettingsCodec.decode(MapStore(), cipher))
+    }
+
+    @Test
+    fun anInstallFromBeforeRolesStaysACameraAndLosesNothing() {
+        val s = SettingsCodec.decode(MapStore(mutableMapOf("drive_account" to "me@example.com")), cipher)
+        assertEquals(PhoneRole.CAMERA, s.role)
+        assertEquals(RecordMode.CONTINUOUS, s.recordMode)
+        assertEquals("no Drive clip may be deleted without a choice", 0, s.driveKeepDays)
+        assertEquals(0, s.driveMaxGb)
     }
 
     @Test

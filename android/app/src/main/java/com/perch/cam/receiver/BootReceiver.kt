@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import com.perch.cam.data.PerchPreferences
+import com.perch.cam.data.PhoneRole
 import com.perch.cam.service.RecordingService
 import com.perch.cam.util.PermissionHelper
 
@@ -18,6 +19,7 @@ class BootReceiver : BroadcastReceiver() {
         val decision = BootPolicy.decide(
             action = intent.action,
             autoStartOnBoot = settings.autoStartOnBoot,
+            isCamera = settings.role == PhoneRole.CAMERA,
             continuousRecording = settings.continuousRecording,
             hasCameraPermission = PermissionHelper.hasCameraPermission(context),
             sdkInt = Build.VERSION.SDK_INT

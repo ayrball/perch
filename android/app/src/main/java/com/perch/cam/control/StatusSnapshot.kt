@@ -22,6 +22,14 @@ data class BackupInfo(
 /** Everything `GET /api/status` reports. See docs/CONTROL_API.md for the wire format. */
 data class StatusSnapshot(
     val deviceName: String,
+    val cameraId: String,
+    val cameraName: String,
+    /** Every address this phone has now, so a paired viewer keeps up when one changes. */
+    val hosts: List<String>,
+    val recordMode: String,
+    val savingClip: Boolean,
+    val lastClipAt: Long?,
+    val viewers: Int,
     val timestamp: Long,
     val recording: Boolean,
     val recordingSeconds: Long,
@@ -42,6 +50,13 @@ data class StatusSnapshot(
 ) {
     fun toJsonMap(): Map<String, Any?> = linkedMapOf(
         "deviceName" to deviceName,
+        "cameraId" to cameraId,
+        "cameraName" to cameraName,
+        "hosts" to hosts,
+        "recordMode" to recordMode,
+        "savingClip" to savingClip,
+        "lastClipAt" to lastClipAt,
+        "viewers" to viewers,
         "timestamp" to timestamp,
         "recording" to recording,
         "recordingSeconds" to recordingSeconds,
@@ -86,5 +101,6 @@ fun AlertEvent.toJsonMap(): Map<String, Any?> = linkedMapOf(
     "description" to description,
     "timestamp" to timestamp,
     "faceCount" to faceCount,
-    "confidence" to confidence
+    "confidence" to confidence,
+    "hasSnapshot" to (snapshotPath != null)
 )
