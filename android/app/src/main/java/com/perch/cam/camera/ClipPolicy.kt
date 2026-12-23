@@ -37,6 +37,8 @@ object ClipPolicy {
     const val QUIET_MS = 10_000L
     /** Activity this soon after a file starts means the previous file shows the beginning. */
     const val PREROLL_MS = 5_000L
+    /** Files further apart than this do not show one event. */
+    const val MAX_GAP_MS = 10_000L
 
     /** Without any detector there is nothing to trigger a clip, so everything is kept. */
     fun effectiveMode(s: PerchSettings): RecordMode =
@@ -64,7 +66,8 @@ class IdleHold<F> {
         if (previous != null) {
             val first = segment.firstActivityMs
             val showsTheStart = first != null && first - segment.startedAtMs <= ClipPolicy.PREROLL_MS
-            (if (showsTheStart || mode == RecordMode.CONTINUOUS) save else discard).add(previous)
+            val follows = segment.startedAtMs - (previous.startedAtMs + previous.durationSeconds * 1000) <= ClipPolicy.MAX_GAP_MS
+            (if (follows && (showsTheStart || mode == RecordMode.CONTINUOUS)) save else discard).add(previous)
         }
         if (segment.hadActivity || mode == RecordMode.CONTINUOUS) save.add(segment) else held = segment
         return Decision(save, discard)

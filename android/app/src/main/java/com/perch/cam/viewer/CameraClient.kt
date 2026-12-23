@@ -15,6 +15,7 @@ import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 
 /** The camera answered, but not with success. */
 class CameraHttpException(val status: Int, message: String) : IOException(message)
@@ -25,8 +26,16 @@ class CameraHttpException(val status: Int, message: String) : IOException(messag
  */
 class CameraClient(private val connectTimeoutMs: Int = 3_000, private val camera: () -> PairedCamera) {
 
+    private class Refusal(val token: String, val untilNs: Long)
+
     @Volatile
     private var host: String? = null
+
+    /**
+     * Addresses that refused our code. The camera blocks an address after 5 wrong codes in a
+     * minute, so nothing here asks again until the wait is over or the camera is scanned again.
+     */
+    private val refusals = ConcurrentHashMap<String, Refusal>()
 
     val token: String get() = camera().token
 
@@ -189,8 +198,12 @@ class CameraClient(private val connectTimeoutMs: Int = 3_000, private val camera
             }
         }
 
-    private fun open(host: String, method: String, path: String): HttpURLConnection =
-        (URL(address(host, path)).openConnection() as HttpURLConnection).apply {
+    private fun open(host: String, method: String, path: String): HttpURLConnection {
+        val token = token
+        refusals[host]?.let { r ->
+            if (r.token == token && System.nanoTime() - r.untilNs < 0) throw CameraHttpException(401, "The camera has a new code")
+        }
+        return (URL(address(host, path)).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = connectTimeoutMs
             readTimeout = READ_TIMEOUT_MS
@@ -198,6 +211,7 @@ class CameraClient(private val connectTimeoutMs: Int = 3_000, private val camera
             useCaches = false
             setRequestProperty("Authorization", "Bearer $token")
         }
+    }
 
     private fun read(conn: HttpURLConnection): String {
         failOnError(conn)
@@ -206,7 +220,16 @@ class CameraClient(private val connectTimeoutMs: Int = 3_000, private val camera
 
     private fun failOnError(conn: HttpURLConnection) {
         val status = conn.responseCode
-        if (status in 200..299) return
+        val host = conn.url.host
+        if (status in 200..299) {
+            refusals.remove(host)
+            return
+        }
+        val refused = status == 401 || (status == 429 && refusals[host]?.token == token)
+        if (refused) {
+            refusals[host] = Refusal(token, System.nanoTime() + REFUSED_WAIT_NS)
+            throw CameraHttpException(401, "The camera has a new code")
+        }
         val message = conn.errorStream?.bufferedReader()?.use { it.readText() }
             ?.let(MiniJson::parseObject)?.get("error") as? String
         throw CameraHttpException(status, message ?: "The camera answered with error $status")
@@ -214,6 +237,7 @@ class CameraClient(private val connectTimeoutMs: Int = 3_000, private val camera
 
     private companion object {
         const val READ_TIMEOUT_MS = 8_000
+        const val REFUSED_WAIT_NS = 60_000_000_000L
         const val PAGE_SIZE = 500
         const val MAX_PAGES = 12
     }

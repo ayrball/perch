@@ -1,11 +1,14 @@
 package com.perch.cam.ui
 
+import android.content.res.Configuration
 import android.view.ViewGroup
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -28,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -81,10 +85,12 @@ fun CameraPhoneScreen(
     TopBar(s.cameraName.ifBlank { "Camera" }, null) {
         IconButton(onSettings) { Icon(Icons.Outlined.Settings, "Settings") }
     }
-    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-        Box(Modifier.fillMaxWidth().aspectRatio(4f / 3f).background(Color(0xFF111111)), contentAlignment = Alignment.Center) {
+    val picture: @Composable (Modifier) -> Unit = { m ->
+        Box(m.background(Color(0xFF111111)), contentAlignment = Alignment.Center) {
             if (service != null) Preview(service.cameraEngine) else Text(if (stopped || !hasCamera) "Camera off" else "Starting", color = Color(0xFFB5B5B5))
         }
+    }
+    val rows: @Composable () -> Unit = {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
             Text(
                 when {
@@ -119,21 +125,38 @@ fun CameraPhoneScreen(
             onClick = onSettings
         )
         Line()
-        ValueRow(
+        if (service != null) ValueRow(
             "Battery",
-            if (service == null) "" else "${battery.levelPercentage}%${if (battery.isPluggedIn) "" else ", not charging"}, " +
+            "${battery.levelPercentage}%${if (battery.isPluggedIn) "" else ", not charging"}, " +
                 (if (battery.isOverheating) "too hot, " else "") + "${battery.temperatureCelsius.roundToInt()} °C"
         )
-        Line()
+        if (service != null) Line()
         ValueRow("Add a viewer", if (viewers == 0) "Show code" else "$viewers watching", onClick = onAddViewer)
         Line()
     }
-    Box(Modifier.fillMaxWidth().padding(16.dp)) {
-        when {
-            !hasCamera -> MainButton("Allow camera", Modifier.fillMaxWidth(), onClick = onAllowCamera)
-            stopped -> MainButton("Start recording", Modifier.fillMaxWidth(), onClick = onStart)
-            else -> QuietButton("Stop recording", Modifier.fillMaxWidth()) { askStop = true }
+    val button: @Composable () -> Unit = {
+        Box(Modifier.fillMaxWidth().padding(16.dp)) {
+            when {
+                !hasCamera -> MainButton("Allow camera", Modifier.fillMaxWidth(), onClick = onAllowCamera)
+                stopped -> MainButton("Start recording", Modifier.fillMaxWidth(), onClick = onStart)
+                else -> QuietButton("Stop recording", Modifier.fillMaxWidth()) { askStop = true }
+            }
         }
+    }
+    if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+        Row(Modifier.weight(1f)) {
+            picture(Modifier.weight(1f).fillMaxHeight())
+            Column(Modifier.weight(1f)) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { rows() }
+                button()
+            }
+        }
+    } else {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            picture(Modifier.fillMaxWidth().aspectRatio(4f / 3f))
+            rows()
+        }
+        button()
     }
     if (askStop) Confirm(
         "Stop recording?", "Nothing is recorded and nobody can watch until you start it again.", "Stop", { askStop = false }, onStop

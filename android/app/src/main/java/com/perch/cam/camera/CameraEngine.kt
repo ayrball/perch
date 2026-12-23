@@ -553,8 +553,11 @@ class CameraEngine(
                     if (activeRecording == recordingHandle) {
                         activeRecording = null
                     }
-                    if (currentSegment === segment) currentSegment = null
-                    _engineState.update { it.copy(isRecording = false, isSavingClip = false, isRecordingAudio = false, currentRecordingSeconds = 0L) }
+                    // After a forced re-bind the next file is already recording.
+                    if (currentSegment === segment || currentSegment == null) {
+                        currentSegment = null
+                        _engineState.update { it.copy(isRecording = false, isSavingClip = false, isRecordingAudio = false, currentRecordingSeconds = 0L) }
+                    }
 
                     // Camera/quality/thermal changes wait for a segment boundary
                     rebindIfPending()
@@ -588,7 +591,11 @@ class CameraEngine(
             segmentedRecorder.onSegmentCompleted(it.file, it.durationSeconds, it.hadMotion, it.hadFace, it.startedAtMs)
         }
         decision.discard.forEach { segmentedRecorder.discard(it.file) }
-        if (!isContinuousRecordingActive) idleHold.flush()?.let { segmentedRecorder.discard(it.file) }
+        if (!isContinuousRecordingActive) discardHeld()
+    }
+
+    private fun discardHeld() {
+        idleHold.flush()?.let { segmentedRecorder.discard(it.file) }
     }
 
     private fun makeRoomThenRecord(required: Long) {
@@ -617,6 +624,7 @@ class CameraEngine(
 
     fun stopRecording() {
         isContinuousRecordingActive = false
+        if (activeRecording == null) discardHeld() // otherwise the last file decides, when it is finalized
         try {
             activeRecording?.stop()
         } catch (e: Exception) {

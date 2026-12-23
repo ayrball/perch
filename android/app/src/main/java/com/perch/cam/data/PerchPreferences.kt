@@ -94,7 +94,11 @@ object SettingsCodec {
     /** Keys whose values are secrets and are stored encrypted. */
     val SECRET_KEYS = setOf("stream_bearer_token", "control_token")
 
-    fun decode(store: SettingsStore, cipher: SecretCipher): PerchSettings {
+    /** Nothing has been saved by a build that knows roles: a new install, or one from before roles. */
+    fun isFirstRunWithRoles(store: SettingsStore) = store.getString("role", "").isEmpty()
+
+    /** [usedBefore]: an earlier build ran on this phone, even if it never saved a setting. */
+    fun decode(store: SettingsStore, cipher: SecretCipher, usedBefore: Boolean = false): PerchSettings {
         val d = PerchSettings()
         // Early builds shipped a placeholder account that was never really signed in.
         val storedAccount = store.getString("drive_account", d.googleDriveAccount)
@@ -102,8 +106,9 @@ object SettingsCodec {
         fun secret(key: String) = cipher.decrypt(store.getString(key, ""))
         // An install from before roles existed was always a camera. It keeps recording
         // everything, and Perch deletes none of its Drive clips, until the user chooses otherwise.
-        val oldInstall = store.getString("role", "").isEmpty() &&
-            (account.isNotEmpty() || store.getString("control_token", "").isNotEmpty())
+        // Every build saves all settings at once, so any one key shows that settings were saved.
+        val oldInstall = isFirstRunWithRoles(store) &&
+            (usedBefore || account.isNotEmpty() || store.getString("video_quality", "").isNotEmpty())
         val oldKeepsAll = account.isNotEmpty() && store.getInt("drive_keep_days", -1) == -1
         return PerchSettings(
             role = enumOrDefault(store.getString("role", ""), if (oldInstall) PhoneRole.CAMERA else d.role),
@@ -199,6 +204,8 @@ private class SharedPrefsStore(private val prefs: SharedPreferences) : SettingsS
 
 class PerchPreferences(context: Context) {
 
+    private val appContext = context.applicationContext
+
     private val store: SettingsStore = SharedPrefsStore(
         context.applicationContext.getSharedPreferences("perch_settings", Context.MODE_PRIVATE)
     )
@@ -222,12 +229,19 @@ class PerchPreferences(context: Context) {
 
     private fun getOrCreateFlow(): MutableStateFlow<PerchSettings> {
         return sharedSettingsFlow ?: synchronized(lock) {
-            sharedSettingsFlow ?: MutableStateFlow(SettingsCodec.decode(store, cipher)).also {
-                sharedSettingsFlow = it
-                // Tokens saved in plaintext by an older build are encrypted right away.
-                if (SettingsCodec.hasPlaintextSecrets(store, cipher)) SettingsCodec.encode(it.value, store, cipher)
-            }
+            sharedSettingsFlow ?: MutableStateFlow(load()).also { sharedSettingsFlow = it }
         }
+    }
+
+    private fun load(): PerchSettings {
+        val firstRun = SettingsCodec.isFirstRunWithRoles(store)
+        // Saved at once below, so a database made later by this build is not taken for an old one.
+        val usedBefore = firstRun && appContext.getDatabasePath(DATABASE_NAME).exists()
+        var s = SettingsCodec.decode(store, cipher, usedBefore)
+        if (s.role == PhoneRole.CAMERA && s.cameraId.isBlank()) s = s.copy(cameraId = UUID.randomUUID().toString())
+        // Tokens saved in plaintext by an older build are encrypted right away.
+        if (firstRun || SettingsCodec.hasPlaintextSecrets(store, cipher)) SettingsCodec.encode(s, store, cipher)
+        return s
     }
 
     fun updateSettings(update: (PerchSettings) -> PerchSettings) {

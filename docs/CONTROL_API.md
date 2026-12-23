@@ -1,6 +1,6 @@
 # 🎛️ Camera Phone API
 
-A camera phone serves this HTTP API and the viewer web page itself, on port 8080. It is on while the phone is a camera. No other computer or server is needed.
+A camera phone serves this HTTP API and the viewer web page itself, on port 8080. It is on while the phone is a camera. (After an update from a version without viewers it stays off until you tap **Add a viewer** or **Clips** once.) No other computer or server is needed.
 
 Open `http://<phone-ip>:8080` in a browser for the web viewer, or pair the Perch app on another phone.
 

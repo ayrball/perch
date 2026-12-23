@@ -102,6 +102,21 @@ class SettingsCodecTest {
     }
 
     @Test
+    fun anOldInstallWithoutDriveStaysACameraToo() {
+        val saved = SettingsCodec.decode(MapStore(mutableMapOf("video_quality" to "720p", "continuous_recording" to true)), cipher)
+        assertEquals(PhoneRole.CAMERA, saved.role)
+        assertEquals("a phone that never saved a setting", PhoneRole.CAMERA, SettingsCodec.decode(MapStore(), cipher, usedBefore = true).role)
+        assertEquals("a new install asks first", PhoneRole.UNSET, SettingsCodec.decode(MapStore(), cipher).role)
+    }
+
+    @Test
+    fun aNewInstallThatWasOpenedButNotSetUpDoesNotBecomeACamera() {
+        val store = MapStore()
+        SettingsCodec.encode(SettingsCodec.decode(store, cipher), store, cipher)
+        assertEquals(PhoneRole.UNSET, SettingsCodec.decode(store, cipher, usedBefore = true).role)
+    }
+
+    @Test
     fun audioIsOffByDefault() {
         assertFalse(PerchSettings().recordAudio)
     }

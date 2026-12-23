@@ -44,6 +44,7 @@ class DriveApiHelper(private val context: Context) {
 
     companion object {
         const val FOLDER_NAME = "Perch Recordings"
+        private const val CAMERA_ID = "cameraId"
         private const val FOLDER_MIME = "application/vnd.google-apps.folder"
         private val QUOTA_REASONS = setOf("storageQuotaExceeded", "quotaExceeded", "teamDriveFileLimitExceeded")
 
@@ -95,7 +96,7 @@ class DriveApiHelper(private val context: Context) {
             // Several cameras can share the folder, so the name says which one this is.
             name = if (cameraName.isBlank()) localFile.name else "$cameraName ${localFile.name.removePrefix("PERCH_")}"
             parents = listOf(folderId)
-            appProperties = mapOf("cameraId" to cameraId)
+            appProperties = mapOf(CAMERA_ID to cameraId)
         }
         val uploaded = service.files().create(metadata, FileContent("video/mp4", localFile))
             .setFields("id")
@@ -115,11 +116,11 @@ class DriveApiHelper(private val context: Context) {
                 .setSpaces("drive")
                 .setPageSize(1000)
                 .setPageToken(page)
-                .setFields("nextPageToken, files(id, size, createdTime)")
+                .setFields("nextPageToken, files(id, size, createdTime, appProperties)")
                 .execute()
             result.files.orEmpty().forEach { f ->
                 val created = f.createdTime?.value ?: return@forEach
-                clips.add(DriveClip(f.id, f.getSize() ?: 0L, created))
+                clips.add(DriveClip(f.id, f.getSize() ?: 0L, created, mayDelete = f.appProperties?.containsKey(CAMERA_ID) == true))
             }
             page = result.nextPageToken
         } while (page != null)

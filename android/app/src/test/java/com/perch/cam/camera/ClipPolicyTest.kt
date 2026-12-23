@@ -41,7 +41,7 @@ class ClipPolicyTest {
 class IdleHoldTest {
     private val hold = IdleHold<String>()
     private fun finish(name: String, start: Long, motionAt: Long? = null, mode: RecordMode = RecordMode.MOTION) =
-        hold.onFinished(Segment(name, start).apply { motionAt?.let(::onMotion) }, mode)
+        hold.onFinished(Segment(name, start).apply { durationSeconds = 30; motionAt?.let(::onMotion) }, mode)
             .let { d -> d.save.map { it.file } to d.discard.map { it.file } }
 
     @Test
@@ -61,6 +61,12 @@ class IdleHoldTest {
     fun motionLaterInAFileDoesNotNeedTheOneBefore() {
         finish("a", 0)
         assertEquals(listOf("b") to listOf("a"), finish("b", 30_000, motionAt = 50_000))
+    }
+
+    @Test
+    fun aQuietFileFromLongAgoIsNotTheStartOfTheNextClip() {
+        finish("a", 0)
+        assertEquals(listOf("b") to listOf("a"), finish("b", 7_200_000, motionAt = 7_201_000))
     }
 
     @Test
@@ -85,6 +91,13 @@ class DriveJanitorTest {
     private val now = 100 * day
     private fun clip(id: String, ageDays: Long, size: Long = gb) = DriveClip(id, size, now - ageDays * day)
     private fun ids(c: List<DriveClip>) = c.map { it.id }
+
+    @Test
+    fun neverTouchesClipsFromBeforeCleanUpExisted() {
+        val before = clip("before", 90).copy(mayDelete = false)
+        assertEquals(listOf("old"), ids(DriveJanitor.plan(listOf(before, clip("old", 15)), now, 14, 1)))
+        assertEquals(emptyList<String>(), ids(DriveJanitor.planForFullDrive(listOf(before), gb)))
+    }
 
     @Test
     fun deletesByAge() {

@@ -69,6 +69,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 
 data class DayEvents(val events: List<CameraEvent>, val missing: List<String>)
 
@@ -96,7 +97,6 @@ private suspend fun load(links: List<CameraLink>, day: Day): DayEvents = corouti
 fun ColumnScope.DayView(links: List<CameraLink>, live: Boolean, onOpen: (List<CameraEvent>, CameraEvent) -> Unit) {
     var selectedId by rememberSaveable { mutableStateOf(links.first().id) }
     val selected = links.firstOrNull { it.id == selectedId } ?: links.first()
-    // Days back from today, so the page moves on by itself at midnight.
     var daysBack by rememberSaveable { mutableStateOf(0) }
     val zone = ZoneId.systemDefault()
     var today by remember { mutableStateOf(LocalDate.now(zone)) }
@@ -106,7 +106,10 @@ fun ColumnScope.DayView(links: List<CameraLink>, live: Boolean, onOpen: (List<Ca
 
     WhileVisible(day, links) {
         while (true) {
-            today = LocalDate.now(zone)
+            val date = LocalDate.now(zone)
+            // Today moves on at midnight, but an earlier day on screen stays that day.
+            if (daysBack > 0) daysBack += ChronoUnit.DAYS.between(today, date).toInt()
+            today = date
             loaded = load(links, day)
             delay(if (daysBack == 0 || loaded?.missing?.isNotEmpty() == true) 10_000L else 60_000L)
         }

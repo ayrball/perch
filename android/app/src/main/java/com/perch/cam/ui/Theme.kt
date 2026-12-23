@@ -68,12 +68,16 @@ fun Screen(video: Boolean = false, content: @Composable ColumnScope.() -> Unit) 
     val p = if (video) VideoPalette else if (isSystemInDarkTheme()) DarkPalette else LightPalette
     val view = LocalView.current
     SideEffect {
-        (view.context as? Activity)?.window?.let { w ->
-            WindowCompat.getInsetsController(w, view).run {
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        val bars = {
+            WindowCompat.getInsetsController(window, view).run {
                 isAppearanceLightStatusBars = !p.dark
                 isAppearanceLightNavigationBars = !p.dark
             }
         }
+        bars()
+        // Android sets the icons again itself when dark mode switches while the screen is open.
+        view.post(bars)
     }
     val base = if (p.dark) darkColorScheme() else lightColorScheme()
     val scheme = base.copy(

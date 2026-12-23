@@ -7,6 +7,7 @@ import android.content.Context
 import android.os.Build
 import androidx.work.Configuration
 import com.perch.cam.data.PerchDatabase
+import com.perch.cam.data.PerchPreferences
 
 class PerchApp : Application(), Configuration.Provider {
 
@@ -18,6 +19,7 @@ class PerchApp : Application(), Configuration.Provider {
     }
 
     val database: PerchDatabase by lazy {
+        PerchPreferences(this) // first: it recognises an old install by the database that is already there
         PerchDatabase.getDatabase(this)
     }
 

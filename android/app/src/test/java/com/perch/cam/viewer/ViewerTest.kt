@@ -96,6 +96,22 @@ class CameraClientTest {
     }
 
     @Test
+    fun anOldCodeIsNotTriedUntilTheCameraBlocksThisPhone() = runBlocking {
+        var token = "old-token"
+        val c = CameraClient(connectTimeoutMs = 500) { PairedCamera("cam-1", "x", port, token, listOf("127.0.0.1")) }
+        repeat(10) {
+            try {
+                if (it % 2 == 0) c.status() else c.events(0, 10)
+                fail()
+            } catch (e: CameraHttpException) {
+                assertEquals("still says the code is old, attempt $it", 401, e.status)
+            }
+        }
+        token = "secret-token" // scanned again
+        assertEquals("Porch", c.status().name)
+    }
+
+    @Test
     fun loadsMoreEventsThanOnePage() = runBlocking {
         backend.eventList = (1200L downTo 1L).map { AlertEvent(id = it, type = AlertType.MOTION, title = "", description = "", timestamp = 1_000 + it / 2) }
         assertEquals(1200, client().events(0, 10_000).size)

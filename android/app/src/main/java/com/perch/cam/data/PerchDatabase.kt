@@ -38,7 +38,7 @@ private class NativePerchDatabase(context: Context) : PerchDatabase() {
     override fun alertDao(): AlertDao = alertDaoImpl
 
     private class DatabaseHelper(context: Context) :
-        SQLiteOpenHelper(context, "perch_security.db", null, PerchMigrations.VERSION) {
+        SQLiteOpenHelper(context, DATABASE_NAME, null, PerchMigrations.VERSION) {
 
         override fun onCreate(db: SQLiteDatabase) {
             PerchMigrations.CREATE_STATEMENTS.forEach(db::execSQL)
@@ -52,6 +52,9 @@ private class NativePerchDatabase(context: Context) : PerchDatabase() {
 }
 
 private const val LIST_LIMIT = 1000
+/** A continuous camera can make 1,440 files a day, and events are matched over several days. */
+private const val RANGE_LIMIT = 20_000
+internal const val DATABASE_NAME = "perch_security.db"
 
 private fun Cursor.toRecording() = RecordingItem(
     id = getLong(getColumnIndexOrThrow("id")),
@@ -142,7 +145,7 @@ private class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : Recor
         // Durations are whole seconds, so a clip can be up to one second longer than its row says.
         query(
             "SELECT * FROM recordings WHERE $start < CAST(? AS INTEGER) AND $start + durationSeconds * 1000 + 1000 >= CAST(? AS INTEGER) " +
-                "ORDER BY $start DESC LIMIT $LIST_LIMIT",
+                "ORDER BY $start DESC LIMIT $RANGE_LIMIT",
             to.toString(), from.toString()
         )
     }
