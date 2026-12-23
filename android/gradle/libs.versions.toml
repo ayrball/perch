@@ -16,6 +16,8 @@ materialIconsExtended = "1.7.6"
 navigationCompose = "2.8.5"
 coroutines = "1.9.0"
 desugarJdkLibs = "2.1.4"
+zxing = "3.5.3"
+codeScanner = "16.1.0"
 
 [libraries]
 desugar-jdk-libs = { group = "com.android.tools", name = "desugar_jdk_libs", version.ref = "desugarJdkLibs" }
@@ -53,6 +55,10 @@ androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx"
 play-services-auth = { group = "com.google.android.gms", name = "play-services-auth", version.ref = "playServicesAuth" }
 google-api-client-android = { group = "com.google.api-client", name = "google-api-client-android", version.ref = "googleApiClient" }
 google-api-services-drive = { group = "com.google.apis", name = "google-api-services-drive", version.ref = "googleDriveApi" }
+
+# Pairing by QR code
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
+play-services-code-scanner = { group = "com.google.android.gms", name = "play-services-code-scanner", version.ref = "codeScanner" }
 
 # WebRTC
 stream-webrtc = { group = "io.getstream", name = "stream-webrtc-android", version.ref = "webrtc" }

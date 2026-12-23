@@ -96,6 +96,10 @@ dependencies {
     implementation(libs.google.api.client.android)
     implementation(libs.google.api.services.drive)
 
+    // Pairing: draw the QR code, and scan it with Google's scanner (no camera permission needed)
+    implementation(libs.zxing.core)
+    implementation(libs.play.services.code.scanner)
+
     // WebRTC for Live Streaming
     implementation(libs.stream.webrtc)
 
