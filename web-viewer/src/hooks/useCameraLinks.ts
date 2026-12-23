@@ -48,7 +48,12 @@ export function useCameraLinks(cameras: Camera[], onCamera: (camera: Camera) => 
 
   useEffect(() => {
     const current = links.current
+    const onVisibility = () => {
+      if (!document.hidden) current.forEach(link => link.wake())
+    }
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
       current.forEach(link => link.stop())
       current.clear()
     }

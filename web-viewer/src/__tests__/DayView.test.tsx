@@ -1,12 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { App } from '../App'
-import { RECORDING_POLL_MS } from '../components/ClipView'
+import { MAX_CLIP_BYTES, RECORDING_POLL_MS } from '../components/ClipView'
 import { EVENTS_POLL_MS } from '../hooks/useDayEvents'
 import type { PerchEvent } from '../lib/api'
 import { STATUS_POLL_MS } from '../lib/cameraLink'
 import { saveCameras, saveMode } from '../lib/cameras'
-import { installFakeRtc } from '../test-utils/fakeRtc'
+import { HIDDEN_GRACE_MS } from '../hooks/usePageInUse'
+import { FakePeerConnection, installFakeRtc } from '../test-utils/fakeRtc'
 import { jsonResponse, makeCamera, makeEvent, makeStatus } from '../test-utils/fixtures'
 import { fakeNetwork, fakePhone, trackObjectUrls, type FakePhone } from '../test-utils/network'
 
@@ -135,6 +136,42 @@ describe('Day', () => {
     await openDay()
     expect(rows()).toEqual([expect.stringContaining('Garden')])
     expect(screen.getByText("Front door can't be reached. Some events may be missing.")).toBeDefined()
+  })
+
+  it('does not load the other cameras again when one comes and goes', async () => {
+    await openDay()
+    const { [GARDEN]: garden } = phones
+    delete phones[GARDEN]
+    await wait(STATUS_POLL_MS * 2)
+    phones[GARDEN] = garden
+    await wait(EVENTS_POLL_MS - STATUS_POLL_MS * 2 - 100)
+    expect(count(`GET ${FRONT}/api/events`)).toBe(1)
+    expect(count(`GET ${GARDEN}/api/events`)).toBeGreaterThan(1)
+  })
+
+  it('gives its place at the camera back while the tab is hidden for long', async () => {
+    let hidden = false
+    const spy = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+    const setHidden = (value: boolean) => {
+      hidden = value
+      fireEvent(document, new Event('visibilitychange'))
+    }
+    await openDay()
+    const live = () => FakePeerConnection.instances.filter(pc => !pc.closed).length
+    expect(live()).toBe(1)
+    setHidden(true)
+    await wait(HIDDEN_GRACE_MS - 1000)
+    expect(live()).toBe(1)
+    await wait(1000)
+    expect(live()).toBe(0)
+    network.mockClear()
+    await wait(EVENTS_POLL_MS * 5)
+    expect(network.mock.calls.length).toBeLessThanOrEqual(4)
+    setHidden(false)
+    await wait()
+    await wait()
+    expect(live()).toBe(1)
+    spy.mockRestore()
   })
 
   it('loads photos with the token, a few at a time, once each, and frees them', async () => {
@@ -298,6 +335,24 @@ describe('Clip', () => {
     network.mockClear()
     await wait(RECORDING_POLL_MS * 3)
     expect(network.requests().filter(request => request.endsWith('/api/events'))).toEqual([])
+  })
+
+  it('a list that is older than the answer does not start the clip over', async () => {
+    await openClip({ clipState: 'recording' })
+    phones[FRONT].events = [makeEvent({ id: 7, timestamp: at('2026-12-22T14:00:10'), ...READY })]
+    await wait(RECORDING_POLL_MS)
+    await wait()
+    expect(dialog().getByLabelText('Clip')).toBeDefined()
+    phones[FRONT].events = [makeEvent({ id: 7, timestamp: at('2026-12-22T14:00:10'), clipState: 'recording' })]
+    await wait(EVENTS_POLL_MS)
+    expect(dialog().getByLabelText('Clip')).toBeDefined()
+    expect(count(`GET ${FRONT}/api/clips/12/video`)).toBe(1)
+  })
+
+  it('does not load a clip that is too large for the memory of a browser', async () => {
+    await openClip({ ...READY, clipBytes: MAX_CLIP_BYTES + 1 })
+    expect(dialog().getByText(/too large to play in a browser/)).toBeDefined()
+    expect(count(`GET ${FRONT}/api/clips/12/video`)).toBe(0)
   })
 
   it('drive_only: links to Google Drive', async () => {

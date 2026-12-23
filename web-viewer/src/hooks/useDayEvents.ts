@@ -25,16 +25,32 @@ export function useDayEvents(links: LinkedCamera[], { from, to }: DayRange, isTo
   const linksRef = useRef(links)
   linksRef.current = links
 
+  const loaders = useRef(new Map<string, () => void>())
+  const linkKey = ({ camera, client, whepUrl }: LinkedCamera) => (client ? `${camera.id} ${whepUrl} ${camera.token}` : null)
   // Changes when a camera comes, goes, or answers on another address.
-  const reachable = links.map(({ camera, client, whepUrl }) => `${camera.id} ${client ? whepUrl : ''} ${camera.token}`).join()
+  const reachable = links.map(linkKey).join()
 
+  // Each camera loads by itself, so one with bad Wi-Fi does not start the others over.
   useEffect(() => {
-    const controller = new AbortController()
-    const { signal } = controller
-    const timers = new Set<ReturnType<typeof setTimeout>>()
-
-    for (const { camera, client } of linksRef.current) {
-      if (!client) continue
+    const running = loaders.current
+    const wanted = new Map<string, LinkedCamera>()
+    for (const link of linksRef.current) {
+      const key = linkKey(link)
+      if (key) wanted.set(`${key} ${from} ${to} ${isToday}`, link)
+    }
+    for (const [key, stop] of running) {
+      if (wanted.has(key)) continue
+      stop()
+      running.delete(key)
+    }
+    for (const [key, { camera, client }] of wanted) {
+      if (!client || running.has(key)) continue
+      const controller = new AbortController()
+      const { signal } = controller
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const later = () => {
+        timer = setTimeout(() => (document.hidden ? later() : void load()), EVENTS_POLL_MS)
+      }
       const load = async () => {
         let again = isToday
         try {
@@ -47,21 +63,23 @@ export function useDayEvents(links: LinkedCamera[], { from, to }: DayRange, isTo
           setFailed(all => ({ ...all, [camera.id]: true }))
           again = true
         }
-        if (!again) return
-        const timer = setTimeout(() => {
-          timers.delete(timer)
-          void load()
-        }, EVENTS_POLL_MS)
-        timers.add(timer)
+        if (again) later()
       }
+      running.set(key, () => {
+        controller.abort()
+        clearTimeout(timer)
+      })
       void load()
     }
-
-    return () => {
-      controller.abort()
-      timers.forEach(clearTimeout)
-    }
   }, [reachable, from, to, isToday])
+
+  useEffect(() => {
+    const running = loaders.current
+    return () => {
+      running.forEach(stop => stop())
+      running.clear()
+    }
+  }, [])
 
   const names = links.map(({ camera }) => `${camera.id} ${camera.name}`).join('\n')
   const events = useMemo(

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { usePageInUse } from '../hooks/usePageInUse'
 import { useWhepStream } from '../hooks/useWhepStream'
 import type { LinkedCamera } from '../hooks/useCameraLinks'
 
@@ -25,7 +26,9 @@ interface LiveVideoProps {
 }
 
 export function LiveVideo({ link, fit }: LiveVideoProps) {
-  const { stream, error } = useWhepStream(link.whepUrl, link.camera.token)
+  // A camera serves only a few viewers and gets warm from each, so a forgotten tab gives its place back.
+  const inUse = usePageInUse()
+  const { stream, error } = useWhepStream(inUse ? link.whepUrl : null, link.camera.token)
   const videoRef = useRef<HTMLVideoElement>(null)
 
   useEffect(() => {

@@ -20,6 +20,7 @@ perch1.<base64url of UTF-8 JSON, no padding>
 - After 5 wrong tokens from one address in a minute that address gets `429` until the minute is up.
 - **The pairing code contains the token. Whoever has it can watch live, play every clip and change camera settings.** Treat it like a password. *New code* on the camera phone signs every viewer out.
 - It is plain HTTP on your local network, so somebody who can record that network's traffic can read the token. Live video itself is always encrypted (WebRTC). Tailscale encrypts everything.
+- A viewer sends the token to every saved address and only then checks which camera answered. If your router gives a camera's old address to another device, that device can receive the token. A reserved address in the router avoids this.
 - The viewer page (`/`, `/assets/...`) loads without a token. It holds no data.
 - Do not port-forward it to the internet. Use a VPN (Tailscale/WireGuard) to reach it from outside.
 - The token is encrypted with a key held in the phone's Android Keystore, and app backups are disabled, so a copied settings file does not reveal it.

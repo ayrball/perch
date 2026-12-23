@@ -8,6 +8,10 @@ import { clipFilename, formatBytes, formatClock } from '../lib/format'
 export const RECORDING_POLL_MS = 4000
 /** Playback starts a little before the event, so you see what led to it. */
 const LEAD_SECONDS = 3
+/** The browser holds a whole clip in memory, and a much larger one can crash the tab. */
+export const MAX_CLIP_BYTES = 300 * 1024 * 1024
+
+const tooLarge = (event: PerchEvent) => (event.clipBytes ?? 0) > MAX_CLIP_BYTES
 
 interface ClipViewProps {
   /** Newest first. */
@@ -25,10 +29,18 @@ function useEvent(events: DayEvent[], openKey: string, clientFor: ClipViewProps[
   // Keep showing the event when the list moves on, for example at midnight.
   if (listed) held.current = listed
   const base = held.current
-  const [answer, setAnswer] = useState<{ source: PerchEvent; event: PerchEvent } | null>(null)
+  const [answer, setAnswer] = useState<{ cameraId: string; source: PerchEvent; event: PerchEvent } | null>(null)
   // The list is newer than the answer once this camera's events were loaded again.
   const source = base?.source
-  const event = base && answer && answer.source === source ? { ...base, ...answer.event } : base
+  const cameraId = base?.cameraId ?? ''
+  const current =
+    answer?.source === source ||
+    // A list that left the camera earlier can arrive later. A finished clip never goes back to recording.
+    (answer?.event.id === base?.id &&
+      answer?.cameraId === base?.cameraId &&
+      answer?.event.clipState === 'ready' &&
+      base?.clipState === 'recording')
+  const event = base && answer && current ? { ...base, ...answer.event } : base
   const client = event ? clientFor(event.cameraId) : null
 
   const refresh = useCallback(
@@ -36,12 +48,12 @@ function useEvent(events: DayEvent[], openKey: string, clientFor: ClipViewProps[
       if (!client || !source) return
       try {
         const next = await client.getEvent(source.id, source.timestamp, signal)
-        if (next && !signal?.aborted) setAnswer({ source, event: next })
+        if (next && !signal?.aborted) setAnswer({ cameraId, source, event: next })
       } catch {
         // Asked again later, or by the user.
       }
     },
-    [client, source],
+    [client, cameraId, source],
   )
 
   const recording = event?.clipState === 'recording'
@@ -68,7 +80,7 @@ function useEvent(events: DayEvent[], openKey: string, clientFor: ClipViewProps[
 export function ClipView({ events, openKey, clientFor, onOpen, onClose }: ClipViewProps) {
   const dialog = useDialog<HTMLDivElement>(onClose)
   const { event, client, refresh } = useEvent(events, openKey, clientFor)
-  const clipId = event?.clipState === 'ready' ? event.clipId : null
+  const clipId = event?.clipState === 'ready' && !tooLarge(event) ? event.clipId : null
   const { load, retry } = useClip(client, event?.cameraId ?? '', clipId, () => void refresh())
 
   if (!event) return null
@@ -245,6 +257,9 @@ function ClipNote({ event, online, load, onRetry }: { event: DayEvent; online: b
     case 'none':
       return <p>{event.type === 'SYSTEM' && event.description ? event.description : 'There is no clip of this event.'}</p>
     case 'ready':
+      if (tooLarge(event)) {
+        return <p>This clip is {formatBytes(event.clipBytes ?? 0)}, too large to play in a browser. Watch it in the Perch app on a phone.</p>
+      }
       if (load.state === 'failed') {
         return (
           <>

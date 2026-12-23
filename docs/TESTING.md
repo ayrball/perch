@@ -63,6 +63,10 @@ Android 15 emulator with its simulated room camera. Two installs of the app on o
 | Event list and snapshots | Works |
 | Clip that is still being written | "Still recording", then it plays by itself when finished |
 | Reading the camera's settings from the viewer | Works |
+| Web viewer in headless Chromium, served by the camera app | Pairs with the code from the QR picture, decodes live frames, plays a clip, renames the camera |
+| No motion, then motion | Quiet files are deleted, the one just before the motion is kept |
+| Update from the previous version (nothing connected, no setting changed) | Stays a camera that records everything; asks to resume, because Android does not let an app start the camera after an update |
+| Stop and start, dark mode, landscape | Works |
 
 ## Manual pass on real hardware (the previous version)
 
@@ -87,6 +91,7 @@ Recordings at twice the needed size; a recorder that reported "recording" while 
 
 ## Not covered yet
 - The Wall and Day version on real phones, with real Wi-Fi between them, and over Tailscale.
+- The web viewer in Firefox and Safari, and with several real cameras.
 - Scanning the QR code with a real camera (the emulator pass pasted the code).
 - Snapshot capture, storage-full pause, downtime alert and the microphone opt-in on a real phone.
 - The hardened `docs/mediamtx.yml` against a real MediaMTX server.

@@ -15,6 +15,8 @@ export interface LinkState {
 }
 
 export const STATUS_POLL_MS = 2000
+/** While the page is in the background. */
+export const HIDDEN_POLL_MS = 30_000
 export const SEARCH_TIMEOUT_MS = 3000
 /** The phone blocks an address for a minute after 5 wrong codes, so a refused code is tried rarely. */
 export const REFUSED_PAUSE_MS = 60_000
@@ -28,6 +30,8 @@ class WrongCameraError extends PerchApiError {
     super('A different camera answered.')
   }
 }
+
+const pollDelay = () => (document.hidden ? HIDDEN_POLL_MS : STATUS_POLL_MS)
 
 const baseUrl = (host: string, port: number) => `http://${host}:${port}`
 
@@ -65,6 +69,11 @@ export class CameraLink {
     this.stopped = true
     this.step.abort()
     clearTimeout(this.timer)
+  }
+
+  /** The page is on screen again: what it shows can be old, so ask now. */
+  wake(): void {
+    if (this.state.client) void this.poll()
   }
 
   /** Adopts a changed name or list of addresses. */
@@ -133,7 +142,7 @@ export class CameraLink {
       const whepUrl = `${baseUrl(found.host, port)}/api/whep`
       this.setState({ connection: 'online', status: found.status, client: found.client, whepUrl })
       this.learn(found.status)
-      if (!signal.aborted) this.later(STATUS_POLL_MS, this.poll)
+      if (!signal.aborted) this.later(pollDelay(), this.poll)
     } catch (error) {
       if (signal.aborted) return
       this.lost(error instanceof AggregateError ? error.errors : [error])
@@ -163,7 +172,7 @@ export class CameraLink {
         return void this.search()
       }
     }
-    if (!signal.aborted) this.later(STATUS_POLL_MS, this.poll)
+    if (!signal.aborted) this.later(pollDelay(), this.poll)
   }
 
   /** No address worked. A refused code only counts when no address accepted it. */

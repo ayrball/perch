@@ -87,11 +87,14 @@ Install `android/app/build/outputs/apk/debug/app-debug.apk` on every phone.
 
 Tested on an Android 15 emulator with its simulated camera: pairing two installs of the app, live video from one to the other, the Wall and Day screens, playing a finished clip, and reading a camera's settings from the viewer. An on-device test also checks that a viewer's own peer connection decodes frames. Details are in [docs/TESTING.md](docs/TESTING.md).
 
-**Not yet verified:** this version on real phones, the Google sign-in and Drive clean-up against a real account, and live video over Tailscale.
+The web viewer was tried in Chromium against the app on that emulator.
+
+**Not yet verified:** this version on real phones, the web viewer in Firefox and Safari, the Google sign-in and Drive clean-up against a real account, and live video over Tailscale.
 
 ## Known limits
 
 - Live video is **picture only**. Clips include sound only if you turn it on (off by default, see below).
+- The web viewer plays clips up to 300 MB. The phone app plays longer ones.
 - A "person" is a visible face. Somebody who faces away counts as motion. Perch does not identify people.
 - Alerts appear on the camera phone, not on the viewer phone.
 - If your router gives the camera phone a new address while no viewer is connected, scan the code again. A reserved address in the router avoids this.
