@@ -61,13 +61,6 @@ class ObjectTrackerTest {
     }
 
     @Test
-    fun afterSeveralLooksWithoutThemSomebodyIsGoneSooner() {
-        repeat(2) { see(it * 200L, person(), motion = all) }
-        for (t in 400L..1_400L step 200) see(t)
-        assertTrue(tracker.current().isEmpty())
-    }
-
-    @Test
     fun lookingElsewhereSaysNothingAboutAPerson() {
         repeat(2) { see(it * 200L, person(), motion = all) }
         see(4_000, looked = Box(0.7f, 0f, 0.3f, 1f))

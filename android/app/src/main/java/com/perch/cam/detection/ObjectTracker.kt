@@ -25,7 +25,7 @@ data class DetectedObject(val kind: ObjectKind, val box: Box, val score: Float)
  * Not thread-safe.
  */
 class ObjectTracker {
-    private class Track(var seen: DetectedObject, var lastSeenMs: Long, var hits: Int, var moved: Boolean, var misses: Int = 0)
+    private class Track(var seen: DetectedObject, var lastSeenMs: Long, var hits: Int, var moved: Boolean)
 
     private val tracks = mutableListOf<Track>()
 
@@ -37,15 +37,13 @@ class ObjectTracker {
                 .maxByOrNull { it.seen.box.overlap(o.box) - it.seen.box.distance(o.box) }
             val track = match?.also {
                 free.remove(it)
-                it.seen = o; it.lastSeenMs = nowMs; it.hits++; it.misses = 0
+                it.seen = o; it.lastSeenMs = nowMs; it.hits++
             } ?: Track(o, nowMs, 1, false).also { tracks.add(it) }
             if (motion != null && motion.intersects(o.box)) track.moved = true
         }
         tracks.removeAll { t ->
             val age = nowMs - t.lastSeenMs
-            val missed = age > 0 && looked.contains(t.seen.box.centerX, t.seen.box.centerY)
-            if (missed) t.misses++
-            age > KEEP_MS || (missed && (age > MISSED_MS || (t.misses >= MISSED_LOOKS && age > MISSED_LOOKS_MS)))
+            age > KEEP_MS || (age > MISSED_MS && looked.contains(t.seen.box.centerX, t.seen.box.centerY))
         }
     }
 
@@ -69,10 +67,8 @@ class ObjectTracker {
     }
 
     private companion object {
-        /** A person who turns or bends is easily missed for a moment. */
+        /** A person who turns, bends or is far away is easily missed for a moment. Shorter lost real people. */
         const val MISSED_MS = 2_500L
-        const val MISSED_LOOKS = 4
-        const val MISSED_LOOKS_MS = 1_000L
         const val KEEP_MS = 6_000L
     }
 }
