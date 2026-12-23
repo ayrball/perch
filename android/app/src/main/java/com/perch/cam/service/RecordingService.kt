@@ -458,6 +458,7 @@ class RecordingService : Service() {
         batteryMonitor.stop()
         serviceLifecycleOwner.stop()
         serviceScope.cancel()
+        volume.reset() // nobody is left to do it at the end of a call
         onShutdownListener?.invoke()
         onShutdownListener = null
     }

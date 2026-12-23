@@ -84,6 +84,7 @@ describe('alerts', () => {
     expect(wanted({ type: 'PERSON' }, 'people')).toBe(true)
     expect(wanted({ type: 'MESSAGE' }, 'people')).toBe(true)
     expect(wanted({ type: 'MOTION' }, 'people')).toBe(false)
+    expect(wanted({ type: 'SYSTEM' }, 'people')).toBe(true)
     expect(wanted({ type: 'MOTION' }, 'all')).toBe(true)
     expect(wanted({ type: 'PERSON', ongoing: true }, 'all')).toBe(false)
     expect(wanted({ type: 'GREETING' }, 'all')).toBe(false)

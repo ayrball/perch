@@ -144,7 +144,8 @@ class ServiceControlBackend(
 
     override fun updateSettings(change: (PerchSettings) -> PerchSettings) = preferences.updateSettings(change)
 
-    override fun adjustCamera(zoom: Float?, exposure: Int?) {
+    override fun adjustCamera(zoom: Float?, exposure: Int?): Boolean {
+        if (!cameraEngine.isReady) return false
         val limits = cameraEngine.limits()
         preferences.updateSettings { s ->
             s.copy(
@@ -152,6 +153,7 @@ class ServiceControlBackend(
                 exposure = exposure?.coerceIn(limits.minExposure, limits.maxExposure) ?: s.exposure
             )
         }
+        return true
     }
 
     override fun focusAt(x: Float, y: Float): Boolean = cameraEngine.focusAt(x, y)

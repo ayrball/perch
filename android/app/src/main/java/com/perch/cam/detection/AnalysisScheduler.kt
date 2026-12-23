@@ -8,7 +8,8 @@ package com.perch.cam.detection
  * - Object detection (by far the most expensive step) runs at full rate only while there
  *   is activity: motion or a person in the last few seconds. Otherwise it drops to a slow scan so a
  *   person who walks in and stands still is still found.
- * - When motion detection is turned off there is nothing to gate on, so it scans normally.
+ * - When motion detection is turned off nothing tells when to look, so it looks twice a second until
+ *   it finds a person.
  *
  * Not thread-safe; call from the single analysis thread.
  */
@@ -17,6 +18,7 @@ class AnalysisScheduler(
     private val motionIntervalHotMs: Long = 333,
     private val scanActiveIntervalMs: Long = 200,
     private val scanActiveIntervalHotMs: Long = 1_000,
+    private val scanBlindIntervalMs: Long = 500,
     private val scanIdleIntervalMs: Long = 2_000,
     private val scanIdleIntervalHotMs: Long = 4_000,
     private val activityWindowMs: Long = 5_000
@@ -34,10 +36,11 @@ class AnalysisScheduler(
     }
 
     fun shouldScan(nowMs: Long, hot: Boolean, motionDetectionOn: Boolean): Boolean {
-        val active = !motionDetectionOn || isActive(nowMs)
+        val active = isActive(nowMs)
         val interval = when {
             active && hot -> scanActiveIntervalHotMs
             active -> scanActiveIntervalMs
+            !motionDetectionOn -> if (hot) scanActiveIntervalHotMs else scanBlindIntervalMs
             hot -> scanIdleIntervalHotMs
             else -> scanIdleIntervalMs
         }

@@ -39,8 +39,8 @@ interface ControlBackend {
     fun stopSiren()
     fun flipCamera()
 
-    /** Null leaves a value as it is. Values out of range go to the nearest possible one. */
-    fun adjustCamera(zoom: Float?, exposure: Int?)
+    /** Null leaves a value as it is. Values out of range go to the nearest possible one. False while the camera is starting. */
+    fun adjustCamera(zoom: Float?, exposure: Int?): Boolean
     /** A point of the picture, 0..1. False when this camera has a fixed focus. */
     fun focusAt(x: Float, y: Float): Boolean
     fun restartCamera()
@@ -231,7 +231,7 @@ class ControlApi(
         val body = parseBody(raw) ?: return error(400, "Body must be a JSON object")
         val zoom = body["zoom"]?.let { (it as? Number)?.toFloat() ?: return error(400, "\"zoom\" must be a number") }
         val exposure = body["exposure"]?.let { (it as? Number)?.toInt() ?: return error(400, "\"exposure\" must be a number") }
-        if (zoom != null || exposure != null) backend.adjustCamera(zoom, exposure)
+        if ((zoom != null || exposure != null) && !backend.adjustCamera(zoom, exposure)) return error(409, "The camera is starting. Try again in a moment.")
         body["focus"]?.let { focus ->
             val x = ((focus as? Map<*, *>)?.get("x") as? Number)?.toFloat()?.takeIf { it in 0f..1f }
             val y = ((focus as? Map<*, *>)?.get("y") as? Number)?.toFloat()?.takeIf { it in 0f..1f }

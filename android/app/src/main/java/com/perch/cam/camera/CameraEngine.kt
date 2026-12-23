@@ -180,7 +180,10 @@ class CameraEngine(
     // Object detection has its own thread: it takes far longer than one camera frame.
     private val detectionExecutor = Executors.newSingleThreadExecutor()
     private val detecting = AtomicBoolean(false)
-    private val objectDetector: ObjectDetector? by lazy { ObjectDetector.createOrNull(context) } // detection thread only
+    // Detection thread only. Loaded at the first look, so a phone that never looks never loads it.
+    private var objectDetector: ObjectDetector? = null
+    private var detectorTried = false
+    private var detectorFailures = 0
     private val detectionPicture = FramePicture()
     private val motionPicture = FramePicture()
     private val tracker = ObjectTracker()
@@ -565,8 +568,15 @@ class CameraEngine(
             detectionExecutor.execute {
                 try {
                     lookForObjects(now, motion, motionOn)
+                    detectorFailures = 0
                 } catch (e: Exception) {
                     Log.e(tag, "Object detection failed", e)
+                    // On a phone where it never works, motion detection goes on alone.
+                    if (++detectorFailures == DETECTOR_FAILURE_LIMIT) {
+                        Log.e(tag, "Object detection is off until Perch starts again")
+                        runCatching { objectDetector?.close() }
+                        objectDetector = null
+                    }
                 } finally {
                     detecting.set(false)
                 }
@@ -578,6 +588,10 @@ class CameraEngine(
     }
 
     private fun lookForObjects(now: Long, motion: Box?, motionOn: Boolean) {
+        if (!detectorTried) {
+            detectorTried = true
+            objectDetector = ObjectDetector.createOrNull(context)
+        }
         val detector = objectDetector ?: return
         if (trackerStale) {
             trackerStale = false
@@ -674,6 +688,9 @@ class CameraEngine(
 
     /** What a viewer can adjust on this camera. */
     data class Limits(val minZoom: Float, val maxZoom: Float, val minExposure: Int, val maxExposure: Int, val hasLight: Boolean)
+
+    /** False while the camera is starting: what it can do is not known then. */
+    val isReady: Boolean get() = camera != null
 
     fun limits(): Limits {
         val info = camera?.cameraInfo ?: return Limits(1f, 1f, 0, 0, false)
@@ -931,6 +948,7 @@ class CameraEngine(
     }
 
     private companion object {
+        const val DETECTOR_FAILURE_LIMIT = 20
         const val BIND_RETRY_MS = 5_000L
         const val WATCHDOG_INTERVAL_MS = 5_000L
         const val STALL_LIMIT_MS = 15_000L

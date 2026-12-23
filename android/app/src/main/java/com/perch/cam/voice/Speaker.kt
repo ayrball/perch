@@ -44,6 +44,13 @@ class SpeakerVolume(context: Context, private val percent: () -> Int) {
         set(before)
     }
 
+    @Synchronized
+    fun reset() {
+        if (users == 0) return
+        users = 0
+        set(before)
+    }
+
     private fun set(volume: Int) {
         runCatching { audio.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0) } // refused in Do Not Disturb
     }

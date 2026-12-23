@@ -21,6 +21,7 @@ import androidx.core.content.ContextCompat
 import com.perch.cam.MainActivity
 import com.perch.cam.PerchApp
 import com.perch.cam.R
+import com.perch.cam.receiver.ResumeNotifier
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.PhoneRole
 import com.perch.cam.data.ViewerAlerts
@@ -51,6 +52,8 @@ class ViewerAlertService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val watchers = HashMap<String, Job>()
     private val connected = ConcurrentHashMap.newKeySet<String>()
+    /** Cameras with an older Perch that cannot send alerts. */
+    private val outdated = ConcurrentHashMap.newKeySet<String>()
     private val networkBack = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val seen by lazy { getSharedPreferences("perch_alerts_seen", Context.MODE_PRIVATE) }
     private lateinit var preferences: PerchPreferences
@@ -85,9 +88,11 @@ class ViewerAlertService : Service() {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, ongoing(), type)
         } catch (e: Exception) {
             Log.w(tag, "Could not stay connected in the background", e)
+            ResumeNotifier.notify(this, ResumeNotifier.Reason.ALERTS_BLOCKED)
             stopSelf()
             return START_NOT_STICKY
         }
+        ResumeNotifier.cancel(this)
         return START_STICKY
     }
 
@@ -97,7 +102,7 @@ class ViewerAlertService : Service() {
             return
         }
         total = ids.size
-        watchers.keys.filterNot { it in ids }.forEach { watchers.remove(it)?.cancel(); connected.remove(it) }
+        watchers.keys.filterNot { it in ids }.forEach { watchers.remove(it)?.cancel(); connected.remove(it); outdated.remove(it) }
         val store = CameraStore.get(this)
         ids.forEach { id ->
             watchers.getOrPut(id) {
@@ -114,11 +119,13 @@ class ViewerAlertService : Service() {
     private suspend fun watchCamera(id: String, client: CameraClient, name: () -> String) {
         var failures = 0
         while (true) {
+            var outdatedNow = false
             try {
                 client.watchEvents(
                     onOpen = {
                         failures = 0
                         connected.add(id)
+                        outdated.remove(id)
                         showState()
                         catchUp(id, client, name)
                     },
@@ -134,12 +141,14 @@ class ViewerAlertService : Service() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                outdatedNow = e is CameraHttpException && e.status == 404
                 Log.d(tag, "Lost ${id.take(8)}: ${e.message}")
             }
             connected.remove(id)
+            if (outdatedNow) outdated.add(id) else outdated.remove(id)
             showState()
             failures++
-            val wait = minOf(5_000L shl (failures - 1).coerceIn(0, 6), LONGEST_WAIT_MS)
+            val wait = if (outdatedNow) LONGEST_WAIT_MS else minOf(5_000L shl (failures - 1).coerceIn(0, 6), LONGEST_WAIT_MS)
             // A phone that comes home gets its Wi-Fi back: do not wait for the timer then.
             withTimeoutOrNull(wait) { networkBack.first() }
         }
@@ -202,6 +211,7 @@ class ViewerAlertService : Service() {
         val text = when {
             total == 0 -> "Connecting to your cameras"
             here == total -> if (total == 1) "Connected to your camera" else "Connected to all $total cameras"
+            outdated.isNotEmpty() -> "Update Perch on your camera phone to get its alerts"
             here == 0 -> if (total == 1) "Your camera is not reachable now" else "Your cameras are not reachable now"
             else -> "Connected to $here of $total cameras"
         }

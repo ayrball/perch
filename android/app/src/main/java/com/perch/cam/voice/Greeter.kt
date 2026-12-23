@@ -76,6 +76,7 @@ class Greeter(
         message.text?.let { speaker.say(it) } ?: messages.audio(message.id)?.let { speaker.play(it) } ?: false
 
     private suspend fun takeMessage() {
+        if (!canRecord()) return // never ask somebody to talk to a phone that cannot record it
         if (!speaker.say("You can leave a message after the tone.") || !speaker.tone()) return
         val at = System.currentTimeMillis()
         val file = visitorMessage(context, at)
@@ -96,6 +97,16 @@ class Greeter(
         }
         Log.d("Perch:Greeter", "Visitor message: $seconds s, loudest ${recorder.loudest}, kept=$usable")
         if (usable) alerts.onVisitorMessage(at, seconds)
+    }
+
+    /** Another app, or before Android 10 Perch's own video sound, may hold the microphone. */
+    private fun canRecord(): Boolean {
+        val test = File(context.cacheDir, "microphone_test.m4a")
+        val recorder = VoiceRecorder(context)
+        return recorder.start(test).also {
+            recorder.stop()
+            test.delete()
+        }
     }
 
     companion object {

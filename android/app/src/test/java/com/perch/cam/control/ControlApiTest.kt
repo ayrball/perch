@@ -107,7 +107,12 @@ class FakeBackend : ControlBackend {
     override fun startSiren(seconds: Int) { sirenSeconds = seconds }
     override fun stopSiren() { sirenStops++; sirenSeconds = null }
     override fun flipCamera() { flips++ }
-    override fun adjustCamera(zoom: Float?, exposure: Int?) { zoom?.let { this.zoom = it }; exposure?.let { this.exposure = it } }
+    var ready = true
+    override fun adjustCamera(zoom: Float?, exposure: Int?): Boolean {
+        if (!ready) return false
+        zoom?.let { this.zoom = it }; exposure?.let { this.exposure = it }
+        return true
+    }
     override fun focusAt(x: Float, y: Float): Boolean { focus = x to y; return !fixedFocus }
     override fun restartCamera() { restarts++ }
     override fun messages() = store.all()
@@ -254,6 +259,9 @@ class ControlApiTest {
         for (bad in listOf("""{"zoom":"2"}""", """{"focus":{"x":2,"y":0}}""", """{"focus":5}""", "[]")) {
             assertEquals(bad, 400, call("POST", "/api/camera", bad).status)
         }
+        backend.ready = false
+        assertEquals(409, call("POST", "/api/camera", """{"zoom":3}""").status)
+        assertEquals(2.5f, backend.zoom)
         backend.fixedFocus = true
         assertEquals(409, call("POST", "/api/camera", """{"focus":{"x":0.5,"y":0.5}}""").status)
     }

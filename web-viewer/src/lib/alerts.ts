@@ -38,7 +38,7 @@ export function saveAlerts(settings: AlertSettings): void {
 export function isWanted(event: PerchEvent, choice: AlertChoice): boolean {
   const kind = eventKind(event)
   if (choice === 'off' || event.ongoing || kind === 'greeting') return false
-  return choice === 'all' || kind === 'person' || kind === 'message'
+  return choice === 'all' || kind === 'person' || kind === 'message' || kind === 'system'
 }
 
 export function alertText(event: PerchEvent, cameraName: string): string {

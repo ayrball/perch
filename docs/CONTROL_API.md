@@ -192,7 +192,7 @@ Each returns the updated status object.
 | `POST /api/siren` | `{"seconds": 10}` | 1–60 s, default 10. Plays the alarm sound at full alarm volume |
 | `POST /api/siren/stop` | – | Also available as *Silence siren* in the phone's notification |
 | `POST /api/camera/flip` | – | Takes effect at the next recording segment boundary (the current segment is saved first) |
-| `POST /api/camera` | `{"zoom": 2.0, "exposure": 3, "focus": {"x": 0.5, "y": 0.4}}` | Any subset. Zoom and exposure are kept within `limits`. `focus` is a point in the picture as the viewer sees it, like the boxes in `objects`. `409` when this camera has a fixed focus |
+| `POST /api/camera` | `{"zoom": 2.0, "exposure": 3, "focus": {"x": 0.5, "y": 0.4}}` | Any subset. Zoom and exposure are kept within `limits`. `focus` is a point in the picture as the viewer sees it, like the boxes in `objects`. `409` when this camera has a fixed focus, or is still starting |
 | `POST /api/camera/restart` | – | Closes and opens the camera again |
 | `POST /api/recording` | `{"on": false}` | Pauses or resumes recording. The live view and this API go on |
 

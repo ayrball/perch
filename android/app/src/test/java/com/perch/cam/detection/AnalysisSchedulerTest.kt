@@ -53,9 +53,11 @@ class AnalysisSchedulerTest {
     }
 
     @Test
-    fun withoutMotionDetectionFacesScanAtTheNormalRate() {
+    fun withoutMotionDetectionItLooksTwiceASecond() {
         val (_, faces) = run(seconds = 10, motionOn = false)
-        assertTrue("face scans: $faces", faces >= 40)
+        assertTrue("face scans: $faces", faces in 15..20)
+        val (_, withPerson) = run(seconds = 10, motionOn = false, facesAt = { 1 })
+        assertTrue("with a person: $withPerson", withPerson >= 40)
     }
 
     @Test
