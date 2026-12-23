@@ -1,0 +1,354 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { App } from '../App'
+import { RECORDING_POLL_MS } from '../components/ClipView'
+import { EVENTS_POLL_MS } from '../hooks/useDayEvents'
+import type { PerchEvent } from '../lib/api'
+import { STATUS_POLL_MS } from '../lib/cameraLink'
+import { saveCameras, saveMode } from '../lib/cameras'
+import { installFakeRtc } from '../test-utils/fakeRtc'
+import { jsonResponse, makeCamera, makeEvent, makeStatus } from '../test-utils/fixtures'
+import { fakeNetwork, fakePhone, trackObjectUrls, type FakePhone } from '../test-utils/network'
+
+const wait = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms))
+const at = (text: string) => new Date(text).getTime()
+const NOW = at('2026-12-22T15:00:00')
+const FRONT = '10.0.0.1:8080'
+const GARDEN = '10.0.0.2:8080'
+
+const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }))
+const rows = () => (screen.queryAllByRole('listitem') as HTMLElement[]).map(row => row.textContent)
+const dialog = () => within(screen.getByRole('dialog'))
+const count = (request: string) => network.requests().filter(item => item === request).length
+
+let phones: Record<string, FakePhone>
+let network: ReturnType<typeof fakeNetwork>
+let urls: ReturnType<typeof trackObjectUrls>
+
+async function openDay() {
+  const view = render(<App />)
+  await wait()
+  await wait()
+  return view
+}
+
+async function openClip(overrides: Partial<PerchEvent>) {
+  phones[FRONT].events = [makeEvent({ id: 7, timestamp: at('2026-12-22T14:00:10'), ...overrides })]
+  const view = await openDay()
+  click(/Motion/)
+  await wait()
+  return view
+}
+
+const READY: Partial<PerchEvent> = {
+  clipState: 'ready',
+  clipId: 12,
+  clipStart: at('2026-12-22T14:00:00'),
+  clipSeconds: 34,
+  clipBytes: 11
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(NOW)
+  installFakeRtc()
+  urls = trackObjectUrls()
+  phones = {
+    [FRONT]: fakePhone({ status: makeStatus({ hosts: ['10.0.0.1'] }) }),
+    [GARDEN]: fakePhone({ status: makeStatus({ cameraId: 'cam-2', cameraName: 'Garden', hosts: ['10.0.0.2'] }) })
+  }
+  network = fakeNetwork(phones)
+  vi.stubGlobal('fetch', network)
+  saveCameras([makeCamera({ hosts: ['10.0.0.1'] }), makeCamera({ id: 'cam-2', name: 'Garden', hosts: ['10.0.0.2'] })])
+  saveMode('day')
+})
+
+describe('Day', () => {
+  it('lists the events of all cameras, newest first', async () => {
+    phones[FRONT].events = [
+      makeEvent({ id: 1, timestamp: at('2026-12-22T08:00:00'), type: 'FACE_STRANGER' }),
+      makeEvent({ id: 2, timestamp: at('2026-12-21T23:59:59') })
+    ]
+    phones[GARDEN].events = [
+      makeEvent({ id: 1, timestamp: at('2026-12-22T09:00:00') }),
+      makeEvent({ id: 3, timestamp: at('2026-12-22T07:00:00'), type: 'SYSTEM', title: 'Storage full' })
+    ]
+    await openDay()
+
+    expect(rows()).toEqual([
+      expect.stringMatching(/9:00.*MotionGarden/),
+      expect.stringMatching(/8:00.*PersonFront door/),
+      expect.stringMatching(/7:00.*Storage fullGarden/)
+    ])
+    const bars = screen.getAllByTestId('hour')
+    expect(bars).toHaveLength(24)
+    expect(bars[8].className).toBe('bar person')
+    expect(bars[9].className).toBe('bar')
+    expect(screen.getByRole('img', { name: /2 events.*People seen/ })).toBeDefined()
+  })
+
+  it('asks for local days, and only today again', async () => {
+    await openDay()
+    const ranges = () =>
+      network.mock.calls
+        .map(([url]) => new URL(url))
+        .filter(url => url.host === FRONT && url.pathname === '/api/events')
+        .map(url => [Number(url.searchParams.get('from')), Number(url.searchParams.get('to'))])
+    const today = [at('2026-12-22T00:00:00'), at('2026-12-23T00:00:00')]
+    expect(ranges()).toEqual([today])
+    await wait(EVENTS_POLL_MS)
+    expect(ranges()).toEqual([today, today])
+
+    network.mockClear()
+    click('Previous day')
+    await wait(EVENTS_POLL_MS * 3)
+    expect(screen.getByText('Yesterday')).toBeDefined()
+    expect(ranges()).toEqual([[at('2026-12-21T00:00:00'), at('2026-12-22T00:00:00')]])
+  })
+
+  it('does not go into the future', async () => {
+    await openDay()
+    const next = screen.getByRole('button', { name: 'Next day' })
+    expect(next.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(next)
+    expect(screen.getByText('Today')).toBeDefined()
+    click('Previous day')
+    click('Next day')
+    expect(screen.getByText('Today')).toBeDefined()
+  })
+
+  it('follows today past midnight', async () => {
+    vi.setSystemTime(at('2026-12-22T23:59:55'))
+    phones[FRONT].events = [
+      makeEvent({ id: 1, timestamp: at('2026-12-22T23:00:00') }),
+      makeEvent({ id: 2, timestamp: at('2026-12-23T00:00:01'), type: 'FACE_STRANGER' })
+    ]
+    await openDay()
+    expect(rows()).toEqual([expect.stringContaining('Motion')])
+    await wait(EVENTS_POLL_MS)
+    expect(rows()).toEqual([expect.stringContaining('Person')])
+  })
+
+  it('keeps the other cameras when one is missing, and says which', async () => {
+    phones[GARDEN].events = [makeEvent({ timestamp: at('2026-12-22T09:00:00') })]
+    delete phones[FRONT]
+    await openDay()
+    expect(rows()).toEqual([expect.stringContaining('Garden')])
+    expect(screen.getByText("Front door can't be reached. Some events may be missing.")).toBeDefined()
+  })
+
+  it('loads photos with the token, a few at a time, once each, and frees them', async () => {
+    phones[FRONT].events = Array.from({ length: 8 }, (_, id) =>
+      makeEvent({ id, timestamp: at('2026-12-22T09:00:00') + id, hasSnapshot: true })
+    )
+    let running = 0
+    let most = 0
+    const answer = network.getMockImplementation()!
+    network.mockImplementation(async (url, init) => {
+      if (!url.endsWith('/snapshot')) return answer(url, init)
+      most = Math.max(most, ++running)
+      await new Promise(resolve => setTimeout(resolve, 5))
+      running--
+      return answer(url, init)
+    })
+    const { unmount } = await openDay()
+    await wait(EVENTS_POLL_MS * 2)
+
+    expect(most).toBe(3)
+    expect(network.requests().filter(request => request.endsWith('/snapshot'))).toHaveLength(8)
+    expect(urls.open.size).toBe(8)
+    unmount()
+    expect(urls.open.size).toBe(0)
+  })
+})
+
+describe('Clip', () => {
+  it('ready: plays from three seconds before the event', async () => {
+    await openClip({ ...READY, clipBackedUp: true })
+    const video = dialog().getByLabelText<HTMLVideoElement>('Clip')
+    Object.defineProperty(video, 'duration', { value: 34 })
+    fireEvent.loadedMetadata(video)
+
+    expect(video.currentTime).toBe(7)
+    expect(video.play).toHaveBeenCalled()
+    expect(dialog().getByText('0:07 / 0:34')).toBeDefined()
+    expect(dialog().getByText('Saved to Drive')).toBeDefined()
+    const download = dialog().getByRole('link', { name: 'Download' })
+    expect(download.getAttribute('download')).toBe('front-door-20261222-140010.mp4')
+
+    fireEvent.play(video)
+    expect(dialog().getByRole('button', { name: 'Pause' })).toBeDefined()
+    fireEvent.change(dialog().getByRole('slider', { name: 'Position' }), { target: { value: '20' } })
+    expect(video.currentTime).toBe(20)
+  })
+
+  it('ready: never starts before the clip does', async () => {
+    await openClip({ ...READY, clipStart: at('2026-12-22T14:00:09') })
+    const video = dialog().getByLabelText<HTMLVideoElement>('Clip')
+    fireEvent.loadedMetadata(video)
+    expect(video.currentTime).toBe(0)
+  })
+
+  it('shows the download progress', async () => {
+    let send: (text: string) => void = () => {}
+    phones[FRONT].clip = () =>
+      new Response(
+        new ReadableStream({ start: controller => void (send = text => controller.enqueue(new TextEncoder().encode(text))) }),
+        { headers: { 'Content-Length': '10' } }
+      )
+    await openClip(READY)
+    send('12345')
+    await wait()
+    expect(dialog().getByText('Loading the clip, 50% of 10 B')).toBeDefined()
+  })
+
+  it('stops the download when it is closed with Escape', async () => {
+    phones[FRONT].clip = () => new Response(new ReadableStream({}), { headers: { 'Content-Length': '10' } })
+    await openClip(READY)
+    const [, init] = network.mock.calls.find(([url]) => url.endsWith('/video'))!
+    expect(init?.signal?.aborted).toBe(false)
+
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(init?.signal?.aborted).toBe(true)
+    expect(urls.made()).toBe(0)
+  })
+
+  it('frees the clip when another event opens, and when it closes', async () => {
+    phones[FRONT].events = [
+      makeEvent({ ...READY, id: 1, clipId: 1, timestamp: at('2026-12-22T14:00:00') }),
+      makeEvent({ ...READY, id: 2, clipId: 2, timestamp: at('2026-12-22T14:10:00') })
+    ]
+    await openDay()
+    fireEvent.click(screen.getAllByRole('button', { name: /Motion/ })[0])
+    await wait()
+    const first = [...urls.open]
+    expect(first).toHaveLength(1)
+    expect(dialog().getByRole('button', { name: 'Next event' }).getAttribute('aria-disabled')).toBe('true')
+
+    fireEvent.click(dialog().getByRole('button', { name: 'Previous event' }))
+    await wait()
+    expect(urls.open.size).toBe(1)
+    expect(urls.open.has(first[0])).toBe(false)
+    expect(count(`GET ${FRONT}/api/clips/1/video`)).toBe(1)
+
+    fireEvent.click(dialog().getByRole('button', { name: 'Close' }))
+    expect(urls.open.size).toBe(0)
+  })
+
+  it('does not load the clip again when the list refreshes', async () => {
+    await openClip(READY)
+    await wait(EVENTS_POLL_MS * 3)
+    expect(count(`GET ${FRONT}/api/clips/12/video`)).toBe(1)
+  })
+
+  it('starts again at the right place for another event in the same clip, without a new download', async () => {
+    phones[FRONT].events = [
+      makeEvent({ ...READY, id: 1, timestamp: at('2026-12-22T14:00:05') }),
+      makeEvent({ ...READY, id: 2, timestamp: at('2026-12-22T14:00:25') })
+    ]
+    await openDay()
+    fireEvent.click(screen.getAllByRole('button', { name: /Motion/ })[0])
+    await wait()
+    const video = () => dialog().getByLabelText<HTMLVideoElement>('Clip')
+    fireEvent.loadedMetadata(video())
+    expect(video().currentTime).toBe(22)
+
+    fireEvent.click(dialog().getByRole('button', { name: 'Previous event' }))
+    await wait()
+    fireEvent.loadedMetadata(video())
+    expect(video().currentTime).toBe(2)
+    expect(count(`GET ${FRONT}/api/clips/12/video`)).toBe(1)
+  })
+
+  it('keeps a clip that just became ready while only another camera refreshes', async () => {
+    await openClip({ clipState: 'recording' })
+    phones[FRONT].events = [{ ...phones[FRONT].events[0], ...READY }]
+    await wait(RECORDING_POLL_MS)
+    await wait()
+    const url = dialog().getByLabelText('Clip').getAttribute('src')
+
+    const answer = network.getMockImplementation()!
+    network.mockImplementation((input, init) =>
+      input.startsWith(`http://${FRONT}/api/events`) ? Promise.reject(new TypeError('Failed to fetch')) : answer(input, init)
+    )
+    phones[GARDEN].events = [makeEvent({ id: 50, timestamp: at('2026-12-22T14:30:00') })]
+    await wait(EVENTS_POLL_MS * 2)
+
+    expect(screen.getByText('Garden', { selector: '.event-text .muted' })).toBeDefined()
+    expect(dialog().getByLabelText('Clip').getAttribute('src')).toBe(url)
+    expect(urls.open.size).toBe(1)
+    expect(count(`GET ${FRONT}/api/clips/12/video`)).toBe(1)
+  })
+
+  it('recording: asks again until the clip is finished, also on a past day', async () => {
+    phones[FRONT].events = [makeEvent({ id: 7, timestamp: at('2026-12-21T23:59:50'), clipState: 'recording' })]
+    await openDay()
+    click('Previous day')
+    await wait()
+    click(/Motion/)
+    expect(dialog().getByText(/still being recorded/)).toBeDefined()
+
+    phones[FRONT].events = [{ ...phones[FRONT].events[0], ...READY, clipStart: at('2026-12-21T23:59:00') }]
+    await wait(RECORDING_POLL_MS)
+    await wait()
+    expect(dialog().getByLabelText('Clip')).toBeDefined()
+
+    network.mockClear()
+    await wait(RECORDING_POLL_MS * 3)
+    expect(network.requests().filter(request => request.endsWith('/api/events'))).toEqual([])
+  })
+
+  it('drive_only: links to Google Drive', async () => {
+    await openClip({ clipState: 'drive_only', clipId: 12, driveFileId: '1AbC_-x', clipBackedUp: true })
+    const link = dialog().getByRole('link', { name: 'Open in Google Drive' })
+    expect(link.getAttribute('href')).toBe('https://drive.google.com/file/d/1AbC_-x/view')
+    expect(count(`GET ${FRONT}/api/clips/12/video`)).toBe(0)
+  })
+
+  it('deleted and none: say so', async () => {
+    const { unmount } = await openClip({ clipState: 'deleted', clipId: 12 })
+    expect(dialog().getByText('This clip was deleted from the phone and from Google Drive.')).toBeDefined()
+    expect(dialog().queryByRole('link')).toBeNull()
+    unmount()
+    await openClip({ clipState: 'none' })
+    expect(dialog().getByText('There is no clip of this event.')).toBeDefined()
+  })
+
+  it('shows a failed download, asks what became of the clip, and can try again', async () => {
+    phones[FRONT].clip = () => jsonResponse({ error: 'Too many downloads' }, 503)
+    await openClip(READY)
+    expect(dialog().getByRole('alert').textContent).toBe('Too many downloads')
+
+    phones[FRONT].clip = fakePhone().clip
+    fireEvent.click(dialog().getByRole('button', { name: 'Try again' }))
+    await wait()
+    expect(dialog().getByLabelText('Clip')).toBeDefined()
+  })
+
+  it('notices that the clip was deleted meanwhile', async () => {
+    phones[FRONT].clip = () => {
+      phones[FRONT].events = [{ ...phones[FRONT].events[0], clipState: 'deleted' }]
+      return jsonResponse({ error: 'Not found' }, 404)
+    }
+    await openClip(READY)
+    await wait()
+    expect(dialog().getByText(/was deleted/)).toBeDefined()
+  })
+
+  it('keeps the download when this browser cannot play the clip', async () => {
+    await openClip(READY)
+    fireEvent.error(dialog().getByLabelText('Clip'))
+    expect(dialog().getByRole('alert').textContent).toMatch(/can't play the clip/)
+    expect(dialog().getByRole('link', { name: 'Download' })).toBeDefined()
+  })
+
+  it('keeps a loaded clip when the camera goes offline', async () => {
+    await openClip(READY)
+    delete phones[FRONT]
+    await wait(STATUS_POLL_MS * 3)
+    expect(dialog().getByLabelText('Clip')).toBeDefined()
+    expect(urls.open.size).toBe(1)
+  })
+})

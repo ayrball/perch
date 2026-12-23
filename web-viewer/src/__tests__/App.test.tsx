@@ -1,111 +1,189 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { App } from '../App'
-import { STORAGE_KEY } from '../lib/config'
-import { jsonResponse, makeStatus } from '../test-utils/fixtures'
+import { nearest } from '../components/SettingsPanel'
+import { loadCameras, saveCameras } from '../lib/cameras'
 import { installFakeRtc } from '../test-utils/fakeRtc'
-import { phoneFetch, stored } from '../test-utils/phone'
+import { makeCamera, makeStatus, pairingCode } from '../test-utils/fixtures'
+import { fakeNetwork, fakePhone, type FakePhone } from '../test-utils/network'
+
+const wait = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms))
+const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }))
+const HOST = '10.0.0.1:8080'
+const CODE = pairingCode({ v: 1, ...makeCamera({ hosts: ['10.0.0.1'] }) })
+const GARDEN = pairingCode({ v: 1, ...makeCamera({ id: 'cam-2', name: 'Garden', hosts: ['10.0.0.2'] }) })
+
+let phones: Record<string, FakePhone>
+let network: ReturnType<typeof fakeNetwork>
+
+const paste = (code: string) => {
+  fireEvent.change(screen.getByLabelText('Paste the code from your camera phone'), { target: { value: code } })
+  click('Add camera')
+}
 
 beforeEach(() => {
+  vi.useFakeTimers()
   installFakeRtc()
+  phones = { [HOST]: fakePhone({ status: makeStatus({ hosts: ['10.0.0.1'] }) }) }
+  network = fakeNetwork(phones)
+  vi.stubGlobal('fetch', network)
 })
 
-describe('App unconfigured', () => {
-  it('opens the settings dialog and shows NOT CONFIGURED with no fake data', () => {
-    const fetchMock = vi.fn()
-    vi.stubGlobal('fetch', fetchMock)
-
+describe('first run', () => {
+  it('asks for a code and then shows the camera', async () => {
     render(<App />)
+    expect(network).not.toHaveBeenCalled()
+    paste('perch1.nonsense')
+    expect(screen.getByRole('alert').textContent).toMatch(/not complete/)
 
-    expect(screen.getByRole('dialog', { name: /connection settings/i })).toBeDefined()
-    expect(screen.getAllByText('NOT CONFIGURED').length).toBeGreaterThan(0)
-    expect(screen.getByText('No events yet')).toBeDefined()
-    expect(document.body.textContent).not.toMatch(/92%|33\.4|Pixel 6a|SYNCED|4\.2 GB|LIVING ROOM|Simulat/)
-    expect(fetchMock).not.toHaveBeenCalled()
+    paste(CODE)
+    await wait()
+    expect(screen.getAllByTestId('tile')).toHaveLength(1)
+    expect(loadCameras()).toEqual([makeCamera({ hosts: ['10.0.0.1'] })])
   })
 
-  it('cannot be dismissed until configured, then validates and saves', async () => {
-    vi.stubGlobal('fetch', phoneFetch())
+  it('takes nothing from the page address', async () => {
+    window.history.replaceState(null, '', `/?control=http://evil.com&token=x&whep=http://evil.com/whep#code=${CODE}`)
     render(<App />)
-    expect(screen.queryByRole('button', { name: /close settings/i })).toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect(screen.getAllByRole('alert').length).toBe(2)
-    expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
-
-    fireEvent.change(screen.getByLabelText('Phone control URL'), { target: { value: stored.controlUrl } })
-    fireEvent.change(screen.getByLabelText('Access token'), { target: { value: stored.token } })
-    fireEvent.change(screen.getByLabelText('Live stream (WHEP) URL'), { target: { value: stored.whepUrl } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')).toEqual(stored)
-    expect(await screen.findByText('SYSTEM ONLINE')).toBeDefined()
+    await wait(5000)
+    expect(network).not.toHaveBeenCalled()
+    expect(loadCameras()).toEqual([])
+    expect(screen.getByLabelText('Paste the code from your camera phone')).toBeDefined()
   })
 
-  it('tests the connection and shows the device name', async () => {
-    vi.stubGlobal('fetch', phoneFetch(makeStatus({ deviceName: 'Hallway Cam' })))
+  it('warns when the browser cannot keep the camera', async () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
     render(<App />)
-
-    fireEvent.change(screen.getByLabelText('Phone control URL'), { target: { value: stored.controlUrl } })
-    fireEvent.change(screen.getByLabelText('Access token'), { target: { value: stored.token } })
-    fireEvent.click(screen.getByRole('button', { name: 'Test connection' }))
-
-    expect((await screen.findByRole('status')).textContent).toBe('Connected to Hallway Cam.')
-  })
-
-  it('reports a rejected token in the connection test', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: 'unauthorized' }, 401)))
-    render(<App />)
-
-    fireEvent.change(screen.getByLabelText('Phone control URL'), { target: { value: stored.controlUrl } })
-    fireEvent.change(screen.getByLabelText('Access token'), { target: { value: 'wrong' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Test connection' }))
-
-    expect((await screen.findByRole('alert')).textContent).toMatch(/rejected the access token/i)
+    paste(CODE)
+    await wait()
+    expect(screen.getByRole('alert').textContent).toMatch(/can't save your cameras/)
   })
 })
 
-describe('App configured', () => {
-  beforeEach(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(stored))
+describe('views', () => {
+  it('remembers Wall or Day', async () => {
+    saveCameras([makeCamera({ hosts: ['10.0.0.1'] })])
+    const { unmount } = render(<App />)
+    await wait()
+    expect(screen.getByRole('button', { name: 'Wall' }).getAttribute('aria-pressed')).toBe('true')
+    click('Day')
+    await wait()
+    unmount()
+    render(<App />)
+    await wait()
+    expect(screen.getByRole('button', { name: 'Day' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getAllByRole('button', { name: 'Settings' })).toHaveLength(1)
+  })
+})
+
+describe('Settings', () => {
+  const alert = () => screen.getByRole('alert').textContent
+  const field = <T extends HTMLElement = HTMLSelectElement>(label: string) => screen.getByLabelText<T>(label)
+  const selected = (label: string) => field(label).selectedOptions[0].textContent
+  const choose = (label: string, text: string) => {
+    const option = [...field(label).options].find(item => item.textContent === text)!
+    fireEvent.change(field(label), { target: { value: option.value } })
+  }
+
+  async function openSettings() {
+    saveCameras([makeCamera({ hosts: ['10.0.0.1'] })])
+    render(<App />)
+    await wait()
+    click('Settings')
+    await wait()
+  }
+
+  it('shows what the camera uses', async () => {
+    phones[HOST].settings = { ...phones[HOST].settings, motionSensitivity: 0.84, driveMaxGb: 0, driveKeepDays: 60 }
+    await openSettings()
+    expect(field<HTMLInputElement>('Name').value).toBe('Front door')
+    expect(selected('Save')).toBe('Motion clips only')
+    expect(selected('Motion sensitivity')).toBe('High')
+    expect(selected('Delete Drive clips after')).toBe('60 days')
+    expect(selected('Drive space limit')).toBe('No limit')
+    expect(screen.getAllByText('Change this on the camera phone')).toHaveLength(2)
+    expect(screen.getByText('Battery 87%, charging. 31 °C. Clips use 2.0 GB of 8.0 GB.')).toBeDefined()
   })
 
-  it('shows real device name, battery, temperature and derived cards', async () => {
-    vi.stubGlobal('fetch', phoneFetch(makeStatus({ segmentMinutes: 10, videoQuality: '720p', camera: 'front' })))
+  it('saves one change at a time', async () => {
+    await openSettings()
+    choose('Motion sensitivity', 'Low')
+    choose('Drive space limit', '50 GB')
+    choose('Alerts', 'People and motion')
+    await wait()
+    const bodies = network.mock.calls.filter(([, init]) => init?.method === 'POST' && init.body !== 'v=0 offer-sdp')
+    expect(bodies.map(([, init]) => JSON.parse(init!.body as string))).toEqual([
+      { motionSensitivity: 0.4 },
+      { driveMaxGb: 50 },
+      { alertsPeopleOnly: false }
+    ])
+    expect(selected('Motion sensitivity')).toBe('Low')
+  })
 
-    render(<App />)
+  it('shows a refused change and puts the real value back', async () => {
+    await openSettings()
+    phones[HOST].refuseSettings = 400
+    choose('Save', 'Everything')
+    expect(selected('Save')).toBe('Everything')
+    await wait()
+    expect(alert()).toBe('Not saved. Invalid value')
+    expect(selected('Save')).toBe('Motion clips only')
+  })
 
+  it('puts the real value back when the answer never arrives', async () => {
+    await openSettings()
+    network.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    choose('Quality', '4K')
+    await wait()
+    expect(alert()).toBe("Not saved. The camera can't be reached.")
+    expect(selected('Quality')).toBe('1080p')
+  })
+
+  it('renames the camera when the field is left', async () => {
+    await openSettings()
+    fireEvent.change(field('Name'), { target: { value: 'Porch' } })
+    expect(network.requests()).not.toContain(`POST ${HOST}/api/settings`)
+    phones[HOST].status = makeStatus({ hosts: ['10.0.0.1'], cameraName: 'Porch' })
+    fireEvent.blur(field('Name'))
+    await wait()
+    expect(loadCameras()[0].name).toBe('Porch')
+    expect(screen.getByRole('heading', { name: 'Porch' })).toBeDefined()
+  })
+
+  it('adds and removes cameras', async () => {
+    await openSettings()
+    click('Add another camera')
+    paste(GARDEN)
+    await wait()
+    expect(loadCameras().map(camera => camera.name)).toEqual(['Front door', 'Garden'])
+    expect(screen.getByText(/can't be reached. Its settings/)).toBeDefined()
+
+    click('Remove Front door')
+    fireEvent.click(within(screen.getByRole('group', { name: 'Remove Front door?' })).getByRole('button', { name: 'Remove camera' }))
+    await wait()
+    network.mockClear()
+    await wait(10_000)
+    expect(loadCameras().map(camera => camera.name)).toEqual(['Garden'])
+    expect(network.requests().filter(request => request.includes(HOST))).toEqual([])
+  })
+
+  it('goes back to the first screen when the last camera is removed', async () => {
+    await openSettings()
+    click('Remove Front door')
+    click('Remove camera')
+    expect(screen.getByLabelText('Paste the code from your camera phone')).toBeDefined()
+    expect(localStorage.getItem('perch.viewer.cameras.v2')).toBe('[]')
+  })
+
+  it('closes with Escape', async () => {
+    await openSettings()
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(await screen.findByText('SYSTEM ONLINE')).toBeDefined()
-    expect(screen.getByText('Test Phone')).toBeDefined()
-    expect(screen.getByText('87%')).toBeDefined()
-    expect(screen.getByText('31.3°C')).toBeDefined()
-    expect(screen.getByLabelText('Charging')).toBeDefined()
-    expect(screen.getByText('Continuous (10m chunks)')).toBeDefined()
-    expect(screen.getByText('720p • Front camera')).toBeDefined()
-    expect(screen.getByText('No motion • 1 face')).toBeDefined()
-    expect(screen.getByText('Google Drive (Active)')).toBeDefined()
-    expect(await screen.findByText('Hall motion')).toBeDefined()
   })
 
-  it('shows SIGN-IN FAILED on a 401', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: 'unauthorized' }, 401)))
-
-    render(<App />)
-
-    expect(await screen.findByText('SIGN-IN FAILED')).toBeDefined()
-  })
-
-  it('shows OFFLINE when the phone is unreachable and allows reopening settings', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))))
-
-    render(<App />)
-
-    expect(await screen.findByText('OFFLINE')).toBeDefined()
-    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
-    expect(screen.getByRole('dialog')).toBeDefined()
-    fireEvent.click(screen.getByRole('button', { name: /close settings/i }))
-    expect(screen.queryByRole('dialog')).toBeNull()
+  it('picks the nearest sensitivity', () => {
+    expect([0, 0.5, 0.56, 0.79, 0.85, 1].map(value => nearest(value, [0.4, 0.7, 0.9]))).toEqual([0.4, 0.4, 0.7, 0.7, 0.9, 0.9])
   })
 })

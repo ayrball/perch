@@ -27,6 +27,6 @@ describe('ErrorBoundary', () => {
     )
 
     expect(screen.getByRole('alert').textContent).toMatch(/something went wrong/i)
-    expect(screen.getByRole('button', { name: /reload viewer/i })).toBeDefined()
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeDefined()
   })
 })

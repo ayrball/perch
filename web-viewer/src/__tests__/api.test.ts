@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
+  DOWNLOAD_STALL_MS,
   HttpError,
   NetworkError,
   PerchClient,
@@ -39,14 +40,38 @@ describe('PerchClient', () => {
     expect(call[1].method).toBe('GET')
   })
 
-  it('requests events with a limit', async () => {
-    const fetchMock = vi.fn(async () => jsonResponse([makeEvent()]))
+  it('loads every page of a long day, without gaps or doubles', async () => {
+    // 1100 events, two per millisecond, so a page can end in the middle of a millisecond.
+    const stored = Array.from({ length: 1100 }, (_, index) => makeEvent({ id: index + 1, timestamp: 5000 + Math.floor(index / 2) }))
+    const fetchMock = vi.fn(async (url: string) => {
+      const query = new URL(url).searchParams
+      const [limit, from, to] = ['limit', 'from', 'to'].map(key => Number(query.get(key)))
+      const rows = stored.filter(event => event.timestamp >= from && event.timestamp < to)
+      return jsonResponse(rows.sort((a, b) => b.id - a.id).slice(0, limit))
+    })
     vi.stubGlobal('fetch', fetchMock)
 
-    const events = await client().getEvents(10)
+    const events = await client().getEvents(5000, 9000)
 
-    expect(events).toHaveLength(1)
-    expect(callsOf(fetchMock)[0][0]).toBe('http://phone.local:8080/api/events?limit=10')
+    expect(events.map(event => event.id)).toEqual(Array.from({ length: 1100 }, (_, index) => 1100 - index))
+    expect(fetchMock.mock.calls[0][0]).toBe('http://phone.local:8080/api/events?limit=500&from=5000&to=9000')
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('finds the current version of one event', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse([makeEvent({ id: 8, timestamp: 70 }), makeEvent({ id: 7, timestamp: 70 })]))
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect((await client().getEvent(7, 70))?.id).toBe(7)
+    expect(await client().getEvent(9, 70)).toBeNull()
+    expect(callsOf(fetchMock)[0][0]).toContain('from=70&to=71')
+  })
+
+  it('never follows a redirect with the token', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(makeStatus()))
+    vi.stubGlobal('fetch', fetchMock)
+    await client().getStatus()
+    expect(callsOf(fetchMock)[0][1].redirect).toBe('error')
   })
 
   it('posts JSON bodies for control commands, always with the token', async () => {
@@ -58,7 +83,7 @@ describe('PerchClient', () => {
     await api.startSiren(10)
     await api.stopSiren()
     await api.flipCamera()
-    await api.setQuality('720p')
+    await api.changeSettings({ videoQuality: '720p' })
 
     const calls = callsOf(fetchMock)
     expect(calls.map(([url]) => url.replace('http://phone.local:8080', ''))).toEqual([
@@ -66,27 +91,18 @@ describe('PerchClient', () => {
       '/api/siren',
       '/api/siren/stop',
       '/api/camera/flip',
-      '/api/quality'
+      '/api/settings'
     ])
     expect(calls.map(([, init]) => init.method)).toEqual(['POST', 'POST', 'POST', 'POST', 'POST'])
     expect(calls[0][1].body).toBe('{"on":true}')
     expect(calls[1][1].body).toBe('{"seconds":10}')
     expect(calls[2][1].body).toBeUndefined()
-    expect(calls[4][1].body).toBe('{"quality":"720p"}')
+    expect(calls[4][1].body).toBe('{"videoQuality":"720p"}')
     expect(headersOf(calls[0])['Content-Type']).toBe('application/json')
     expect(headersOf(calls[2])['Content-Type']).toBeUndefined()
     for (const call of calls) {
       expect(headersOf(call).Authorization).toBe('Bearer secret-token')
     }
-  })
-
-  it('omits the body to toggle the flashlight', async () => {
-    const fetchMock = vi.fn(async () => jsonResponse(makeStatus()))
-    vi.stubGlobal('fetch', fetchMock)
-
-    await client().setFlashlight()
-
-    expect(callsOf(fetchMock)[0][1].body).toBeUndefined()
   })
 
   it('maps 401 to UnauthorizedError', async () => {
@@ -108,7 +124,7 @@ describe('PerchClient', () => {
   it('falls back to a generic message when the error body is not JSON', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('oops', { status: 500 })))
 
-    await expect(client().getStatus()).rejects.toThrow('Phone returned HTTP 500.')
+    await expect(client().getStatus()).rejects.toThrow('The camera answered with an error (500).')
   })
 
   it('maps fetch failures to NetworkError', async () => {
@@ -134,7 +150,7 @@ describe('PerchClient', () => {
 
     const error = await outcome
     expect(error).toBeInstanceOf(NetworkError)
-    expect((error as NetworkError).message).toMatch(/did not respond/)
+    expect((error as NetworkError).message).toMatch(/did not answer in time/)
   })
 
   it('maps 429 to RateLimitedError with a clear message', async () => {
@@ -166,7 +182,7 @@ describe('PerchClient', () => {
 
     const error = await outcome
     expect(error).toBeInstanceOf(NetworkError)
-    expect((error as NetworkError).message).toMatch(/did not respond/)
+    expect((error as NetworkError).message).toMatch(/did not answer in time/)
   })
 
   it('does not leave a timer running after a successful request', async () => {
@@ -188,6 +204,66 @@ describe('PerchClient', () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse('nope')))
 
     await expect(client().getStatus()).rejects.toBeInstanceOf(HttpError)
+  })
+})
+
+describe('getClip', () => {
+  const clip = (chunks: string[], headers: Record<string, string> = {}, close = true) =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          chunks.forEach(chunk => controller.enqueue(new TextEncoder().encode(chunk)))
+          if (close) controller.close()
+        }
+      }),
+      { status: 200, headers }
+    )
+
+  it('reports progress and returns the whole clip as video', async () => {
+    const fetchMock = vi.fn(async () => clip(['abc', 'de'], { 'Content-Length': '5' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const progress = vi.fn()
+
+    const blob = await client().getClip(12, new AbortController().signal, progress)
+
+    expect(blob.type).toBe('video/mp4')
+    expect(blob.size).toBe(5)
+    expect(progress.mock.calls).toEqual([
+      [3, 5],
+      [5, 5]
+    ])
+    expect(callsOf(fetchMock)[0][0]).toBe('http://phone.local:8080/api/clips/12/video')
+    expect(headersOf(callsOf(fetchMock)[0]).Authorization).toBe('Bearer secret-token')
+  })
+
+  it('refuses a clip that stopped early', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => clip(['abc'], { 'Content-Length': '5' })))
+    await expect(client().getClip(12, new AbortController().signal)).rejects.toThrow('The download stopped early.')
+  })
+
+  it('gives up only when nothing arrives any more', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const response = clip(['abc'], {}, false)
+        const reader = response.body!.getReader()
+        const read = () =>
+          Promise.race([
+            reader.read(),
+            new Promise<never>((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new Error('aborted'))))
+          ])
+        return { ok: true, status: 200, headers: new Headers(), body: { getReader: () => ({ read }) } } as unknown as Response
+      })
+    )
+    const settled = vi.fn()
+    const outcome = client().getClip(12, new AbortController().signal).catch(settled)
+
+    await vi.advanceTimersByTimeAsync(DOWNLOAD_STALL_MS - 1)
+    expect(settled).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(2)
+    await outcome
+    expect(settled.mock.calls[0][0]).toBeInstanceOf(NetworkError)
   })
 })
 
@@ -239,9 +315,9 @@ describe('normalizeStatus', () => {
     expect(status.backup).toMatchObject({ quotaUsedBytes: 123, quotaTotalBytes: null })
   })
 
-  it('passes streamState through when the phone sends it', () => {
-    expect(normalizeStatus({ streamState: 'live' }).streamState).toBe('live')
-    expect('streamState' in normalizeStatus({})).toBe(false)
+  it('keeps only text in the list of addresses', () => {
+    expect(normalizeStatus({ hosts: ['10.0.0.1', 5, null] }).hosts).toEqual(['10.0.0.1'])
+    expect(normalizeStatus({ hosts: 'nope' }).hosts).toEqual([])
   })
 
   it('throws for a payload that is not an object', () => {
@@ -260,8 +336,18 @@ describe('normalizeEvents', () => {
     ])
 
     expect(events).toEqual([
-      { id: 1, type: 'MOTION', title: 'Motion', description: '', timestamp: 5, faceCount: 0, confidence: 0 }
+      makeEvent({ id: 1, title: 'Motion', description: '', timestamp: 5, confidence: 0 })
     ])
+  })
+
+  it('treats an unknown clip state, or a ready clip without an id, as no clip', () => {
+    const base = { id: 1, type: 'MOTION', timestamp: 5 }
+    const states = normalizeEvents([
+      { ...base, clipState: 'ready', clipId: 4 },
+      { ...base, clipState: 'ready', clipId: null },
+      { ...base, clipState: 'teleported' }
+    ]).map(event => event.clipState)
+    expect(states).toEqual(['ready', 'none', 'none'])
   })
 
   it('throws when the payload is not a list', () => {

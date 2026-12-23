@@ -5,13 +5,13 @@ const BACKOFF_MAX_MS = 15000
 export class WhepError extends Error {}
 
 export class WhepAuthError extends WhepError {
-  constructor(status: number) {
-    super(`The stream server rejected the credentials (HTTP ${status}). Check Stream credentials in Settings.`)
+  constructor() {
+    super('The camera refused the saved code.')
   }
 }
 
 export function describeWhepError(error: unknown): string {
-  return error instanceof WhepError ? error.message : 'Could not start the stream.'
+  return error instanceof WhepError ? error.message : 'Live video could not start.'
 }
 
 /** 1s, 2s, 4s, 8s, then 15s. `attempt` is the number of failures so far, starting at 0. */
@@ -41,15 +41,21 @@ export interface WhepSession {
   resourceUrl: string | null
 }
 
-function authHeaders(authorization: string | null | undefined, base: Record<string, string> = {}): Record<string, string> {
-  return authorization ? { ...base, Authorization: authorization } : base
+function headers(token: string, base: Record<string, string> = {}): Record<string, string> {
+  return { ...base, Authorization: `Bearer ${token}` }
 }
 
-/** Resolves the session resource, treating a missing or unparsable Location as "no resource". */
-function resolveResource(location: string | null, base: string): string | null {
+/**
+ * Resolves the session resource, treating a missing or unparsable Location as "no resource".
+ * The DELETE carries the token, so an address outside this camera's own endpoint is ignored too.
+ */
+function resolveResource(location: string | null, endpoint: string): string | null {
   if (!location) return null
   try {
-    return new URL(location, base).toString()
+    const base = new URL(endpoint)
+    const resource = new URL(location, base)
+    const own = resource.origin === base.origin && resource.pathname.startsWith(`${base.pathname}/`)
+    return own ? resource.toString() : null
   } catch {
     return null
   }
@@ -62,33 +68,35 @@ function resolveResource(location: string | null, base: string): string | null {
 export async function whepConnect(
   pc: RTCPeerConnection,
   whepUrl: string,
-  options: { iceTimeoutMs?: number; signal?: AbortSignal; authorization?: string | null } = {},
+  token: string,
+  options: { iceTimeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<WhepSession> {
   pc.addTransceiver('video', { direction: 'recvonly' })
-  pc.addTransceiver('audio', { direction: 'recvonly' })
 
   await pc.setLocalDescription(await pc.createOffer())
   await waitForIceGathering(pc, options.iceTimeoutMs ?? ICE_GATHER_TIMEOUT_MS)
 
   const offerSdp = pc.localDescription?.sdp
-  if (!offerSdp) throw new WhepError('Could not create a WebRTC offer.')
+  if (!offerSdp) throw new WhepError('This browser could not start live video.')
 
   let response: Response
   try {
     response = await fetch(whepUrl, {
       method: 'POST',
-      headers: authHeaders(options.authorization, { 'Content-Type': 'application/sdp' }),
+      headers: headers(token, { 'Content-Type': 'application/sdp' }),
       body: offerSdp,
       signal: options.signal,
+      redirect: 'error',
     })
   } catch (error) {
     if (options.signal?.aborted) throw error
-    throw new WhepError('Cannot reach the stream server.')
+    throw new WhepError('The camera can\'t be reached.')
   }
 
-  if (response.status === 401 || response.status === 403) throw new WhepAuthError(response.status)
+  if (response.status === 401 || response.status === 403) throw new WhepAuthError()
+  if (response.status === 503) throw new WhepError('Too many people are watching this camera.')
   if (response.status !== 201) {
-    throw new WhepError(`Stream server returned HTTP ${response.status}.`)
+    throw new WhepError(`The camera answered with an error (${response.status}).`)
   }
 
   const resourceUrl = resolveResource(response.headers.get('Location'), whepUrl)
@@ -97,17 +105,17 @@ export async function whepConnect(
     const answerSdp = await response.text()
     await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp })
   } catch {
-    if (resourceUrl) await whepDisconnect(resourceUrl, options.authorization)
-    throw new WhepError('The stream server sent an invalid answer.')
+    if (resourceUrl) await whepDisconnect(resourceUrl, token)
+    throw new WhepError('The camera sent an invalid answer.')
   }
 
   return { resourceUrl }
 }
 
 /** Best-effort DELETE of the WHEP session resource. */
-export async function whepDisconnect(resourceUrl: string, authorization?: string | null): Promise<void> {
+export async function whepDisconnect(resourceUrl: string, token: string): Promise<void> {
   try {
-    await fetch(resourceUrl, { method: 'DELETE', keepalive: true, headers: authHeaders(authorization) })
+    await fetch(resourceUrl, { method: 'DELETE', keepalive: true, redirect: 'error', headers: headers(token) })
   } catch {
     // The server expires abandoned sessions on its own.
   }

@@ -6,81 +6,86 @@ import {
   whepConnect,
   whepDisconnect
 } from '../lib/whep'
-import { readInboundVideo, toStreamStats } from '../lib/rtcStats'
-import { containRect } from '../lib/geometry'
 import { FakePeerConnection, asPeerConnection, whepFetchMock } from '../test-utils/fakeRtc'
 
-const WHEP_URL = 'http://192.168.1.100:8889/perch/whep'
+const WHEP_URL = 'http://192.168.1.100:8080/api/whep'
+const TOKEN = 'secret:token'
 
 describe('whepConnect', () => {
   it('POSTs the SDP offer and applies the answer', async () => {
-    const fetchMock = whepFetchMock({ location: '/perch/whep/session-1' })
+    const fetchMock = whepFetchMock({ location: '/api/whep/session-1' })
     vi.stubGlobal('fetch', fetchMock)
     const pc = new FakePeerConnection()
 
-    const session = await whepConnect(asPeerConnection(pc), WHEP_URL)
+    const session = await whepConnect(asPeerConnection(pc), WHEP_URL, TOKEN)
 
-    expect(pc.transceivers).toEqual([
-      { kind: 'video', direction: 'recvonly' },
-      { kind: 'audio', direction: 'recvonly' }
-    ])
+    expect(pc.transceivers).toEqual([{ kind: 'video', direction: 'recvonly' }])
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe(WHEP_URL)
     expect(init?.method).toBe('POST')
     expect((init?.headers as Record<string, string>)['Content-Type']).toBe('application/sdp')
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer secret:token')
+    expect(init?.redirect).toBe('error')
     expect(init?.body).toBe('v=0 offer-sdp')
     expect(pc.remoteDescription).toEqual({ type: 'answer', sdp: 'v=0 answer-sdp' })
-    expect(session.resourceUrl).toBe('http://192.168.1.100:8889/perch/whep/session-1')
+    expect(session.resourceUrl).toBe('http://192.168.1.100:8080/api/whep/session-1')
   })
 
-  it('keeps an absolute Location as is, and tolerates a missing one', async () => {
-    vi.stubGlobal('fetch', whepFetchMock({ location: 'http://other:8889/res/1' }))
-    const absolute = await whepConnect(asPeerConnection(new FakePeerConnection()), WHEP_URL)
-    expect(absolute.resourceUrl).toBe('http://other:8889/res/1')
+  it('ignores a session address outside this camera, because the DELETE carries the token', async () => {
+    for (const location of ['http://other:8080/api/whep/1', '//other/api/whep/1', '/api/siren', 'http://192.168.1.100:9/api/whep/1']) {
+      vi.stubGlobal('fetch', whepFetchMock({ location }))
+      const session = await whepConnect(asPeerConnection(new FakePeerConnection()), WHEP_URL, TOKEN)
+      expect(session.resourceUrl).toBeNull()
+    }
+  })
 
+  it('tolerates a missing Location', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('answer', { status: 201 })))
-    const missing = await whepConnect(asPeerConnection(new FakePeerConnection()), WHEP_URL)
-    expect(missing.resourceUrl).toBeNull()
+    const session = await whepConnect(asPeerConnection(new FakePeerConnection()), WHEP_URL, TOKEN)
+    expect(session.resourceUrl).toBeNull()
+  })
+
+  it('says why the camera refused', async () => {
+    for (const [status, message] of [
+      [401, 'The camera refused the saved code.'],
+      [503, 'Too many people are watching this camera.'],
+      [404, 'The camera answered with an error (404).']
+    ] as const) {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status })))
+      await expect(whepConnect(asPeerConnection(new FakePeerConnection()), WHEP_URL, TOKEN)).rejects.toThrow(message)
+    }
   })
 
   it('treats an unparsable Location as no session resource instead of throwing', async () => {
     vi.stubGlobal('fetch', whepFetchMock({ location: 'http://[bad' }))
     const pc = new FakePeerConnection()
 
-    const session = await whepConnect(asPeerConnection(pc), WHEP_URL)
+    const session = await whepConnect(asPeerConnection(pc), WHEP_URL, TOKEN)
 
     expect(session.resourceUrl).toBeNull()
     expect(pc.remoteDescription).toEqual({ type: 'answer', sdp: 'v=0 answer-sdp' })
-  })
-
-  it('fails on a non-201 response', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('nope', { status: 404 })))
-
-    await expect(whepConnect(asPeerConnection(new FakePeerConnection()), WHEP_URL)).rejects.toThrow(
-      'Stream server returned HTTP 404.'
-    )
   })
 
   it('fails with a WhepError when the server is unreachable', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))))
 
     await expect(
-      whepConnect(asPeerConnection(new FakePeerConnection()), WHEP_URL)
+      whepConnect(asPeerConnection(new FakePeerConnection()), WHEP_URL, TOKEN)
     ).rejects.toBeInstanceOf(WhepError)
   })
 
   it('releases the server session when the answer cannot be applied', async () => {
-    const fetchMock = whepFetchMock({ location: '/perch/whep/session-9' })
+    const fetchMock = whepFetchMock({ location: '/api/whep/session-9' })
     vi.stubGlobal('fetch', fetchMock)
     const pc = new FakePeerConnection()
     pc.setRemoteDescription = async () => {
       throw new Error('bad sdp')
     }
 
-    await expect(whepConnect(asPeerConnection(pc), WHEP_URL)).rejects.toBeInstanceOf(WhepError)
+    await expect(whepConnect(asPeerConnection(pc), WHEP_URL, TOKEN)).rejects.toBeInstanceOf(WhepError)
 
     const deleteCall = fetchMock.mock.calls.find(([, init]) => init?.method === 'DELETE')
-    expect(deleteCall?.[0]).toBe('http://192.168.1.100:8889/perch/whep/session-9')
+    expect(deleteCall?.[0]).toBe('http://192.168.1.100:8080/api/whep/session-9')
   })
 })
 
@@ -89,15 +94,15 @@ describe('whepDisconnect', () => {
     const fetchMock = whepFetchMock()
     vi.stubGlobal('fetch', fetchMock)
 
-    await whepDisconnect('http://192.168.1.100:8889/perch/whep/session-1')
+    await whepDisconnect('http://192.168.1.100:8080/api/whep/session-1', TOKEN)
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://192.168.1.100:8889/perch/whep/session-1',
-      expect.objectContaining({ method: 'DELETE' })
+      'http://192.168.1.100:8080/api/whep/session-1',
+      expect.objectContaining({ method: 'DELETE', headers: { Authorization: 'Bearer secret:token' } })
     )
 
     vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new Error('offline'))))
-    await expect(whepDisconnect('http://x/y')).resolves.toBeUndefined()
+    await expect(whepDisconnect('http://x/y', TOKEN)).resolves.toBeUndefined()
   })
 })
 
@@ -139,63 +144,5 @@ describe('waitForIceGathering', () => {
 describe('backoffDelay', () => {
   it('doubles from 1s up to 15s', () => {
     expect([0, 1, 2, 3, 4, 5, 10].map(backoffDelay)).toEqual([1000, 2000, 4000, 8000, 15000, 15000, 15000])
-  })
-})
-
-describe('rtcStats', () => {
-  const report = (bytes: number, timestamp: number) =>
-    new Map<string, Record<string, unknown>>([
-      ['a', { type: 'inbound-rtp', kind: 'audio', bytesReceived: 999, timestamp }],
-      [
-        'v',
-        {
-          type: 'inbound-rtp',
-          kind: 'video',
-          bytesReceived: bytes,
-          timestamp,
-          frameWidth: 1920,
-          frameHeight: 1080,
-          framesPerSecond: 29.7
-        }
-      ]
-    ]) as unknown as RTCStatsReport
-
-  it('reads the inbound video sample', () => {
-    expect(readInboundVideo(report(1000, 5000))).toEqual({
-      bytesReceived: 1000,
-      timestamp: 5000,
-      width: 1920,
-      height: 1080,
-      fps: 29.7
-    })
-    expect(readInboundVideo(new Map() as unknown as RTCStatsReport)).toBeNull()
-  })
-
-  it('derives bitrate from consecutive samples', () => {
-    const first = readInboundVideo(report(0, 1000))!
-    const second = readInboundVideo(report(500_000, 3000))!
-
-    expect(toStreamStats(first, null).bitrateBps).toBeNull()
-    expect(toStreamStats(second, first)).toEqual({
-      bitrateBps: 2_000_000,
-      width: 1920,
-      height: 1080,
-      fps: 29.7
-    })
-  })
-})
-
-describe('containRect', () => {
-  it('letterboxes a portrait video inside a landscape box', () => {
-    const rect = containRect(1600, 900, 1080, 1920)
-    expect(rect.height).toBe(900)
-    expect(rect.width).toBeCloseTo(506.25)
-    expect(rect.left).toBeCloseTo((1600 - 506.25) / 2)
-    expect(rect.top).toBe(0)
-  })
-
-  it('fills the box when aspect ratios match and falls back when sizes are unknown', () => {
-    expect(containRect(1600, 900, 1920, 1080)).toEqual({ left: 0, top: 0, width: 1600, height: 900 })
-    expect(containRect(1600, 900, 0, 0)).toEqual({ left: 0, top: 0, width: 1600, height: 900 })
   })
 })

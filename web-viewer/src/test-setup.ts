@@ -1,5 +1,4 @@
 import { afterEach, vi } from 'vitest'
-import { FakeResizeObserver } from './test-utils/fakeResizeObserver'
 
 // jsdom does not implement media playback; the player only needs the calls to be harmless.
 Object.defineProperty(HTMLMediaElement.prototype, 'play', {
@@ -15,7 +14,10 @@ Object.defineProperty(HTMLMediaElement.prototype, 'pause', {
 Object.defineProperty(globalThis, 'ResizeObserver', {
   configurable: true,
   writable: true,
-  value: FakeResizeObserver
+  value: class {
+    observe() {}
+    disconnect() {}
+  }
 })
 
 afterEach(() => {
@@ -24,5 +26,5 @@ afterEach(() => {
   vi.restoreAllMocks()
   localStorage.clear()
   window.history.replaceState(null, '', '/')
-  FakeResizeObserver.instances = []
+  delete document.documentElement.dataset.look
 })
