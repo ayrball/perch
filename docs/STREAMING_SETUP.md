@@ -1,4 +1,6 @@
-# 📡 Live Streaming Setup (MediaMTX)
+# 📡 Optional: publish to a media server (MediaMTX)
+
+> **You do not need this to watch your cameras.** Perch viewers connect straight to the camera phone. Use a media server when more than 4 people watch at once, or to feed the video to other software. Turn it on under **Settings → Advanced → Also send live video to a server**.
 
 Perch streams the phone's camera to your browser over **WebRTC**, through a small media server called [MediaMTX](https://github.com/bluenviron/mediamtx) running on a computer on your network.
 
@@ -57,22 +59,12 @@ Then enter the credentials on both sides:
 | Where | Field | Value |
 |---|---|---|
 | Phone: Settings → Live Streaming | **Publish credentials** | `publisher:<publish password>` |
-| Web viewer: Settings dialog | **Stream credentials** | `viewer:<view password>` |
 
 Both sides use the same rule: a value containing `:` is sent as HTTP Basic auth (what MediaMTX's built-in users expect); anything else is sent as a bearer token (for MediaMTX's JWT auth). Leave it empty only on a network you fully trust. The phone shows a warning while the stream URL has no credentials.
 
-## 3. Open the web viewer
+## 3. Watch
 
-```bash
-cd web-viewer
-npm install
-npm run dev
-```
-Open <http://localhost:3000>. In the settings dialog enter:
-
-- **Live stream (WHEP) URL**: `http://192.168.1.100:8889/perch/whep`
-- **Stream credentials**: `viewer:<view password>` if you used the hardened config
-- The phone's control address and token for the remote controls (see [CONTROL_API.md](CONTROL_API.md)).
+Open `http://192.168.1.100:8889/perch` (MediaMTX's own page) and sign in as `viewer`. The Perch web viewer always connects to the camera phone directly.
 
 ## Troubleshooting
 

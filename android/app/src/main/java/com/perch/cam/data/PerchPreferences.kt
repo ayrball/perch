@@ -22,7 +22,7 @@ data class PerchSettings(
     // Off by default: recording sound has consent rules that differ by country (see README).
     val recordAudio: Boolean = false,
     val videoQuality: VideoQuality = VideoQuality.DEFAULT,
-    val segmentDurationMinutes: Int = 5, // 1, 2, 5, 10, 15, 30
+    val segmentDurationMinutes: Int = 2, // 1, 2, 5, 10, 15, 30
 
     // Local storage
     val maxStorageGb: Int = 8,

@@ -68,6 +68,8 @@ class RecordingService : Service() {
     private val serviceLifecycleOwner = ServiceLifecycleOwner()
     lateinit var cameraEngine: CameraEngine
         private set
+    val battery get() = batteryMonitor.status
+    val viewerCount get() = whep.viewerCount
 
     private var controlServer: ControlServer? = null
     private var timerJob: Job? = null

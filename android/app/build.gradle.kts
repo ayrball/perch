@@ -61,6 +61,21 @@ android {
     }
 }
 
+// The camera phone serves the web viewer itself, so the built page goes into the app:
+// run `npm ci && npm run build` in web-viewer/ first.
+val webViewer = rootProject.file("../web-viewer/dist")
+val copyWebViewer by tasks.registering(Sync::class) {
+    from(webViewer)
+    into(layout.buildDirectory.dir("generated/webViewer/viewer"))
+    doFirst {
+        if (!webViewer.resolve("index.html").exists()) {
+            logger.warn("web-viewer/dist is missing: this app will not serve the web viewer.")
+        }
+    }
+}
+android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/webViewer"))
+tasks.named("preBuild") { dependsOn(copyWebViewer) }
+
 dependencies {
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 
