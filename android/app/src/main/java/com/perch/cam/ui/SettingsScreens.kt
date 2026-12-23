@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.perch.cam.PerchApp
+import com.perch.cam.receiver.HandsFree
 import com.perch.cam.backup.BackupStatusStore
 import com.perch.cam.backup.ConnectOutcome
 import com.perch.cam.backup.DriveApiHelper
@@ -308,8 +309,10 @@ fun CameraSettingsScreen(
     }
     val used by remember { PerchApp.instance.database.recordingDao().getTotalStorageUsed() }.collectAsState(0L)
     var unrestricted by remember { mutableStateOf(true) }
+    var opensItself by remember { mutableStateOf(true) }
     WhileVisible {
         unrestricted = isUnrestricted(context)
+        opensItself = HandsFree.isAllowed(context)
         micAllowed = PermissionHelper.hasAudioPermission(context)
         messages = withContext(Dispatchers.IO) { MessageStore.of(context).all() }
     }
@@ -334,6 +337,11 @@ fun CameraSettingsScreen(
         Note("When it is full, Perch deletes the oldest clips from this phone. Clips that are already in Drive go first.", Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp))
         Line()
         SwitchRow("Start after a restart", s.autoStartOnBoot) { on -> prefs.updateSettings { it.copy(autoStartOnBoot = on) } }
+        if (s.autoStartOnBoot && !opensItself) {
+            Line()
+            ValueRow("Start without a tap", "Allow") { HandsFree.askPermission(context) }
+            Note("Android starts the camera only for an app on screen. Allow Perch to display over other apps, and it opens by itself after a restart.", Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp))
+        }
         if (!unrestricted) {
             Line()
             ValueRow("Battery saving", "Can stop Perch") { askUnrestricted(context) }

@@ -88,6 +88,21 @@ Same setup, with a 140 s video as the camera: an empty street, then people walki
 | Talk, Listen, Say, stored messages, brightness, night view | Work from the viewer |
 | Web viewer in headless Chromium against the app | Pairs, shows events, plays a clip, reads settings and messages. The emulator's network does not carry WebRTC to the computer, so live video there was only checked against a mock |
 
+### Hands-free start (Android 15 emulator, nobody touches the phone)
+
+Recording counts as back when the clip's length grows, not when the service is alive.
+
+| Scenario | Result |
+|---|---|
+| Setup over USB with `tools/setup-camera.ps1` | Installed, permissions given, camera started, confirmed over the API |
+| Restart, no screen lock | Records 32 s after Android has started |
+| Restart, swipe lock | Records after 25 s; the lock screen stays in front of Perch |
+| Process killed while the screen is off and locked | Records after 12 s |
+| Stop pressed, then a restart | Stays off; the notification says "Perch is not recording" |
+| Setup run while the phone is locked with a PIN | Stops and says to unlock the phone |
+
+A PIN, pattern or password keeps every app's data closed until somebody enters it, so Perch waits for that; the script says so. Android 12 to 14 and Samsung's own Android are not tried yet.
+
 Zoom, focus and the flashlight switch were tried on the emulator's front camera, which pretends to have them. The emulator records at most 720p (4K falls back to it without stopping) and ran without sound.
 
 ## Manual pass on real hardware (the previous version)
@@ -121,4 +136,4 @@ Recordings at twice the needed size; a recorder that reported "recording" while 
 - Snapshot capture, storage-full pause, downtime alert and the microphone opt-in on a real phone.
 - The hardened `docs/mediamtx.yml` against a real MediaMTX server.
 - The Google sign-in, upload and clean-up round trip (needs a Google Cloud OAuth client and account).
-- Behaviour across a real reboot, and long soak runs (hours/days).
+- A reboot of a real phone, and long soak runs (hours/days).

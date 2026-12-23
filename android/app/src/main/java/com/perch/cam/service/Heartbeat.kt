@@ -26,6 +26,8 @@ object DowntimePolicy {
 class Heartbeat(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("perch_runtime", Context.MODE_PRIVATE)
 
+    val wasStoppedByOwner: Boolean get() = prefs.getBoolean(KEY_CLEAN_STOP, false)
+
     /** Call when monitoring starts. Returns the unexpected downtime that just ended, if any. */
     fun onServiceStarted(nowMs: Long = System.currentTimeMillis()): Long? {
         val downtime = DowntimePolicy.downtimeMs(

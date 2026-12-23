@@ -7,6 +7,7 @@ import android.os.Build
 import android.util.Log
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.PhoneRole
+import com.perch.cam.service.Heartbeat
 import com.perch.cam.service.RecordingService
 import com.perch.cam.util.PermissionHelper
 import com.perch.cam.viewer.ViewerAlertService
@@ -26,6 +27,8 @@ class BootReceiver : BroadcastReceiver() {
             autoStartOnBoot = settings.autoStartOnBoot,
             isCamera = settings.role == PhoneRole.CAMERA,
             hasCameraPermission = PermissionHelper.hasCameraPermission(context),
+            canOpenItself = HandsFree.isAllowed(context),
+            stoppedByOwner = Heartbeat(context).wasStoppedByOwner,
             sdkInt = Build.VERSION.SDK_INT
         )
         Log.d(tag, "Broadcast ${intent.action}: $decision")
@@ -42,6 +45,11 @@ class BootReceiver : BroadcastReceiver() {
             } catch (e: Exception) {
                 Log.w(tag, "Direct service start failed; asking the user instead", e)
                 ResumeNotifier.notify(context, reason)
+            }
+            BootDecision.OPEN_PERCH -> {
+                // Goes away when the camera starts, and stays if Android stops Perch from opening.
+                ResumeNotifier.notify(context, reason)
+                HandsFree.openPerch(context)
             }
             BootDecision.ASK_TO_RESUME -> ResumeNotifier.notify(context, reason)
             BootDecision.ASK_FOR_PERMISSION -> ResumeNotifier.notify(context, ResumeNotifier.Reason.PERMISSION)

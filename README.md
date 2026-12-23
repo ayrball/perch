@@ -74,6 +74,12 @@ Install `android/app/build/outputs/apk/debug/app-debug.apk` on every phone.
 
 **2. The camera phone** — open Perch, tap **Be a camera**, allow the camera. To back up to Drive, open Settings → *Connect Google Drive* (one-time Google Cloud setup: [docs/GOOGLE_DRIVE_SETUP.md](docs/GOOGLE_DRIVE_SETUP.md)).
 
+*Broken screen, or no wish to touch it?* Turn on USB debugging on the phone (a USB mouse works), connect it to a Windows computer, and run this. It installs Perch, starts the camera and shows the pairing code on the computer. Run it again to update.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\setup-camera.ps1 -Name "Front door"
+```
+
 **3. Your own phone** — open Perch, tap **Watch my cameras**, and scan the code shown under **Add a viewer** on the camera phone. On a computer, open the address shown there and paste the code.
 
 **Away from home:** install [Tailscale](https://tailscale.com) on the phones *before* you pair. The code then also contains the Tailscale address.

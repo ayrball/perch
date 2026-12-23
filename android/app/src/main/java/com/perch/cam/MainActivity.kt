@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.lifecycleScope
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.PhoneRole
+import com.perch.cam.receiver.HandsFree
 import com.perch.cam.service.RecordingService
 import com.perch.cam.ui.OpenCamera
 import com.perch.cam.ui.PerchUi
@@ -31,6 +32,9 @@ class MainActivity : ComponentActivity() {
     private var isBound = false
     private var serviceRequested = false
     private var cameraRefused = false
+
+    // Nobody looks at the screen then, and a question on top of Perch would cost it the camera.
+    private var openedItself = false
     private val hasCamera = mutableStateOf(false)
 
     // True after the service stopped itself (e.g. the notification's Stop button).
@@ -41,6 +45,7 @@ class MainActivity : ComponentActivity() {
             val binder = service as RecordingService.LocalBinder
             recordingService.value = binder.getService()
             isBound = true
+            HandsFree.onCameraStarted(this@MainActivity)
             // A bound client keeps a stopped service alive, so let go when it shuts down.
             binder.setOnShutdown { releaseService(stopped = true) }
         }
@@ -77,12 +82,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        openedItself = HandsFree.onActivityOpened(this, cameraRuns = isBound)
         setIntent(intent)
         readRequest(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        openedItself = HandsFree.onActivityOpened(this, cameraRuns = false)
         // After a rotation the same intent is still there, but it has been handled.
         if (savedInstanceState == null) intent?.let(::readRequest)
 
@@ -148,7 +155,7 @@ class MainActivity : ComponentActivity() {
     private fun startAndBindRecordingService() {
         serviceRequested = true
         monitoringStopped.value = false
-        checkAndRequestBatteryOptimization()
+        if (!openedItself) checkAndRequestBatteryOptimization()
         RecordingService.startService(this)
         val intent = Intent(this, RecordingService::class.java)
         bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)

@@ -27,6 +27,7 @@ import com.perch.cam.control.SirenPlayer
 import com.perch.cam.control.toJsonMap
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.detection.AlertManager
+import com.perch.cam.receiver.HandsFree
 import com.perch.cam.receiver.ResumeNotifier
 import com.perch.cam.storage.RetentionManager
 import com.perch.cam.streaming.FrameFanOut
@@ -86,6 +87,7 @@ class RecordingService : Service() {
     private var serviceStartTime = 0L
     private var shutDown = false
     private var foregroundStarted = false
+    @Volatile private var reclaimCamera = false
     private lateinit var heartbeat: Heartbeat
 
     inner class LocalBinder : Binder() {
@@ -307,13 +309,30 @@ class RecordingService : Service() {
                     } catch (e: Exception) {
                         Log.e(tag, "Could not enter the foreground; asking the user to resume", e)
                         ResumeNotifier.notify(this, ResumeNotifier.Reason.RESTART_BLOCKED)
+                        if (preferences.settingsFlow.value.autoStartOnBoot) HandsFree.openPerch(this, HandsFree.AFTER_SERVICE_MS)
                         shutdown()
                         stopSelf()
                         return START_NOT_STICKY
                     }
                     ResumeNotifier.cancel(this)
+                    // Android restarted Perch in the background, where it may start without a picture.
+                    if (intent == null && preferences.settingsFlow.value.autoStartOnBoot) {
+                        reclaimCamera = HandsFree.openPerch(this)
+                        if (reclaimCamera) serviceScope.launch {
+                            delay(RECLAIM_LIMIT_MS)
+                            // Android kept Perch from opening, so only a tap brings the picture back.
+                            if (reclaimCamera) ResumeNotifier.notify(this@RecordingService, ResumeNotifier.Reason.RESTART_BLOCKED)
+                        }
+                    }
                     val now = System.currentTimeMillis()
                     heartbeat.onServiceStarted(now)?.let { alertManager.onCameraWasOffline(it, now) }
+                }
+                if (reclaimCamera && intent != null) {
+                    // Perch is on screen now, so Android gives this service the camera and the microphone.
+                    reclaimCamera = false
+                    ResumeNotifier.cancel(this)
+                    runCatching { startForegroundCompat() }.onFailure { Log.w(tag, "Could not claim the camera again", it) }
+                    cameraEngine.restart()
                 }
                 wakeLockManager.acquireWakeLock()
                 startTimer()
@@ -474,6 +493,7 @@ class RecordingService : Service() {
         const val ACTION_STOP_MONITORING = "com.perch.cam.action.STOP_MONITORING"
         const val ACTION_STOP_SIREN = "com.perch.cam.action.STOP_SIREN"
 
+        private const val RECLAIM_LIMIT_MS = 15_000L
         private const val NOTIFICATION_REFRESH_MS = 60_000L
         private const val RETENTION_INTERVAL_MS = 10 * 60_000L
         private const val ALERT_KEEP_MS = 30L * 24 * 60 * 60 * 1000

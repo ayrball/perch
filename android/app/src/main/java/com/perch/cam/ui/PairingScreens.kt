@@ -43,15 +43,12 @@ import androidx.compose.ui.unit.sp
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.EncodeHintType
 import com.google.zxing.common.BitMatrix
-import com.google.zxing.qrcode.QRCodeWriter
-import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.util.LocalNetwork
 import com.perch.cam.viewer.PairedCamera
 import com.perch.cam.viewer.PairingCode
+import com.perch.cam.viewer.PairingQr
 import kotlinx.coroutines.delay
 
 @Composable
@@ -114,10 +111,7 @@ private fun copySecret(context: Context, text: String) {
 @Composable
 private fun QrCode(text: String, modifier: Modifier) {
     val matrix: BitMatrix = remember(text) {
-        QRCodeWriter().encode(
-            text, BarcodeFormat.QR_CODE, 0, 0,
-            mapOf(EncodeHintType.MARGIN to 3, EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L)
-        )
+        PairingQr.matrix(text)
     }
     // Always black on white: many scanners can't read an inverted code.
     Canvas(modifier.aspectRatio(1f).clip(RoundedCornerShape(4.dp)).background(Color.White).semantics { contentDescription = "Pairing code" }) {
