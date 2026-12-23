@@ -214,7 +214,7 @@ function Fields({ settings, status, client, save }: FieldsProps) {
 
       <Group title="Storage">
         <Choice
-          label="Space for clips on the phone"
+          label="Space for clips"
           hint="The oldest clips make room for new ones."
           value={settings.maxStorageGb}
           options={withCurrent(PHONE_GB, settings.maxStorageGb).map(gb => [gb, `${gb} GB`] as const)}
