@@ -15,7 +15,7 @@ cd android && ANDROID_HOME=... ./run-device-tests.sh [device-serial] [test-class
 cd web-viewer && npm test && npm run build
 ```
 
-Gradle needs JDK 17–21 (Kotlin 2.0 cannot parse the version string of JDK 25).
+Gradle needs JDK 17–21 (the Kotlin compiler here does not know JDK 25).
 Note: Gradle's own `connectedDebugAndroidTest` **uninstalls the app from the device afterwards** (Android Gradle Plugin default), including its data.
 
 ## What each suite covers
@@ -33,17 +33,24 @@ Note: Gradle's own `connectedDebugAndroidTest` **uninstalls the app from the dev
 | Migrations | v1 → v2 SQL, never drops data, rejects downgrades |
 | Streaming | WHIP client against a fake server, frame-rate limiter averages, restart backoff |
 | Settings | Every settings field survives a save/load round trip (a reflection check fails if a new field is not covered), secrets never stored in plaintext, legacy plaintext tokens re-encrypted, unknown values fall back safely |
-| Detection scheduling | An empty room gets ~8 motion checks/s and one face scan every 2 s; motion or a face restores full-rate face scanning for 5 s; a hot phone does less |
+| Motion | A still or grainy picture is quiet, a person walking through is not, also in the dark; lamps, clouds, one odd frame and a parked car do not count |
+| People, pets, vehicles | Two looks and some movement are needed, a parked car never counts, somebody who left is forgotten, the camera looks closely at what moved |
+| Night | When it counts as dark, brightening keeps the order of greys, the flashlight never turns off by itself when somebody turned it on by hand |
+| Greeting and messages | One greeting per visitor, passers-by are not greeted, limits of stored messages, a damaged list |
+| Viewer alerts | What each choice shows, one alert per visit, what is caught up after a pause |
+| Detection scheduling | An empty room gets ~8 motion checks/s and one scan every 2 s; motion or a person restores full-rate scanning for 5 s; a hot phone does less |
 | Boot and downtime | Every combination of boot action, settings, camera permission and Android version; when a gap counts as downtime |
 | Storage budget | The free-space margin scales with quality and segment length (a 30-minute 4K segment needs > 5 GB) |
-| Misc | Thermal hysteresis, JSON reader/writer, byte formatting, token generation, motion detector (incl. buffer reuse across frames), NV21 conversion for snapshots, Basic/Bearer stream credentials |
+| Misc | Thermal hysteresis, JSON reader/writer, byte formatting, token generation, Basic/Bearer stream credentials |
 
 ### Android on-device tests
 These need Android's real SQLite, real files and the native WebRTC libraries:
 - **Migration** — the real v1 → v2 SQL on SQLite, including rollback of a failed step and "migrated schema equals fresh install".
 - **Retention manager** — real files in a scratch directory: delete-after-upload only with Drive connected, oldest-first eviction, never an uploading file, stale unindexed segments recovered (not deleted) while the segment being written is left alone, no duplicate recovery, history pruning, the free-space check for the next segment.
 - **Keystore secrets** — round trip on the real Android Keystore, a fresh IV per write, legacy plaintext passes through, a tampered value reads as unset instead of crashing.
-- **Snapshots** — NV21 built from camera planes encodes to a JPEG of the right size and colour.
+- **Recognition** — the real model finds a person with the camera turned 0, 90, 180 and 270 degrees, a small person, a person in the dark, and a cat as a pet; an empty wall gives nothing.
+- **Snapshots** — a camera frame becomes a JPEG with the right colour and rotation.
+- **Live sound** — sound arrives over a real connection, a phone without microphone permission still lets viewers talk, a third call is refused.
 - **I420 converter** — pixel-exact checks of rotation (90/180/270), chroma planes, row padding, interleaved chroma and odd sizes on the real libyuv.
 - **Direct live video** — viewers' own peer connections receive and decode frames from the camera side, two at once; a third is refused at the limit; viewers that vanish are dropped.
 - **WebRTC publisher** — against a scripted WHIP server: a well-formed send-only video offer with ICE candidates and the bearer token, retry with backoff, cleanup (DELETE) of a half-open session, unreachable server, malformed URL, and 8 rapid start/stop cycles without leaking threads.
@@ -68,6 +75,21 @@ Android 15 emulator with its simulated room camera. Two installs of the app on o
 | Update from the previous version (nothing connected, no setting changed) | Stays a camera that records everything; asks to resume, because Android does not let an app start the camera after an update |
 | Stop and start, dark mode, landscape | Works |
 
+## Emulator pass of the doorbell version
+
+Same setup, with a 140 s video as the camera: an empty street, then people walking, then the same people at 10 % brightness.
+
+| Scenario | Result |
+|---|---|
+| Empty street | No alert |
+| People walk in | One alert for the visit, with a picture, on the camera phone and on the viewer phone |
+| Somebody stays 10 s | The greeting is spoken once; the visitor recording is dropped when nobody speaks |
+| The scene goes dark | Night view turns on by itself after 4 s; the live picture shows the people clearly. Motion is found; recognising people is less certain than by day |
+| Talk, Listen, Say, stored messages, brightness, night view | Work from the viewer |
+| Web viewer in headless Chromium against the app | Pairs, shows events, plays a clip, reads settings and messages. The emulator's network does not carry WebRTC to the computer, so live video there was only checked against a mock |
+
+The emulator's camera records at most 720p, has no zoom and no flashlight, and ran without sound.
+
 ## Manual pass on real hardware (the previous version)
 
 Device: **Google Pixel 10a, Android 16** (debug build, USB connected). Control API reached through `adb forward`; the stream pointed at a small fake WHIP server through `adb reverse`.
@@ -90,7 +112,10 @@ Device: **Google Pixel 10a, Android 16** (debug build, USB connected). Control A
 Recordings at twice the needed size; a recorder that reported "recording" while receiving no video after the camera was preempted; Stop leaving a zombie service while the app was bound; a foreground-service crash on Android 14+ without the microphone; errored segments being discarded and a possible tight restart loop; uploads that cancelled and duplicated themselves; a control server that one slow client could stall; a native-memory race on shutdown; and several web-viewer issues (token sent to arbitrary `?control=` hosts, requests that could stall forever).
 
 ## Not covered yet
-- The Wall and Day version on real phones, with real Wi-Fi between them, and over Tailscale.
+- This version on real phones, with real Wi-Fi between them, and over Tailscale.
+- 1440p and 4K, zoom, tap to focus, Low Light Boost and the flashlight at night: the emulator has none of them.
+- How it sounds: loudness and echo while both sides talk.
+- Battery use of the alerts on a viewer phone over a whole day.
 - The web viewer in Firefox and Safari, and with several real cameras.
 - Scanning the QR code with a real camera (the emulator pass pasted the code).
 - Snapshot capture, storage-full pause, downtime alert and the microphone opt-in on a real phone.

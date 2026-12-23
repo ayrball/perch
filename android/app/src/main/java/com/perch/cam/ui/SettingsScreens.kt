@@ -216,7 +216,7 @@ private fun SharedSettings(
     )
     Line()
     ChoiceRow(
-        "Space for clips on the phone", listOf(2, 4, 8, 16, 32, 64).map { it to "$it GB" }, s.maxStorageGb, shown = "${s.maxStorageGb} GB"
+        "Space for clips", listOf(2, 4, 8, 16, 32, 64).map { it to "$it GB" }, s.maxStorageGb, shown = "${s.maxStorageGb} GB"
     ) { onChange(s.copy(maxStorageGb = it)) }
 
     GroupTitle("What it notices")

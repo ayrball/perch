@@ -298,7 +298,7 @@ private fun EventRow(event: CameraEvent, link: CameraLink?, showCamera: Boolean,
             .fillMaxWidth().padding(horizontal = 16.dp, vertical = if (system) 10.dp else 7.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically
     ) {
-        if (system) Box(Modifier.width(128.dp), contentAlignment = Alignment.CenterEnd) { Icon(event.icon(), null, Modifier.size(20.dp), tint = palette.muted) }
+        if (system) Box(Modifier.width(128.dp), contentAlignment = Alignment.Center) { Icon(event.icon(), null, Modifier.size(24.dp), tint = palette.muted) }
         else Snapshot(event, link)
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

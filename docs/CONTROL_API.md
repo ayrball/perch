@@ -159,7 +159,8 @@ The clip as `video/mp4`. Supports `Range` (`206`, `416`).
 | `recordAudio`, `viewersCanHear`, `takeMessages` | Only have an effect while `micAllowed` is true |
 | `speakerVolume` | 10–100 |
 | `greetingDelaySeconds` | 3–600: how long a person must stay in view |
-| `greetingMessageId` | The `id` of a stored message |
+| `greetingMessageId` | The `id` of a stored message. If that message was deleted, the first one is said |
+| `takeMessages` | Only works together with `greeting`: the visitor speaks after it |
 
 ### Stored messages: `/api/messages`
 What the camera phone can say. At most 30.
@@ -169,10 +170,10 @@ What the camera phone can say. At most 30.
 | `GET /api/messages` | | `[{ "id": "hello", "name": "Hello. How can I help you?", "text": "Hello. How can I help you?", "seconds": 0 }]`; `text` is `null` for a recorded voice |
 | `POST /api/messages` | `{"text": "…"}` (1–300 characters) | `201` and the new message |
 | `POST /api/messages` | `{"name": "…", "seconds": 4, "audio": "<Base64 of an MP4 audio file, at most 300 KB>"}` | `201` and the new message |
-| `DELETE /api/messages/{id}` | | |
+| `DELETE /api/messages/{id}` | | Answers `{"removed": true}` |
 | `POST /api/messages/{id}/play` | | Says it through the camera phone's speaker |
 | `GET /api/messages/{id}/audio` | | The recorded voice (`audio/mp4`) |
-| `POST /api/say` | `{"text": "…"}` | Says it once, without storing it |
+| `POST /api/say` | `{"text": "…"}` | Says it once, without storing it. Answers `{"said": "…"}` |
 
 ### Live video: `POST /api/whep`
 Standard [WHEP](https://datatracker.ietf.org/doc/draft-ietf-wish-whep/), without trickle ICE. Send the complete SDP offer as `application/sdp` with a receive-only video section. The answer is `201` with the SDP and a `Location: /api/whep/{session}` header. `DELETE` that address to stop watching. A session also ends by itself about 10 seconds after the viewer is gone. `503`: 4 viewers are already watching.
@@ -191,7 +192,7 @@ Each returns the updated status object.
 | `POST /api/siren` | `{"seconds": 10}` | 1–60 s, default 10. Plays the alarm sound at full alarm volume |
 | `POST /api/siren/stop` | – | Also available as *Silence siren* in the phone's notification |
 | `POST /api/camera/flip` | – | Takes effect at the next recording segment boundary (the current segment is saved first) |
-| `POST /api/camera` | `{"zoom": 2.0, "exposure": 3, "focus": {"x": 0.5, "y": 0.4}}` | Any subset. Zoom and exposure are kept within `limits`. `409` when this camera has a fixed focus |
+| `POST /api/camera` | `{"zoom": 2.0, "exposure": 3, "focus": {"x": 0.5, "y": 0.4}}` | Any subset. Zoom and exposure are kept within `limits`. `focus` is a point in the picture as the viewer sees it, like the boxes in `objects`. `409` when this camera has a fixed focus |
 | `POST /api/camera/restart` | – | Closes and opens the camera again |
 | `POST /api/recording` | `{"on": false}` | Pauses or resumes recording. The live view and this API go on |
 

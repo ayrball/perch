@@ -101,6 +101,10 @@
                 tools:node="remove" />
         </provider>
 
+        <!-- The detection library reports usage counts to Google through this service. Without it nothing is sent. -->
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            tools:node="remove" />
     </application>
 
 </manifest>

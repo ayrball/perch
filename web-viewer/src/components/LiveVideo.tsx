@@ -80,7 +80,8 @@ export function LiveVideo({ link, fit, children }: LiveVideoProps) {
         style={{ objectFit: fit }}
         hidden={!stream}
       />
-      {!stream && (
+      {/* The stream is there before its first picture, or without one when the network blocks it. */}
+      {!picture && (
         <p className="live-note" role="status">
           {explain(link, error)}
         </p>
