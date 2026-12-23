@@ -74,7 +74,7 @@ Install `android/app/build/outputs/apk/debug/app-debug.apk` on every phone.
 
 **2. The camera phone** — open Perch, tap **Be a camera**, allow the camera. To back up to Drive, open Settings → *Connect Google Drive* (one-time Google Cloud setup: [docs/GOOGLE_DRIVE_SETUP.md](docs/GOOGLE_DRIVE_SETUP.md)).
 
-*Broken screen, or no wish to touch it?* Turn on USB debugging on the phone (a USB mouse works), connect it to a Windows computer, and run this. It installs Perch, starts the camera and shows the pairing code on the computer. Run it again to update.
+*Broken screen, or no wish to touch it?* Turn on USB debugging on the phone with a USB mouse. Then unplug the mouse, connect the phone to a Windows computer, and accept *Allow USB debugging* on the phone. That is one touch, or a click with a Bluetooth mouse you paired before. Then run this. It installs Perch, starts the camera and shows the pairing code on the computer. Run it again to update.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\setup-camera.ps1 -Name "Front door"
