@@ -1,6 +1,6 @@
 # 🧪 Testing
 
-Three layers: fast JVM unit tests, tests that run on a real phone, and a web viewer suite. Then a manual pass on hardware for the things no test can see (camera behaviour, thermals, the lock screen).
+Four layers: fast JVM unit tests, tests that run on a real phone, a web viewer suite, and tests of the service in Cloudflare's local runtime. Then a manual pass on hardware for the things no test can see (camera behaviour, thermals, the lock screen).
 
 ## Running everything
 
@@ -13,6 +13,9 @@ cd android && ANDROID_HOME=... ./run-device-tests.sh [device-serial] [test-class
 
 # Web viewer
 cd web-viewer && npm test && npm run build
+
+# Service
+cd service && npm ci && npm run typecheck && npm test
 ```
 
 Gradle needs JDK 17–21 (the Kotlin compiler here does not know JDK 25).
@@ -88,6 +91,21 @@ Same setup, with a 140 s video as the camera: an empty street, then people walki
 | Talk, Listen, Say, stored messages, brightness, night view | Work from the viewer |
 | Web viewer in headless Chromium against the app | Pairs, shows events, plays a clip, reads settings and messages. The emulator's network does not carry WebRTC to the computer, so live video there was only checked against a mock |
 
+### Watch from anywhere (Android 15 emulator, local service, local relay)
+
+The service ran in Cloudflare's local runtime on the computer, with a small TURN server beside it. The viewers had the pairing code without any address at home.
+
+| Scenario | Result |
+|---|---|
+| App, direct connection | Connected in 1.1 to 2.0 s; live picture and status |
+| App, only the relay allowed on both sides | Connected in 1.6 to 2.0 s, once in 10.6 s; live picture |
+| Clip through the tunnel, app side | 37 MB in 20 s, identical to the file on the phone; a part request and 30 requests, 10 at a time, all answered |
+| Browser on the computer, through the relay | Live picture, listen and talk, pause and resume; a 33.5 MB clip was identical and played |
+| Service stopped while somebody watches | The picture goes on; the camera returns to the service by itself |
+| New code on the camera | The open tunnel closes at once and the camera moves to a new room |
+
+Real mobile networks, Cloudflare itself and its relay are not tried yet.
+
 ### Hands-free start (Android 15 emulator, nobody touches the phone)
 
 Recording counts as back when the clip's length grows, not when the service is alive.
@@ -128,6 +146,7 @@ Recordings at twice the needed size; a recorder that reported "recording" while 
 
 ## Not covered yet
 - This version on real phones, with real Wi-Fi between them, and over Tailscale.
+- The Perch service on Cloudflare, its relay, and real mobile networks.
 - 1440p and 4K, Low Light Boost, and a real zoom, focus and flashlight.
 - How it sounds: loudness and echo while both sides talk.
 - Battery use of the alerts on a viewer phone over a whole day.

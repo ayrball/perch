@@ -3,7 +3,7 @@
 # 🦉 Perch
 
 **Turn an old Android phone into an always-on security camera.**
-Watch, listen and talk from your other phone or a browser, get an alert when somebody is there, and back up clips to Google Drive — no subscription, no server, no Perch cloud.
+Watch, listen and talk from your other phone or a browser, get an alert when somebody is there, and back up clips to Google Drive — no subscription, and nobody else holds your video.
 
 [![CI](https://github.com/ayrball/perch/actions/workflows/ci.yml/badge.svg)](https://github.com/ayrball/perch/actions/workflows/ci.yml)
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)
@@ -23,7 +23,7 @@ Most "turn your old phone into a camera" apps either stream through someone's cl
 - **It never fills the phone.** Local recordings are capped (default 8 GB). If the cap is hit, already-backed-up footage goes first, then the oldest un-backed-up footage. In Drive, clips are deleted after 14 days or above 10 GB; you choose both limits. A new segment only starts when there is room for all of it (the margin scales with quality and length), and if the phone is truly full you get a "Storage full" alert instead of silence.
 - **It stays cool.** Motion is checked about 8 times a second instead of on every frame, and recognition only runs at full rate right after movement, so an empty room costs very little. Above 45 °C it also drops to 720p and slows the stream, then returns to normal below 41 °C.
 - **It recovers, and tells you when it couldn't.** If another app grabs the camera, or the camera stays open but stops delivering frames, Perch re-binds instead of silently recording nothing. After a reboot or a crash it resumes where Android allows it, asks for one tap where it doesn't, and records a "Camera was offline for N min" alert so gaps are never invisible.
-- **Your footage stays yours.** Detection runs on the phone, and the usage reports of the detection library are switched off. Live video goes straight from phone to phone. Backup goes to *your* Google Drive and Perch can only see the files it created.
+- **Your footage stays yours.** Detection runs on the phone, and the usage reports of the detection library are switched off. Live video is encrypted between the camera phone and the viewer, also when a relay has to pass it on. Backup goes to *your* Google Drive and Perch can only see the files it created.
 
 ## Features
 
@@ -38,6 +38,7 @@ Most "turn your old phone into a camera" apps either stream through someone's cl
 | 👋 **Greeting and messages** | Perch can speak to a person who stays longer than you choose, and record what they answer. Store texts or your own voice and play them with one tap |
 | 🌙 **Night view** | Longer exposure, Low Light Boost on Android 15 phones that have it, and a brighter live picture. Not infrared: it needs a little light. The flashlight can turn on for people |
 | ☁️ **Google Drive backup** | WorkManager uploads, Wi-Fi-only by default, real sign-in verification, a notification if access is revoked or Drive is full |
+| 🌍 **Watch from anywhere** | Optional: with [your own free-to-start Perch service](service/README.md), live view, calls, clips and controls work from any network, in the app and in a browser. Without it, Perch works at home or over Tailscale |
 | 🎛️ **Remote controls** | Zoom, focus, brightness, night view, flashlight, siren, front or back camera, pause, restart and every setting, from any paired viewer |
 | 🔗 **Pairing** | Scan the QR code on the camera phone, or paste it as text. *Make a new code* signs every viewer out |
 | 🔁 **Boot / restart handling** | Auto-resume where Android allows it, a "tap to resume" notification where it doesn't, and an alert saying how long the camera was offline |
@@ -82,7 +83,10 @@ powershell -ExecutionPolicy Bypass -File tools\setup-camera.ps1 -Name "Front doo
 
 **3. Your own phone** — open Perch, tap **Watch my cameras**, and scan the code shown under **Add a viewer** on the camera phone. On a computer, open the address shown there and paste the code.
 
-**Away from home:** install [Tailscale](https://tailscale.com) on the phones *before* you pair. The code then also contains the Tailscale address.
+**Away from home**, choose one:
+
+- **The Perch service.** Put [the small service](service/README.md) in your own Cloudflare account and build the app with its address (`perchService=https://…` in `~/.gradle/gradle.properties`). Viewers then find the camera from any network, and the service's own page works in any browser, with the microphone. It introduces the two devices to each other and does not get the access code. Turn it off per camera with *Watch from anywhere*.
+- **Tailscale.** Install [Tailscale](https://tailscale.com) on the phones *before* you pair. The code then also contains the Tailscale address.
 
 ## Documentation
 
@@ -90,6 +94,7 @@ powershell -ExecutionPolicy Bypass -File tools\setup-camera.ps1 -Name "Front doo
 |---|---|
 | [Media server](docs/STREAMING_SETUP.md) | Optional: also publish the live video to MediaMTX |
 | [Camera phone API](docs/CONTROL_API.md) | Every endpoint, the status JSON, the security model |
+| [Perch service](service/README.md) | Optional: watch from any network. Setup, costs, what the service can see |
 | [Google Drive setup](docs/GOOGLE_DRIVE_SETUP.md) | Google Cloud project, OAuth client, how backup behaves |
 | [Testing](docs/TESTING.md) | What is covered, what was checked on a real phone, how to run it all |
 
@@ -107,9 +112,9 @@ The web viewer was tried in Chromium against the app on that emulator.
 - Up to 2 people can listen or talk at once, and 4 can watch.
 - The web viewer plays clips up to 300 MB. The phone app plays longer ones.
 - Perch finds people, it does not identify them. Somebody small, far away or mostly hidden can count as motion only.
-- Alerts come straight from the camera phone, without a push service. The viewer phone must reach it (home Wi-Fi or Tailscale), and Android battery saving can delay them.
+- Alerts come straight from the camera phone, without a push service. The viewer phone must reach it (home Wi-Fi or Tailscale; the Perch service does not carry alerts yet), and Android battery saving can delay them.
 - If your router gives the camera phone a new address while no viewer is connected, scan the code again. A reserved address in the router avoids this.
-- The API is plain HTTP, protected by the token. Use it at home or through a VPN such as Tailscale, never open it to the internet.
+- The API is plain HTTP, protected by the token. Use it at home, through the Perch service (which wraps it in an encrypted connection) or through a VPN such as Tailscale. Never open its port to the internet.
 - A killed process leaves the segment being written cut off. Perch indexes it as *Recovered* rather than deleting it, but a cut-off mp4 may not play in every player.
 
 ## Repository layout
@@ -124,12 +129,14 @@ perch/
 │       ├── streaming/  WhepServer (direct viewers), WebRTCPublisher (optional media server)
 │       ├── control/    ControlApi, ControlServer, clip and page serving, SirenPlayer
 │       ├── voice/      Stored messages, speaking, the greeting, visitor messages
+│       ├── away/       Watching from other networks: keys, service connection, tunnel
 │       ├── viewer/     Pairing, alerts, paired cameras, live connection, the day's events
 │       ├── backup/     Drive helper, connector, upload worker, DriveJanitor
 │       ├── storage/    RetentionPlanner / RetentionManager
 │       ├── data/       SQLite database + migrations, preferences
 │       └── ui/         Compose screens
 ├── web-viewer/         React 19 + TypeScript + Vite, served by the camera phone
+├── service/            Optional Cloudflare service that introduces viewer and camera
 └── docs/               Setup guides, API reference, testing notes
 ```
 
