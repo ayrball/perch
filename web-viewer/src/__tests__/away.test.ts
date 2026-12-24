@@ -3,7 +3,7 @@ import vectors from '../../../service/test-vectors.json'
 import { awayKeys } from '../lib/awayKeys'
 import { CameraLink, HOME_FIRST_MS } from '../lib/cameraLink'
 import { cleanService, parsePairingCode, type Camera } from '../lib/cameras'
-import { httpOver, openTunnel } from '../lib/tunnel'
+import { httpOver, openTunnel, usableServers } from '../lib/tunnel'
 import { makeCamera, makeStatus, pairingCode } from '../test-utils/fixtures'
 
 const SERVICE = 'https://perch.example'
@@ -263,6 +263,19 @@ describe('the tunnel', () => {
     await expect(opening).rejects.toThrow()
     expect(socket.closed).toBe(true)
     expect(FakePeer.made[0].closed).toBe(true)
+  })
+
+  it('leaves out servers that would make the browser refuse the whole list', () => {
+    const login = { username: 'u', credential: 'c' }
+    expect(
+      usableServers([
+        { urls: ['garbage', 'stun:a.example:3478'] },
+        { urls: ['turn:a.example:3478'] },
+        { urls: ['turns:a.example:443?transport=tcp'], ...login },
+        null,
+      ]),
+    ).toEqual([{ urls: ['stun:a.example:3478'] }, { urls: ['turns:a.example:443?transport=tcp'], ...login }])
+    expect(usableServers('x')).toEqual([])
   })
 
   it('gives up at once when the camera is not there', async () => {

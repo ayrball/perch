@@ -70,7 +70,7 @@ class ViewerTunnels private constructor(private val context: Context) : AwayRout
                 tunnel.open()
             } catch (e: CameraAwayException) {
                 tunnel.close()
-                AbsentCamera(e.socket).also { absent[key] = it; scope.launch { it.await(); absent.remove(key, it) } }
+                AbsentCamera(e.socket).also { absent[key] = it; scope.launch { try { it.await() } finally { absent.remove(key, it) } } }
                 throw e
             } catch (e: Throwable) {
                 tunnel.close()

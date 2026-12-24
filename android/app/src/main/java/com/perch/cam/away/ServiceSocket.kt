@@ -70,6 +70,8 @@ internal class ServiceSocket(service: String, keys: AwayKeys, role: String) {
         fun iceServers(message: Map<String, Any?>): List<PeerConnection.IceServer> =
             (message["ice"] as? List<*>).orEmpty().filterIsInstance<Map<*, *>>().mapNotNull { server ->
                 val urls = (server["urls"] as? List<*>).orEmpty().filterIsInstance<String>().filter(ICE_URL::matches)
+                    // Or for a relay without a name and a password.
+                    .filter { it.startsWith("stun:") || (server["username"] as? String).orEmpty().isNotEmpty() && (server["credential"] as? String).orEmpty().isNotEmpty() }
                 if (urls.isEmpty()) null else PeerConnection.IceServer.builder(urls)
                     .setUsername(server["username"] as? String ?: "")
                     .setPassword(server["credential"] as? String ?: "")

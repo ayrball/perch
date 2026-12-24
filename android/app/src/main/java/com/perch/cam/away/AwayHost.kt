@@ -53,7 +53,7 @@ class AwayHost(context: Context, private val service: String, token: String, pri
         SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> Log.w(tag, "Away", e) }
     )
     private val keys = AwayKeys(token)
-    private val offers = OfferMemory()
+    private val offers = OfferMemory<Reply>()
     private val tunnels = CopyOnWriteArrayList<Tunnel>()
     private val networkBack = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
@@ -117,20 +117,26 @@ class AwayHost(context: Context, private val service: String, token: String, pri
         val offer = keys.openOffer(sealed) ?: return // not one of our viewers
         // A viewer asks again when its first answer got lost. Somebody who recorded an offer can send it
         // again too. Both get the same answer, which costs nothing and is of no use without the viewer's keys.
-        if (!offers.isNew(sealed)) {
-            offers.answer(sealed)?.let { socket.send("t" to "answer", "to" to viewer, "data" to it) }
-            return
+        val reply = Reply(socket)
+        if (!offers.isNew(sealed, reply)) {
+            val earlier = offers.current(sealed) ?: return
+            if (earlier.socket === socket || earlier.tunnel?.wasConnected == true) {
+                earlier.answer?.let { socket.send("t" to "answer", "to" to viewer, "data" to it) }
+                return
+            }
+            // This phone came back to the service, perhaps on another network, where the first answer leads nowhere.
+            if (!offers.change(sealed, earlier, reply)) return
+            earlier.tunnel?.close()
         }
         // Somebody who is watching never has to make room for a new offer.
         if (tunnels.size >= MAX_TUNNELS) (tunnels.firstOrNull { !it.wasConnected } ?: return).close()
         var made: Tunnel? = null
         try {
-            val tunnel = Tunnel().also { made = it; tunnels.add(it) }
+            val tunnel = Tunnel().also { made = it; reply.tunnel = it; tunnels.add(it) }
             val answer = keys.sealAnswer(tunnel.answer(offer), sealed)
-            offers.keep(sealed, answer)
+            reply.answer = answer
             socket.send("t" to "answer", "to" to viewer, "data" to answer)
             delay(CONNECT_MS)
-            offers.keep(sealed, null)
             if (!tunnel.wasConnected) tunnel.close()
         } catch (e: CancellationException) {
             made?.close()
@@ -138,7 +144,15 @@ class AwayHost(context: Context, private val service: String, token: String, pri
         } catch (e: Exception) {
             Log.w(tag, "Could not answer a viewer: ${e.message}")
             made?.close()
+        } finally {
+            offers.change(sealed, reply, null)
         }
+    }
+
+    /** What an offer got, for as long as its viewer may still need it. */
+    private class Reply(val socket: ServiceSocket) {
+        @Volatile var tunnel: Tunnel? = null
+        @Volatile var answer: String? = null
     }
 
     private inner class Tunnel : PeerObserverAdapter() {
@@ -216,25 +230,31 @@ class AwayHost(context: Context, private val service: String, token: String, pri
 internal const val TUNNEL_HTTP = "http"
 
 /** The offers of the last hours, so that an old one can't start work on the phone again. */
-internal class OfferMemory(private val size: Int = 500) {
-    private val answers = object : LinkedHashMap<String, String?>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String?>) = size > this@OfferMemory.size
+internal class OfferMemory<T : Any>(private val size: Int = 500) {
+    private val replies = object : LinkedHashMap<String, T?>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T?>) = size > this@OfferMemory.size
     }
 
     private fun id(sealed: String) = MessageDigest.getInstance("SHA-256").digest(sealed.toByteArray()).joinToString("") { "%02x".format(it) }
 
-    /** True the first time only. */
+    /** True the first time only, and then [reply] is the current one. */
     @Synchronized
-    fun isNew(sealed: String): Boolean {
+    fun isNew(sealed: String, reply: T): Boolean {
         val id = id(sealed)
-        if (id in answers) return false
-        answers[id] = null
+        if (id in replies) return false
+        replies[id] = reply
         return true
     }
 
     @Synchronized
-    fun keep(sealed: String, answer: String?) { answers.replace(id(sealed), answer) }
+    fun current(sealed: String): T? = replies[id(sealed)]
 
+    /** False when [from] is not the current reply any more. The offer itself stays known. */
     @Synchronized
-    fun answer(sealed: String): String? = answers[id(sealed)]
+    fun change(sealed: String, from: T, to: T?): Boolean {
+        val id = id(sealed)
+        if (replies[id] !== from) return false
+        replies[id] = to
+        return true
+    }
 }

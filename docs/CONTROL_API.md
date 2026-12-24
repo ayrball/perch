@@ -234,7 +234,7 @@ room      = hex(SHA-256(key(service)))
 | viewer → service → camera | `{"t":"offer","data":"<sealed>"}`; the camera also gets `from` and `ice` |
 | camera → service → viewer | `{"t":"answer","to":"<from>","data":"<sealed>"}` |
 
-*Sealed* is `base64url(nonce (12 bytes) || AES-256-GCM(key, SDP))`. The additional data is `offer|<room>` for an offer and `answer|<room>|<hex(SHA-256(sealed offer))>` for an answer, so an answer only fits its own offer. A viewer that gets a second `ready` sends the same offer again. A camera answers each offer once; a repeated one only gets the same answer again. A viewer that gets `away` keeps its connection open and waits for `ready`.
+*Sealed* is `base64url(nonce (12 bytes) || AES-256-GCM(key, SDP))`. The additional data is `offer|<room>` for an offer and `answer|<room>|<hex(SHA-256(sealed offer))>` for an answer, so an answer only fits its own offer. A viewer that gets a second `ready` sends the same offer again. A camera works on each offer once. For 25 s a repeated one gets the same answer again, or a new one when the camera itself had to come back to the service; after that it gets nothing. A viewer that gets `away` keeps its connection open and waits for `ready`.
 
 ### In the tunnel
 

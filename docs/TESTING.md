@@ -103,6 +103,10 @@ The service ran in Cloudflare's local runtime on the computer, with a small TURN
 | Browser on the computer, through the relay | Live picture, listen and talk, pause and resume; a 33.5 MB clip was identical and played |
 | Service stopped while somebody watches | The picture goes on; the camera returns to the service by itself |
 | New code on the camera | The open tunnel closes at once and the camera moves to a new room |
+| The phone goes from Wi-Fi to mobile data and back (viewer and camera on one phone, only the tunnel allowed) | The live picture came back by itself both times |
+| The same offer sent 20 times | The camera works on it once and keeps running |
+| Camera app stopped for 40 s | The viewer makes 1 connection to the service, not one every few seconds; the picture is back about 8 s after the camera app starts |
+| Two viewers for 25 minutes, the browser through the relay | The browser stopped twice for a few seconds and came back by itself, cause not found. Camera app: 250 to 260 open files, 88 to 96 threads, 236 to 270 MB of memory |
 
 Real mobile networks, Cloudflare itself and its relay are not tried yet.
 

@@ -41,6 +41,21 @@ const ABSENT_MS = 10 * 60_000
 /** Cameras that are not at the service now. One open connection hears when each comes back. */
 const absent = new Map<string, WebSocket>()
 
+/** The browser refuses the whole list for one address that it can't read, or a relay without a name and a password. */
+export function usableServers(list: unknown): RTCIceServer[] {
+  if (!Array.isArray(list)) return []
+  return (list as Partial<RTCIceServer & { urls: string[] }>[]).flatMap(server => {
+    const { username, credential } = server ?? {}
+    const urls = (Array.isArray(server?.urls) ? server.urls : []).filter(
+      url =>
+        typeof url === 'string' &&
+        /^(stun|turns?):[A-Za-z0-9.-]{1,253}(:\d{1,5})?(\?transport=(udp|tcp))?$/.test(url) &&
+        (url.startsWith('stun:') || (Boolean(username) && Boolean(credential))),
+    )
+    return urls.length === 0 ? [] : [username && credential ? { urls, username, credential } : { urls }]
+  })
+}
+
 /** Waits on the open connection, which costs nothing, in place of asking the service every few seconds. */
 function waitForCamera(room: string, socket: WebSocket): void {
   const end = () => {
@@ -122,7 +137,7 @@ function introduce(service: string, keys: AwayKeys, { createConnection, introduc
     if (message.t === 'away') return absent()
     if (message.t === 'ready') {
       if (!pc) {
-        iceServers = Array.isArray(message.ice) ? (message.ice as RTCIceServer[]) : []
+        iceServers = usableServers(message.ice)
         pc = createConnection(iceServers)
         // An offer needs something to offer.
         pc.createDataChannel('hold')
