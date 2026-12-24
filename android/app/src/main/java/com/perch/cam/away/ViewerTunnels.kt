@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -47,6 +48,7 @@ class ViewerTunnels private constructor(private val context: Context) : AwayRout
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val tunnels = ConcurrentHashMap<String, ViewerTunnel>()
     private val locks = ConcurrentHashMap<String, Mutex>()
+    private val absent = ConcurrentHashMap<String, AbsentCamera>()
 
     /** A new access code makes a new tunnel. */
     private fun key(camera: PairedCamera) = "${camera.id}|${camera.service}|${camera.token}"
@@ -62,9 +64,14 @@ class ViewerTunnels private constructor(private val context: Context) : AwayRout
         val key = key(camera)
         return locks.getOrPut(key) { Mutex() }.withLock {
             usable(camera)?.let { return@withLock it.port }
+            absent[key]?.let { it.askedAt = SystemClock.elapsedRealtime(); throw IOException("The camera is not connected to the service") }
             val tunnel = ViewerTunnel(context, scope, service, AwayKeys(camera.token)) { gone -> tunnels.remove(key, gone) }
             try {
                 tunnel.open()
+            } catch (e: CameraAwayException) {
+                tunnel.close()
+                AbsentCamera(e.socket).also { absent[key] = it; scope.launch { it.await(); absent.remove(key, it) } }
+                throw e
             } catch (e: Throwable) {
                 tunnel.close()
                 throw e
@@ -81,6 +88,34 @@ class ViewerTunnels private constructor(private val context: Context) : AwayRout
         fun get(context: Context): ViewerTunnels = instance ?: synchronized(this) {
             instance ?: ViewerTunnels(context.applicationContext).also { instance = it }
         }
+    }
+}
+
+/** The service knows no such camera at the moment. [socket] is still open and hears when it comes back. */
+private class CameraAwayException(val socket: ServiceSocket) : IOException("The camera is not connected to the service")
+
+/** Waits on one connection, which costs nothing, in place of asking the service every few seconds. */
+private class AbsentCamera(private val socket: ServiceSocket) {
+    @Volatile var askedAt = SystemClock.elapsedRealtime()
+
+    /** Until the camera is back, the connection ends, or no screen asks for the camera any more. */
+    suspend fun await() = coroutineScope {
+        val unused = launch {
+            while (SystemClock.elapsedRealtime() - askedAt < UNUSED_MS) delay(5_000)
+            socket.close()
+        }
+        try {
+            for (message in socket.messages) if (message["t"] == "ready") break
+        } catch (_: IOException) {
+            // Asked again on a new connection.
+        } finally {
+            unused.cancel()
+            socket.close()
+        }
+    }
+
+    private companion object {
+        const val UNUSED_MS = 30_000L
     }
 }
 
@@ -106,6 +141,8 @@ private class ViewerTunnel(
     private var holder: DataChannel? = null
     private var server: ServerSocket? = null
     private var lost: Job? = null
+    /** One change after the other, or an old "disconnected" could close a tunnel that works again. */
+    private val inOrder = Dispatchers.Default.limitedParallelism(1)
     private val openedAt = SystemClock.elapsedRealtime()
     @Volatile private var usedAt = openedAt
 
@@ -116,10 +153,14 @@ private class ViewerTunnel(
 
     suspend fun open() {
         val socket = ServiceSocket(service, keys, "viewer")
+        var waits = false
         try {
             withTimeoutOrNull(OPEN_MS) { introduce(socket) } ?: throw IOException("The camera did not answer")
+        } catch (e: CameraAwayException) {
+            waits = true
+            throw e
         } finally {
-            socket.close() // the two phones need no introduction any more
+            if (!waits) socket.close() // the two phones need no introduction any more
         }
         withTimeoutOrNull(CONNECT_MS) { connected.await() } ?: throw IOException("No way to the camera was found")
         val listener = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
@@ -133,7 +174,7 @@ private class ViewerTunnel(
     private suspend fun introduce(socket: ServiceSocket) {
         var offer: String? = null
         for (message in socket.messages) when (message["t"]) {
-            "away" -> throw IOException("The camera is not connected to the service")
+            "away" -> throw CameraAwayException(socket)
             "ready" -> {
                 if (offer == null) {
                     iceServers = ServiceSocket.iceServers(message)
@@ -188,7 +229,7 @@ private class ViewerTunnel(
     // Runs on WebRTC's own thread, where closing the connection would deadlock.
     override fun onConnectionChange(state: PeerConnection.PeerConnectionState) {
         Log.d(tag, "Tunnel $state")
-        scope.launch {
+        scope.launch(inOrder) {
             when (state) {
                 PeerConnection.PeerConnectionState.CONNECTED -> { connected.complete(Unit); lost?.cancel() }
                 PeerConnection.PeerConnectionState.DISCONNECTED -> { lost?.cancel(); lost = scope.launch { delay(LOST_MS); close() } }

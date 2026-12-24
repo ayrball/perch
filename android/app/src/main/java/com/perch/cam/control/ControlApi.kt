@@ -201,12 +201,12 @@ class ControlApi(
     }
 
     /** Shows a viewer that this is its camera, before the viewer sends its code. */
-    private fun hello(request: Request): Response {
+    private suspend fun hello(request: Request): Response {
         val challenge = request.query["challenge"].orEmpty()
         val token = tokenProvider()
         if (token.isBlank()) return error(404, "Not found")
         if (!AwayKeys.isChallenge(challenge)) return error(400, "\"challenge\" must have 32 hexadecimal digits")
-        return ok(mapOf("proof" to AwayKeys(token).proof(challenge)))
+        return ok(mapOf("cameraId" to backend.status().cameraId, "proof" to AwayKeys(token).proof(challenge)))
     }
 
     /** Routes that carry an id. Files are only ever found by database id, never by a path. */

@@ -371,7 +371,8 @@ class LiveClipAndSettingsRoutesTest {
     fun provesThatItKnowsTheCodeWithoutGivingItAway() = runBlocking {
         val challenge = "00112233445566778899aabbccddeeff"
         val r = api.handle(ControlApi.Request("GET", "/api/hello", mapOf("challenge" to challenge)))
-        assertEquals("{\"proof\":\"${com.perch.cam.away.AwayKeys("t").proof(challenge)}\"}", r.body)
+        assertTrue(r.body!!.contains("\"proof\":\"${com.perch.cam.away.AwayKeys("t").proof(challenge)}\""))
+        assertTrue(r.body!!.contains("\"cameraId\":\"${backend.status().cameraId}\""))
         assertEquals(400, api.handle(ControlApi.Request("GET", "/api/hello", mapOf("challenge" to "x"))).status)
         assertEquals(404, ControlApi(backend) { "" }.handle(ControlApi.Request("GET", "/api/hello", mapOf("challenge" to challenge))).status)
     }

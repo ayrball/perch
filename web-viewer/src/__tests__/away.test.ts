@@ -270,6 +270,18 @@ describe('the tunnel', () => {
     await vi.waitFor(() => expect(FakeSocket.made).toHaveLength(1))
     FakeSocket.made[0].receive({ t: 'away' })
     await expect(opening).rejects.toThrow('The camera can\'t be reached.')
+
+    // It hears from the same connection when the camera is back, and does not ask again until then.
+    expect(FakeSocket.made[0].closed).toBe(false)
+    await expect(openTunnel(SERVICE, vectors.token, new AbortController().signal)).rejects.toThrow()
+    expect(FakeSocket.made).toHaveLength(1)
+    FakeSocket.made[0].receive({ t: 'ready', ice: [] })
+    expect(FakeSocket.made[0].closed).toBe(true)
+    const abort = new AbortController()
+    const again = openTunnel(SERVICE, vectors.token, abort.signal)
+    await vi.waitFor(() => expect(FakeSocket.made).toHaveLength(2))
+    abort.abort()
+    await expect(again).rejects.toThrow()
   })
 })
 
@@ -282,7 +294,7 @@ describe('a camera that can be reached from anywhere', () => {
     return { link, learned }
   }
   const proofOf = async (url: string, token: string) =>
-    Response.json({ proof: await (await awayKeys(token)).proof(new URL(url).searchParams.get('challenge')!) })
+    Response.json({ cameraId: 'cam-1', proof: await (await awayKeys(token)).proof(new URL(url).searchParams.get('challenge')!) })
 
   it('uses the address at home when it proves to be the camera, and leaves the service alone', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) =>
@@ -320,6 +332,7 @@ describe('a camera that can be reached from anywhere', () => {
     FakeSocket.made[0].receive({ t: 'away' })
     await vi.waitFor(() => expect(link.state.connection).toBe('unauthorized'))
     link.stop()
+    FakeSocket.made[0].onclose?.()
   })
 
   it('needs no address at home', () => {

@@ -52,6 +52,9 @@ internal class ServiceSocket(service: String, keys: AwayKeys, role: String) {
         /** The type of the first message: the service accepted the connection. */
         const val OPEN = "open"
 
+        /** WebRTC refuses the whole list for one address that it can't read. */
+        private val ICE_URL = Regex("""(stun|turns?):[A-Za-z0-9.-]{1,253}(:\d{1,5})?(\?transport=(udp|tcp))?""")
+
         private val client by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(8, TimeUnit.SECONDS)
@@ -66,7 +69,7 @@ internal class ServiceSocket(service: String, keys: AwayKeys, role: String) {
         /** The STUN and TURN servers in a message. */
         fun iceServers(message: Map<String, Any?>): List<PeerConnection.IceServer> =
             (message["ice"] as? List<*>).orEmpty().filterIsInstance<Map<*, *>>().mapNotNull { server ->
-                val urls = (server["urls"] as? List<*>).orEmpty().filterIsInstance<String>()
+                val urls = (server["urls"] as? List<*>).orEmpty().filterIsInstance<String>().filter(ICE_URL::matches)
                 if (urls.isEmpty()) null else PeerConnection.IceServer.builder(urls)
                     .setUsername(server["username"] as? String ?: "")
                     .setPassword(server["credential"] as? String ?: "")

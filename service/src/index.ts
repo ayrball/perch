@@ -164,6 +164,7 @@ export class Room extends DurableObject<Env> {
       )
       if (!response.ok) throw new Error(`status ${response.status}`)
       const servers = pick(((await response.json()) as { iceServers: IceServer[] }).iceServers)
+      if (servers.length === 0) throw new Error('no usable address')
       await this.ctx.storage.put('ice', { at: Date.now(), servers })
       return servers
     } catch (error) {

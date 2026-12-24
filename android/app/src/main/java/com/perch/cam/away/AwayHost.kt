@@ -3,6 +3,7 @@ package com.perch.cam.away
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.SystemClock
 import android.util.Log
 import com.perch.cam.streaming.IceGathering
 import com.perch.cam.streaming.PeerFactory
@@ -12,6 +13,7 @@ import com.perch.cam.streaming.peerConfig
 import com.perch.cam.streaming.setLocalDescriptionSuspend
 import com.perch.cam.streaming.setRemoteDescriptionSuspend
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +36,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -45,8 +48,12 @@ class AwayHost(context: Context, private val service: String, token: String, pri
 
     private val tag = "Perch:AwayHost"
     private val appContext = context.applicationContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // Nothing that arrives from outside may stop the camera.
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> Log.w(tag, "Away", e) }
+    )
     private val keys = AwayKeys(token)
+    private val offers = OfferMemory()
     private val tunnels = CopyOnWriteArrayList<Tunnel>()
     private val networkBack = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
@@ -79,9 +86,10 @@ class AwayHost(context: Context, private val service: String, token: String, pri
         var failures = 0
         while (true) {
             val socket = ServiceSocket(service, keys, "camera")
+            var openedAt = 0L
             try {
                 for (message in socket.messages) when (message["t"]) {
-                    ServiceSocket.OPEN -> { failures = 0; _connected.value = true }
+                    ServiceSocket.OPEN -> { openedAt = SystemClock.elapsedRealtime(); _connected.value = true }
                     "offer" -> {
                         val from = message["from"] as? String ?: continue
                         val offer = message["data"] as? String ?: continue
@@ -97,7 +105,8 @@ class AwayHost(context: Context, private val service: String, token: String, pri
                 _connected.value = false
                 socket.close()
             }
-            failures++
+            // A connection that ends at once, for example because another phone uses the same code, is a failure too.
+            failures = if (openedAt > 0 && SystemClock.elapsedRealtime() - openedAt > STEADY_MS) 1 else failures + 1
             // Not all cameras at the same moment, after the service was away.
             val wait = minOf(1_000L shl (failures - 1).coerceIn(0, 6), 60_000L)
             withTimeoutOrNull(wait / 2 + (Math.random() * wait).toLong()) { networkBack.first() }
@@ -106,19 +115,29 @@ class AwayHost(context: Context, private val service: String, token: String, pri
 
     private suspend fun answer(socket: ServiceSocket, viewer: String, sealed: String) {
         val offer = keys.openOffer(sealed) ?: return // not one of our viewers
-        while (tunnels.size >= MAX_TUNNELS) tunnels.first().close()
-        val tunnel = Tunnel()
-        tunnels.add(tunnel)
+        // A viewer asks again when its first answer got lost. Somebody who recorded an offer can send it
+        // again too. Both get the same answer, which costs nothing and is of no use without the viewer's keys.
+        if (!offers.isNew(sealed)) {
+            offers.answer(sealed)?.let { socket.send("t" to "answer", "to" to viewer, "data" to it) }
+            return
+        }
+        // Somebody who is watching never has to make room for a new offer.
+        if (tunnels.size >= MAX_TUNNELS) (tunnels.firstOrNull { !it.wasConnected } ?: return).close()
+        var made: Tunnel? = null
         try {
-            socket.send("t" to "answer", "to" to viewer, "data" to keys.sealAnswer(tunnel.answer(offer), sealed))
+            val tunnel = Tunnel().also { made = it; tunnels.add(it) }
+            val answer = keys.sealAnswer(tunnel.answer(offer), sealed)
+            offers.keep(sealed, answer)
+            socket.send("t" to "answer", "to" to viewer, "data" to answer)
             delay(CONNECT_MS)
+            offers.keep(sealed, null)
             if (!tunnel.wasConnected) tunnel.close()
         } catch (e: CancellationException) {
-            tunnel.close()
+            made?.close()
             throw e
         } catch (e: Exception) {
             Log.w(tag, "Could not answer a viewer: ${e.message}")
-            tunnel.close()
+            made?.close()
         }
     }
 
@@ -128,6 +147,8 @@ class AwayHost(context: Context, private val service: String, token: String, pri
         private val pipes = CopyOnWriteArrayList<TunnelPipe>()
         private val closed = AtomicBoolean()
         private var lost: Job? = null
+        /** One change after the other, or an old "disconnected" could close a tunnel that works again. */
+        private val inOrder = Dispatchers.Default.limitedParallelism(1)
         private val pc: PeerConnection = PeerFactory.get(appContext).createPeerConnection(peerConfig(iceServers), this)
             ?: throw IOException("Could not create peer connection")
 
@@ -143,8 +164,10 @@ class AwayHost(context: Context, private val service: String, token: String, pri
 
         override fun onDataChannel(channel: DataChannel) {
             // Only holds the tunnel open.
-            if (channel.label() != TUNNEL_HTTP) return
-            if (closed.get() || pipes.size >= MAX_PIPES) return channel.close()
+            if (channel.label() != TUNNEL_HTTP) return TunnelPipe.threads.execute { runCatching { channel.dispose() } }
+            if (closed.get() || pipes.size >= MAX_PIPES) {
+                return TunnelPipe.threads.execute { runCatching { channel.close(); channel.dispose() } }
+            }
             val pipe = TunnelPipe(channel, answers = true) { pipes.remove(it) }
             pipes.add(pipe)
             TunnelPipe.threads.execute {
@@ -160,7 +183,7 @@ class AwayHost(context: Context, private val service: String, token: String, pri
         // Runs on WebRTC's own thread, where closing the connection would deadlock.
         override fun onConnectionChange(state: PeerConnection.PeerConnectionState) {
             Log.d(tag, "Tunnel $state")
-            scope.launch {
+            scope.launch(inOrder) {
                 when (state) {
                     PeerConnection.PeerConnectionState.CONNECTED -> { wasConnected = true; lost?.cancel() }
                     PeerConnection.PeerConnectionState.DISCONNECTED -> { lost?.cancel(); lost = scope.launch { delay(LOST_MS); close() } }
@@ -184,9 +207,34 @@ class AwayHost(context: Context, private val service: String, token: String, pri
         const val MAX_TUNNELS = 8
         const val MAX_PIPES = 32
         const val CONNECT_MS = 25_000L
+        const val STEADY_MS = 30_000L
         const val LOST_MS = 15_000L
     }
 }
 
 /** The name of a data channel that carries one HTTP connection. */
 internal const val TUNNEL_HTTP = "http"
+
+/** The offers of the last hours, so that an old one can't start work on the phone again. */
+internal class OfferMemory(private val size: Int = 500) {
+    private val answers = object : LinkedHashMap<String, String?>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String?>) = size > this@OfferMemory.size
+    }
+
+    private fun id(sealed: String) = MessageDigest.getInstance("SHA-256").digest(sealed.toByteArray()).joinToString("") { "%02x".format(it) }
+
+    /** True the first time only. */
+    @Synchronized
+    fun isNew(sealed: String): Boolean {
+        val id = id(sealed)
+        if (id in answers) return false
+        answers[id] = null
+        return true
+    }
+
+    @Synchronized
+    fun keep(sealed: String, answer: String?) { answers.replace(id(sealed), answer) }
+
+    @Synchronized
+    fun answer(sealed: String): String? = answers[id(sealed)]
+}

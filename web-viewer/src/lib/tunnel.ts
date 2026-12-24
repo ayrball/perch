@@ -36,9 +36,30 @@ export const canTunnel = (): boolean => canSeal() && typeof RTCPeerConnection ==
 
 let opened = 0
 
+/** Longer than this nobody waits for a camera on one connection. */
+const ABSENT_MS = 10 * 60_000
+/** Cameras that are not at the service now. One open connection hears when each comes back. */
+const absent = new Map<string, WebSocket>()
+
+/** Waits on the open connection, which costs nothing, in place of asking the service every few seconds. */
+function waitForCamera(room: string, socket: WebSocket): void {
+  const end = () => {
+    clearTimeout(timer)
+    if (absent.get(room) === socket) absent.delete(room)
+    socket.onmessage = socket.onclose = socket.onerror = null
+    socket.close()
+  }
+  const timer = setTimeout(end, ABSENT_MS)
+  absent.set(room, socket)
+  socket.onclose = socket.onerror = end
+  socket.onmessage = event => {
+    if (String(event.data).includes('"ready"')) end()
+  }
+}
+
 export async function openTunnel(service: string, token: string, signal: AbortSignal): Promise<Tunnel> {
   const keys = await awayKeys(token)
-  if (signal.aborted) throw new NetworkError()
+  if (signal.aborted || absent.has(keys.room)) throw new NetworkError()
 
   let pc: RTCPeerConnection | null = null
   const cleanUp: (() => void)[] = []
@@ -65,9 +86,13 @@ export async function openTunnel(service: string, token: string, signal: AbortSi
         createConnection: iceServers => (pc = new RTCPeerConnection({ iceServers })),
         introduced,
         fail,
+        absent: () => {
+          waitForCamera(keys.room, socket)
+          fail()
+        },
       })
       // The two devices need no introduction any more.
-      cleanUp.push(() => socket.close())
+      cleanUp.push(() => absent.get(keys.room) !== socket && socket.close())
     })
   } catch (error) {
     ;(pc as RTCPeerConnection | null)?.close()
@@ -81,9 +106,10 @@ interface Introduction {
   createConnection: (iceServers: RTCIceServer[]) => RTCPeerConnection
   introduced: (pc: RTCPeerConnection, iceServers: RTCIceServer[]) => void
   fail: () => void
+  absent: () => void
 }
 
-function introduce(service: string, keys: AwayKeys, { createConnection, introduced, fail }: Introduction): WebSocket {
+function introduce(service: string, keys: AwayKeys, { createConnection, introduced, fail, absent }: Introduction): WebSocket {
   const socket = new WebSocket(`${service.replace(/^http/, 'ws')}/v1/rooms/${keys.room}/viewer`, [
     'perch1',
     `key.${keys.auth}`,
@@ -93,7 +119,7 @@ function introduce(service: string, keys: AwayKeys, { createConnection, introduc
   let offer: string | null = null
 
   const onMessage = async (message: Record<string, unknown>) => {
-    if (message.t === 'away') return fail()
+    if (message.t === 'away') return absent()
     if (message.t === 'ready') {
       if (!pc) {
         iceServers = Array.isArray(message.ice) ? (message.ice as RTCIceServer[]) : []

@@ -18,11 +18,11 @@ perch1.<base64url of UTF-8 JSON, no padding>
 `service` is present when the camera can be found from other networks: the address of its [Perch service](../service/README.md). `hosts` may be empty then.
 
 ### Security model
-- Every request except CORS preflights needs `Authorization: Bearer <token>`. The token is compared in constant time.
-- After 5 wrong tokens from one address in a minute that address gets `429` until the minute is up.
+- Every request except CORS preflights and `/api/hello` needs `Authorization: Bearer <token>`. The token is compared in constant time.
+- After 5 wrong tokens from one address in a minute that address gets `429` until the minute is up. This does not count for the phone itself (`127.0.0.1`), where every viewer from another network arrives; a token has about 185 random bits, so guessing it is hopeless anyway.
 - **The pairing code contains the token. Whoever has it can watch live, play every clip and change camera settings.** Treat it like a password. *New code* on the camera phone signs every viewer out.
 - It is plain HTTP on your local network, so somebody who can record that network's traffic can read the token. Live video itself is always encrypted (WebRTC). Tailscale encrypts everything.
-- When the pairing has a `service`, a viewer first asks each address at home to prove that it is this camera (`GET /api/hello`), and only then sends the token. Without a `service`, and on a page that a phone serves over plain `http` (browsers do not offer the cryptography there), the token goes to every saved address. If your router gives a camera's old address to another device, that device can then receive the token; a reserved address in the router avoids this.
+- When the pairing has a `service`, a viewer first asks each address at home to show that it knows the token (`GET /api/hello`), and only then sends it. That stops strangers who happen to have the same address; it does not stop an attacker inside your home network, who can read plain `http` anyway. Without a `service`, and on a page that a phone serves over plain `http` (browsers do not offer the cryptography there), the token goes to every saved address. If your router gives a camera's old address to another device, that device can then receive the token; a reserved address in the router avoids this.
 - The viewer page (`/`, `/assets/...`) loads without a token. It holds no data.
 - Do not port-forward it to the internet. Use the Perch service or a VPN (Tailscale/WireGuard) to reach it from outside.
 - The token is encrypted with a key held in the phone's Android Keystore, and app backups are disabled, so a copied settings file does not reveal it.
@@ -32,7 +32,7 @@ perch1.<base64url of UTF-8 JSON, no padding>
 Unless noted, bodies and responses are JSON. Every response carries `Access-Control-Allow-Origin: *` (including `401`/`4xx`), and `OPTIONS` preflights are answered without credentials.
 
 ### `GET /api/hello?challenge=<32 hex digits>`
-The only request without a token. The answer `{"proof": "<64 hex digits>"}` shows that the camera knows the access code, without telling it: HMAC-SHA256 of the challenge with the hello key [below](#keys).
+The only request without a token. The answer `{"cameraId": "…", "proof": "<64 hex digits>"}` shows that the camera knows the access code, without telling it: HMAC-SHA256 of the challenge with the hello key [below](#keys).
 
 ### `GET /api/status`
 ```json
@@ -234,7 +234,7 @@ room      = hex(SHA-256(key(service)))
 | viewer → service → camera | `{"t":"offer","data":"<sealed>"}`; the camera also gets `from` and `ice` |
 | camera → service → viewer | `{"t":"answer","to":"<from>","data":"<sealed>"}` |
 
-*Sealed* is `base64url(nonce (12 bytes) || AES-256-GCM(key, SDP))`. The additional data is `offer|<room>` for an offer and `answer|<room>|<hex(SHA-256(sealed offer))>` for an answer, so an answer only fits its own offer. A viewer that gets a second `ready` sends the same offer again.
+*Sealed* is `base64url(nonce (12 bytes) || AES-256-GCM(key, SDP))`. The additional data is `offer|<room>` for an offer and `answer|<room>|<hex(SHA-256(sealed offer))>` for an answer, so an answer only fits its own offer. A viewer that gets a second `ready` sends the same offer again. A camera answers each offer once; a repeated one only gets the same answer again. A viewer that gets `away` keeps its connection open and waits for `ready`.
 
 ### In the tunnel
 

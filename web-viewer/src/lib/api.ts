@@ -450,8 +450,15 @@ async function failOnError(response: Response): Promise<void> {
   if (!response.ok) throw new HttpError(response.status, await errorMessage(response))
 }
 
-const readProof = (raw: unknown): string | null =>
-  isRecord(raw) && typeof raw.proof === 'string' && /^[0-9a-f]{64}$/.test(raw.proof) ? raw.proof : null
+export interface Proof {
+  cameraId: string
+  proof: string
+}
+
+const readProof = (raw: unknown): Proof | null =>
+  isRecord(raw) && typeof raw.proof === 'string' && /^[0-9a-f]{64}$/.test(raw.proof)
+    ? { cameraId: stringOr(raw.cameraId, ''), proof: raw.proof }
+    : null
 
 const timedOut = () => new NetworkError('The camera did not answer in time.')
 
@@ -495,7 +502,7 @@ export class PerchClient {
   }
 
   /** What the device at this address makes of `challenge`. The access code is not sent. */
-  async getProof(challenge: string, { signal, timeoutMs }: RequestOptions = {}): Promise<string | null> {
+  async getProof(challenge: string, { signal, timeoutMs }: RequestOptions = {}): Promise<Proof | null> {
     const open = new PerchClient({ controlUrl: this.baseUrl, token: '', fetch: this.fetch })
     return open.request('GET', `/api/hello?challenge=${challenge}`, readProof, undefined, { signal, timeoutMs })
   }

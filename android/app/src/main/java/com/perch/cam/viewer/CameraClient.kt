@@ -126,8 +126,10 @@ class CameraClient(
         val conn = connection(host, "GET", "/api/hello?challenge=$challenge")
         try {
             val answer = if (conn.responseCode == 200) conn.inputStream.use { it.readNBytesCompat(1_000) } else ""
-            val proof = MiniJson.parseObject(answer)?.get("proof") as? String
-            if (proof == null) throw IOException("Not this camera")
+            val m = MiniJson.parseObject(answer)
+            val proof = m?.get("proof") as? String
+            // Another camera of the same owner can have this address now.
+            if (proof == null || m["cameraId"] != camera().id) throw IOException("Not this camera")
             if (!AwayKeys(token).isProof(proof, challenge)) throw CameraHttpException(401, "The camera has a new code")
         } finally {
             conn.disconnect()

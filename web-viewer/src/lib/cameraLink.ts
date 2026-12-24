@@ -152,9 +152,10 @@ export class CameraLink {
   /** Without sending the code: an address at home can belong to another device on another network. */
   private async prove(client: PerchClient, signal: AbortSignal): Promise<void> {
     const challenge = newChallenge()
-    const proof = await client.getProof(challenge, { signal, timeoutMs: SEARCH_TIMEOUT_MS })
-    if (proof === null) throw new WrongCameraError()
-    if (proof !== (await (await awayKeys(this.camera.token)).proof(challenge))) throw new UnauthorizedError()
+    const answer = await client.getProof(challenge, { signal, timeoutMs: SEARCH_TIMEOUT_MS })
+    // Another camera of the same owner can have this address now.
+    if (answer?.cameraId !== this.camera.id) throw new WrongCameraError()
+    if (answer.proof !== (await (await awayKeys(this.camera.token)).proof(challenge))) throw new UnauthorizedError()
   }
 
   private async tryHome(host: string, signal: AbortSignal): Promise<{ way: Way; status: Status }> {

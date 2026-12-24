@@ -182,3 +182,30 @@ class AwayClientTest {
         assertEquals("Porch", client(Route(), emptyList()).status().name)
     }
 }
+
+class OfferMemoryTest {
+    @Test
+    fun anOfferStartsWorkOnlyOnce() {
+        val memory = OfferMemory(size = 3)
+        assertTrue(memory.isNew("a"))
+        assertFalse(memory.isNew("a"))
+        assertNull(memory.answer("a"))
+        memory.keep("a", "answer")
+        assertEquals("answer", memory.answer("a"))
+        memory.keep("a", null)
+        assertFalse(memory.isNew("a"))
+
+        for (next in listOf("b", "c", "d")) assertTrue(memory.isNew(next))
+        assertFalse("still remembered", memory.isNew("b"))
+        memory.keep("a", "late")
+        assertNull("a late answer does not bring an old offer back", memory.answer("a"))
+    }
+
+    @Test
+    fun oneBadServerAddressDoesNotSpoilTheList() {
+        fun urls(vararg list: String) = ServiceSocket.iceServers(mapOf("ice" to listOf(mapOf("urls" to list.toList())))).flatMap { it.urls }
+        assertEquals(listOf("stun:a.example:3478"), urls("garbage", "stun:a.example:3478", "http://b", "turn:"))
+        assertTrue(urls("garbage").isEmpty())
+        assertEquals(2, urls("turns:a.example:443?transport=tcp", "turn:10.0.2.2:3478?transport=udp").size)
+    }
+}
