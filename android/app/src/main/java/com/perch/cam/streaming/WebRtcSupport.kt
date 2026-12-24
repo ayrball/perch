@@ -2,7 +2,11 @@ package com.perch.cam.streaming
 
 import android.content.Context
 import android.media.AudioAttributes
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
@@ -53,6 +57,43 @@ internal object PeerFactory {
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
             .createPeerConnectionFactory()
+    }
+}
+
+internal fun peerConfig(iceServers: List<PeerConnection.IceServer>) = PeerConnection.RTCConfiguration(iceServers).apply {
+    sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+    continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
+}
+
+/** Waits until this phone knows its own addresses, as they all go out in one message. */
+internal class IceGathering(private val away: Boolean) {
+    private val complete = CompletableDeferred<Unit>()
+    private val relayed = CompletableDeferred<Unit>()
+
+    fun onState(state: PeerConnection.IceGatheringState) {
+        if (state == PeerConnection.IceGatheringState.COMPLETE) complete.complete(Unit)
+    }
+
+    fun onCandidate(candidate: IceCandidate) {
+        if (" typ relay" in candidate.sdp) relayed.complete(Unit)
+    }
+
+    suspend fun await() {
+        if (!away) {
+            withTimeoutOrNull(HOME_MS) { complete.await() }
+            return
+        }
+        // A blocked server is only given up after many seconds. The relay is the last address to
+        // come, and the one that always works, so there is no reason to wait much longer.
+        withTimeoutOrNull(AWAY_MS) {
+            select { complete.onAwait {}; relayed.onAwait { delay(AFTER_RELAY_MS) } }
+        }
+    }
+
+    private companion object {
+        const val HOME_MS = 2_000L
+        const val AWAY_MS = 6_000L
+        const val AFTER_RELAY_MS = 200L
     }
 }
 

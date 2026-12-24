@@ -12,13 +12,18 @@ android {
         applicationId = "com.perch.cam"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
 
         // -Pphones leaves out the libraries that only emulators need, for a much smaller file.
         ndk {
             abiFilters += if (project.hasProperty("phones")) listOf("arm64-v8a", "armeabi-v7a") else listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
+
+        // The Perch service (service/) that connects phones on different networks, for example
+        // perchService=https://perch.example.workers.dev in ~/.gradle/gradle.properties.
+        // Without it, the app works at home and in private networks only.
+        buildConfigField("String", "PERCH_SERVICE", "\"${(findProperty("perchService") as String?).orEmpty()}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // -Psecond installs next to the normal app, to try camera and viewer on one phone.
@@ -47,6 +52,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     testOptions {
         unitTests.isReturnDefaultValues = true
@@ -124,6 +130,9 @@ dependencies {
 
     // WebRTC for Live Streaming
     implementation(libs.stream.webrtc)
+
+    // Finding a camera on another network
+    implementation(libs.okhttp)
 
     // Coroutines
     implementation(libs.kotlinx.coroutines.android)

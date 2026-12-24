@@ -3,6 +3,7 @@ package com.perch.cam.control
 import com.perch.cam.data.AlertEvent
 import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.RecordingItem
+import com.perch.cam.away.AwayKeys
 import com.perch.cam.streaming.BadOfferException
 import com.perch.cam.streaming.TooManyViewersException
 import com.perch.cam.streaming.WhepAnswer
@@ -30,7 +31,8 @@ interface ControlBackend {
     fun settings(): RemoteSettings
     fun updateSettings(change: (PerchSettings) -> PerchSettings)
 
-    suspend fun openLive(offerSdp: String): WhepAnswer
+    /** [away]: the viewer is on another network. */
+    suspend fun openLive(offerSdp: String, away: Boolean): WhepAnswer
     suspend fun closeLive(sessionId: String): Boolean
 
     /** Sets the torch (toggles when [on] is null). Returns false if the active camera has no flash. */
@@ -89,6 +91,8 @@ class ControlApi(
         const val JSON = "application/json; charset=utf-8"
         private const val SDP = "application/sdp"
         private const val LIVE_PATH = "/api/whep"
+        /** The only path that needs no access code. */
+        const val HELLO_PATH = "/api/hello"
 
         private const val MESSAGES_PATH = "/api/messages"
 
@@ -111,6 +115,7 @@ class ControlApi(
     }
 
     suspend fun handle(request: Request): Response {
+        if (request.path == HELLO_PATH) return hello(request)
         if (!isAuthorized(request.headers)) return error(401, "Unauthorized")
 
         val route = request.path.trimEnd('/')
@@ -141,7 +146,7 @@ class ControlApi(
                 }
                 else -> error(405, "Use GET or POST for this endpoint")
             }
-            LIVE_PATH -> allow(method, "POST") { openLive(request.body) }
+            LIVE_PATH -> allow(method, "POST") { openLive(request.body, request.headers["x-perch-away"] == "1") }
             "/api/flashlight" -> allow(method, "POST") {
                 val body = parseBody(request.body) ?: return@allow error(400, "Body must be a JSON object")
                 val on = body["on"]
@@ -193,6 +198,15 @@ class ControlApi(
             }
             else -> itemRoute(method, route)
         }
+    }
+
+    /** Shows a viewer that this is its camera, before the viewer sends its code. */
+    private fun hello(request: Request): Response {
+        val challenge = request.query["challenge"].orEmpty()
+        val token = tokenProvider()
+        if (token.isBlank()) return error(404, "Not found")
+        if (!AwayKeys.isChallenge(challenge)) return error(400, "\"challenge\" must have 32 hexadecimal digits")
+        return ok(mapOf("proof" to AwayKeys(token).proof(challenge)))
     }
 
     /** Routes that carry an id. Files are only ever found by database id, never by a path. */
@@ -262,10 +276,10 @@ class ControlApi(
         return Response(200, "", contentType, file = file)
     }
 
-    private suspend fun openLive(offer: String): Response {
+    private suspend fun openLive(offer: String, away: Boolean): Response {
         if (!offer.startsWith("v=0")) return error(400, "Body must be an SDP offer")
         return try {
-            val answer = backend.openLive(offer)
+            val answer = backend.openLive(offer, away)
             Response(201, answer.sdp, SDP, listOf("Location: $LIVE_PATH/${answer.sessionId}"))
         } catch (e: TooManyViewersException) {
             error(503, "Too many people are watching this camera")

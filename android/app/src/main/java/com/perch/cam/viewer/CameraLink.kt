@@ -1,6 +1,8 @@
 package com.perch.cam.viewer
 
 import android.content.Context
+import com.perch.cam.away.AwayRoute
+import com.perch.cam.away.ViewerTunnels
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,10 +26,11 @@ sealed interface LinkState {
 class CameraLink(
     val id: String,
     scope: CoroutineScope,
+    away: AwayRoute? = null,
     private val camera: () -> PairedCamera,
     private val onStatus: (CameraStatus) -> Unit = {}
 ) {
-    val client = CameraClient(camera = camera)
+    val client = CameraClient(away = away, camera = camera)
     val name: String get() = camera().name
 
     val state: StateFlow<LinkState> = flow {
@@ -56,7 +59,7 @@ class CameraLink(
 }
 
 /** One [CameraLink] per paired camera, shared by all screens. */
-class CameraLinks private constructor(private val store: CameraStore) {
+class CameraLinks private constructor(private val store: CameraStore, private val away: AwayRoute) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val links = HashMap<String, CameraLink>()
@@ -70,8 +73,9 @@ class CameraLinks private constructor(private val store: CameraStore) {
     private fun create(first: PairedCamera) = CameraLink(
         id = first.id,
         scope = scope,
+        away = away,
         camera = { store.cameras.value.firstOrNull { it.id == first.id } ?: first },
-        onStatus = { s -> if (s.hosts.isNotEmpty()) store.refresh(s.cameraId, s.name.ifBlank { first.name }, s.hosts) }
+        onStatus = { s -> if (s.hosts.isNotEmpty() || s.service != null) store.refresh(s.cameraId, s.name.ifBlank { first.name }, s.hosts, s.service) }
     )
 
     companion object {
@@ -79,13 +83,13 @@ class CameraLinks private constructor(private val store: CameraStore) {
         private var instance: CameraLinks? = null
 
         fun get(context: Context): CameraLinks = instance ?: synchronized(this) {
-            instance ?: CameraLinks(CameraStore.get(context)).also { instance = it }
+            instance ?: CameraLinks(CameraStore.get(context), ViewerTunnels.get(context)).also { instance = it }
         }
 
         /** The camera phone looking at its own clips, through the same API as every other viewer. */
         fun toThisPhone(id: String, name: String, port: Int, token: String, scope: CoroutineScope): CameraLink {
             val self = PairedCamera(id, name, port, token, listOf("127.0.0.1"))
-            return CameraLink(id, scope, { self })
+            return CameraLink(id, scope, camera = { self })
         }
     }
 }

@@ -78,6 +78,8 @@ data class PerchSettings(
     val controlServerEnabled: Boolean = false,
     val controlPort: Int = 8080,
     val controlToken: String = "",
+    /** Viewers on other networks may find this camera, in builds that have a service for it. */
+    val awayEnabled: Boolean = true,
 
     // System
     val autoStartOnBoot: Boolean = true
@@ -173,6 +175,7 @@ object SettingsCodec {
             controlServerEnabled = store.getBoolean("control_server_enabled", d.controlServerEnabled),
             controlPort = store.getInt("control_port", d.controlPort),
             controlToken = secret("control_token"),
+            awayEnabled = store.getBoolean("away_enabled", d.awayEnabled),
             autoStartOnBoot = store.getBoolean("auto_start_on_boot", d.autoStartOnBoot)
         )
     }
@@ -219,6 +222,7 @@ object SettingsCodec {
         putBoolean("control_server_enabled", s.controlServerEnabled)
         putInt("control_port", s.controlPort)
         putString("control_token", cipher.encrypt(s.controlToken))
+        putBoolean("away_enabled", s.awayEnabled)
         putBoolean("auto_start_on_boot", s.autoStartOnBoot)
     }
 

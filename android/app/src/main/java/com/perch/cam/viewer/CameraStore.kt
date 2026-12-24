@@ -30,8 +30,8 @@ class CameraStore private constructor(context: Context, private val cipher: Secr
     fun remove(id: String) = edit { list -> list.filterNot { it.id == id } }
 
     /** Keeps up with a camera whose address or name changed. */
-    fun refresh(id: String, name: String, hosts: List<String>) = edit { list ->
-        list.map { if (it.id == id) it.copy(name = name, hosts = hosts) else it }
+    fun refresh(id: String, name: String, hosts: List<String>, service: String?) = edit { list ->
+        list.map { if (it.id == id) it.copy(name = name, hosts = hosts.ifEmpty { it.hosts }, service = service) else it }
     }
 
     @Synchronized

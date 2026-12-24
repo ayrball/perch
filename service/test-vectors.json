@@ -1,0 +1,11 @@
+{
+  "token": "ABCDEFGHJKLMNPQRSTUVWXYZabcdefgh",
+  "auth": "cf72dcd0e7ea6156b7da8bf174ba67135de11f78fd4b605ac8bd2f28eadf2089",
+  "room": "336e4e5a44b7a25504c66cc9d6d2ef47fcbf557ce6e182c45c9da2ac8dbc3500",
+  "sdp": "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=Haustür 🏠\r\n",
+  "nonce": "000102030405060708090a0b",
+  "offer": "AAECAwQFBgcICQoL_SS5l3sYjF80xuFhGA8c0WoJO1J1y8qlbBKvZImnGGCnj8EEwozU9ny14BGzkk9Pkx1G0-1lE1v3cvrlBOg3Tw",
+  "answer": "AAECAwQFBgcICQoL_SdkMHC1k13HXlZHYf62_z3fZ02tvXnlVTfa0r3CdS5MCOsaddIigoeUf94v81NmaOmZ-1BhKCKKJZ0EAaD_gw",
+  "challenge": "00112233445566778899aabbccddeeff",
+  "proof": "c44d5677bf320cbc3f4fa17f6c0ffb9b532e0c8f41449883fbf56fccf1ea4a03"
+}

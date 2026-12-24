@@ -5,7 +5,6 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageProxy
 import com.perch.cam.camera.Brightening
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,9 +19,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
+import org.webrtc.IceCandidate
 import org.webrtc.PeerConnection
 import org.webrtc.SessionDescription
 import org.webrtc.VideoFrame
@@ -117,21 +116,20 @@ class WhepServer(
         }
     }
 
-    /** Answers a viewer's offer. The session ends by [close], or by itself when the viewer is gone. */
-    suspend fun open(offerSdp: String): WhepAnswer {
+    /**
+     * Answers a viewer's offer. The session ends by [close], or by itself when the viewer is gone.
+     * [awayServers] help to reach a viewer on another network; null for one on this network.
+     */
+    suspend fun open(offerSdp: String, awayServers: List<PeerConnection.IceServer>? = null): WhepAnswer {
         val id = UUID.randomUUID().toString()
-        val gathered = CompletableDeferred<Unit>()
+        val gathering = IceGathering(away = awayServers != null)
         val isCall = "m=audio" in offerSdp && "m=video" !in offerSdp
 
         val viewer = mutex.withLock {
             if (released) throw IOException("The camera is stopping")
             if (viewers.values.count { it.isCall == isCall } >= (if (isCall) MAX_CALLS else maxViewers)) throw TooManyViewersException()
             val factory = PeerFactory.get(appContext)
-            val rtcConfig = PeerConnection.RTCConfiguration(emptyList()).apply {
-                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-                continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
-            }
-            val pc = factory.createPeerConnection(rtcConfig, observerFor(id, gathered))
+            val pc = factory.createPeerConnection(peerConfig(awayServers.orEmpty()), observerFor(id, gathering))
                 ?: throw IOException("Could not create peer connection")
             Viewer(pc, isCall).also {
                 viewers[id] = it
@@ -153,7 +151,7 @@ class WhepServer(
             }
             viewer.pc.setLocalDescriptionSuspend(viewer.pc.createAnswerSuspend())
             // Non-trickle: the answer carries every address this phone can be reached on.
-            withTimeoutOrNull(ICE_GATHER_TIMEOUT_MS) { gathered.await() }
+            gathering.await()
             limitBitrate(viewer.pc)
             val sdp = viewer.pc.localDescription?.description ?: throw IOException("No local SDP")
             if (!finishNegotiation(viewer)) throw IOException("The camera is stopping")
@@ -249,10 +247,9 @@ class WhepServer(
         sender.setParameters(params)
     }
 
-    private fun observerFor(id: String, gathered: CompletableDeferred<Unit>) = object : PeerObserverAdapter() {
-        override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {
-            if (state == PeerConnection.IceGatheringState.COMPLETE) gathered.complete(Unit)
-        }
+    private fun observerFor(id: String, gathering: IceGathering) = object : PeerObserverAdapter() {
+        override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = gathering.onState(state)
+        override fun onIceCandidate(candidate: IceCandidate) = gathering.onCandidate(candidate)
 
         // Runs on WebRTC's signalling thread, where disposing the connection would deadlock.
         override fun onConnectionChange(state: PeerConnection.PeerConnectionState) {
@@ -283,7 +280,6 @@ class WhepServer(
         const val MAX_VIEWERS = 4
         const val MAX_CALLS = 2
         private const val MAX_BITRATE_BPS = 2_000_000
-        private const val ICE_GATHER_TIMEOUT_MS = 2_000L
         private const val CONNECT_TIMEOUT_MS = 15_000L
         private const val DISCONNECT_GRACE_MS = 8_000L
     }

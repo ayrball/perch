@@ -1,0 +1,191 @@
+package com.perch.cam.away
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.util.Log
+import com.perch.cam.streaming.IceGathering
+import com.perch.cam.streaming.PeerFactory
+import com.perch.cam.streaming.PeerObserverAdapter
+import com.perch.cam.streaming.createAnswerSuspend
+import com.perch.cam.streaming.peerConfig
+import com.perch.cam.streaming.setLocalDescriptionSuspend
+import com.perch.cam.streaming.setRemoteDescriptionSuspend
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.webrtc.DataChannel
+import org.webrtc.IceCandidate
+import org.webrtc.PeerConnection
+import org.webrtc.SessionDescription
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * The camera's side of watching from anywhere. It stays in the camera's room at the service, and
+ * answers viewers that know the access code with a tunnel to this phone's own control API.
+ */
+class AwayHost(context: Context, private val service: String, token: String, private val controlPort: Int) {
+
+    private val tag = "Perch:AwayHost"
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val keys = AwayKeys(token)
+    private val tunnels = CopyOnWriteArrayList<Tunnel>()
+    private val networkBack = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    private val _connected = MutableStateFlow(false)
+    /** Viewers can find this camera now. */
+    val connected: StateFlow<Boolean> = _connected.asStateFlow()
+
+    /** The newest servers that the service handed out; live video needs them too. */
+    @Volatile
+    var iceServers: List<PeerConnection.IceServer> = emptyList()
+        private set
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) { networkBack.tryEmit(Unit) }
+    }
+
+    fun start() {
+        runCatching { appContext.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback) }
+        scope.launch { stayConnected() }
+    }
+
+    fun stop() {
+        runCatching { appContext.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback) }
+        scope.cancel()
+        _connected.value = false
+        tunnels.forEach { it.close() }
+    }
+
+    private suspend fun stayConnected() {
+        var failures = 0
+        while (true) {
+            val socket = ServiceSocket(service, keys, "camera")
+            try {
+                for (message in socket.messages) when (message["t"]) {
+                    ServiceSocket.OPEN -> { failures = 0; _connected.value = true }
+                    "offer" -> {
+                        val from = message["from"] as? String ?: continue
+                        val offer = message["data"] as? String ?: continue
+                        iceServers = ServiceSocket.iceServers(message)
+                        scope.launch { answer(socket, from, offer) }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.d(tag, "Left the service: ${e.message}")
+            } finally {
+                _connected.value = false
+                socket.close()
+            }
+            failures++
+            // Not all cameras at the same moment, after the service was away.
+            val wait = minOf(1_000L shl (failures - 1).coerceIn(0, 6), 60_000L)
+            withTimeoutOrNull(wait / 2 + (Math.random() * wait).toLong()) { networkBack.first() }
+        }
+    }
+
+    private suspend fun answer(socket: ServiceSocket, viewer: String, sealed: String) {
+        val offer = keys.openOffer(sealed) ?: return // not one of our viewers
+        while (tunnels.size >= MAX_TUNNELS) tunnels.first().close()
+        val tunnel = Tunnel()
+        tunnels.add(tunnel)
+        try {
+            socket.send("t" to "answer", "to" to viewer, "data" to keys.sealAnswer(tunnel.answer(offer), sealed))
+            delay(CONNECT_MS)
+            if (!tunnel.wasConnected) tunnel.close()
+        } catch (e: CancellationException) {
+            tunnel.close()
+            throw e
+        } catch (e: Exception) {
+            Log.w(tag, "Could not answer a viewer: ${e.message}")
+            tunnel.close()
+        }
+    }
+
+    private inner class Tunnel : PeerObserverAdapter() {
+        @Volatile var wasConnected = false
+        private val gathering = IceGathering(away = true)
+        private val pipes = CopyOnWriteArrayList<TunnelPipe>()
+        private val closed = AtomicBoolean()
+        private var lost: Job? = null
+        private val pc: PeerConnection = PeerFactory.get(appContext).createPeerConnection(peerConfig(iceServers), this)
+            ?: throw IOException("Could not create peer connection")
+
+        suspend fun answer(offer: String): String {
+            pc.setRemoteDescriptionSuspend(SessionDescription(SessionDescription.Type.OFFER, offer))
+            pc.setLocalDescriptionSuspend(pc.createAnswerSuspend())
+            gathering.await()
+            return pc.localDescription?.description ?: throw IOException("No local SDP")
+        }
+
+        override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = gathering.onState(state)
+        override fun onIceCandidate(candidate: IceCandidate) = gathering.onCandidate(candidate)
+
+        override fun onDataChannel(channel: DataChannel) {
+            // Only holds the tunnel open.
+            if (channel.label() != TUNNEL_HTTP) return
+            if (closed.get() || pipes.size >= MAX_PIPES) return channel.close()
+            val pipe = TunnelPipe(channel, answers = true) { pipes.remove(it) }
+            pipes.add(pipe)
+            TunnelPipe.threads.execute {
+                try {
+                    // Always this phone's own API, whatever the viewer asks for.
+                    pipe.start(Socket().apply { connect(InetSocketAddress(InetAddress.getByName("127.0.0.1"), controlPort), 2_000) })
+                } catch (_: IOException) {
+                    pipe.close()
+                }
+            }
+        }
+
+        // Runs on WebRTC's own thread, where closing the connection would deadlock.
+        override fun onConnectionChange(state: PeerConnection.PeerConnectionState) {
+            scope.launch {
+                when (state) {
+                    PeerConnection.PeerConnectionState.CONNECTED -> { wasConnected = true; lost?.cancel() }
+                    PeerConnection.PeerConnectionState.DISCONNECTED -> { lost?.cancel(); lost = scope.launch { delay(LOST_MS); close() } }
+                    PeerConnection.PeerConnectionState.FAILED, PeerConnection.PeerConnectionState.CLOSED -> close()
+                    else -> Unit
+                }
+            }
+        }
+
+        fun close() {
+            tunnels.remove(this)
+            if (!closed.compareAndSet(false, true)) return
+            TunnelPipe.threads.execute {
+                pipes.forEach { it.close() }
+                runCatching { pc.dispose() }
+            }
+        }
+    }
+
+    private companion object {
+        const val MAX_TUNNELS = 8
+        const val MAX_PIPES = 32
+        const val CONNECT_MS = 25_000L
+        const val LOST_MS = 15_000L
+    }
+}
+
+/** The name of a data channel that carries one HTTP connection. */
+internal const val TUNNEL_HTTP = "http"

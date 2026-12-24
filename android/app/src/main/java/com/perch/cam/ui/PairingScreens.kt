@@ -49,6 +49,7 @@ import com.perch.cam.util.LocalNetwork
 import com.perch.cam.viewer.PairedCamera
 import com.perch.cam.viewer.PairingCode
 import com.perch.cam.viewer.PairingQr
+import com.perch.cam.viewer.asPairedCamera
 import kotlinx.coroutines.delay
 
 @Composable
@@ -76,16 +77,15 @@ fun ShowCodeScreen(prefs: PerchPreferences, onBack: () -> Unit) = Screen {
 
     TopBar("Add a viewer", onBack)
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).widthIn(max = 560.dp)) {
-        if (hosts.isEmpty()) {
+        val camera = s.asPairedCamera(hosts)
+        if (camera == null) {
             Note("This phone is not on Wi-Fi. Connect it, then the code shows here.", Modifier.padding(top = 24.dp), danger = true)
             return@Column
         }
-        val code = remember(s.cameraId, s.cameraName, s.controlPort, s.controlToken, hosts) {
-            PairingCode.encode(PairedCamera(s.cameraId, s.cameraName, s.controlPort, s.controlToken, hosts.take(8)))
-        }
+        val code = remember(camera) { PairingCode.encode(camera) }
         Text("On the other phone, open Perch, choose Watch my cameras, and scan this.", fontSize = 16.sp, lineHeight = 23.sp)
         QrCode(code, Modifier.padding(vertical = 20.dp).widthIn(max = 300.dp).fillMaxWidth().align(Alignment.CenterHorizontally))
-        Text("On a computer, open http://${hosts.first()}:${s.controlPort} and paste the code.", fontSize = 16.sp, lineHeight = 23.sp)
+        Text("On a computer, open ${camera.service ?: "http://${hosts.first()}:${s.controlPort}"} and paste the code.", fontSize = 16.sp, lineHeight = 23.sp)
         Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             QuietButton("Copy code") { copySecret(context, code) }
             QuietButton("Send code") {

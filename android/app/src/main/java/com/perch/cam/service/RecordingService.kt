@@ -1,5 +1,7 @@
 package com.perch.cam.service
 
+import com.perch.cam.away.AwayHost
+import com.perch.cam.away.PerchService
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -83,6 +85,7 @@ class RecordingService : Service() {
     val viewerCount get() = whep.viewerCount
 
     private var controlServer: ControlServer? = null
+    @Volatile private var awayHost: AwayHost? = null
     private var timerJob: Job? = null
     private var serviceStartTime = 0L
     private var shutDown = false
@@ -181,6 +184,17 @@ class RecordingService : Service() {
                 .collect { (enabled, port) -> applyControlServer(enabled, port) }
         }
 
+        // Viewers on other networks. A new code or port needs a new connection to the service.
+        serviceScope.launch {
+            preferences.settingsFlow
+                .map { s -> PerchService.of(s)?.takeIf { s.controlToken.isNotBlank() }?.let { Triple(it, s.controlToken, s.controlPort) } }
+                .distinctUntilChanged()
+                .collect { wanted ->
+                    awayHost?.stop()
+                    awayHost = wanted?.let { (service, token, port) -> AwayHost(this@RecordingService, service, token, port).also { it.start() } }
+                }
+        }
+
         // A new access code signs everybody out, including those watching right now.
         serviceScope.launch {
             preferences.settingsFlow.map { it.controlToken }.distinctUntilChanged().drop(1).collect {
@@ -258,6 +272,7 @@ class RecordingService : Service() {
             siren = siren,
             battery = batteryMonitor.status,
             whep = whep,
+            awayServers = { awayHost?.iceServers.orEmpty() },
             greeter = greeter,
             messageStore = messages,
             scope = serviceScope
@@ -462,6 +477,8 @@ class RecordingService : Service() {
         shutDown = true
         Log.d(tag, "Stopping monitoring service")
         timerJob?.cancel()
+        awayHost?.stop()
+        awayHost = null
         controlServer?.stop()
         controlServer = null
         siren.stop()

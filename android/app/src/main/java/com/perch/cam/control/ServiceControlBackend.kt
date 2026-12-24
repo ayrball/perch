@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import com.perch.cam.backup.BackupStatusStore
+import com.perch.cam.away.PerchService
 import com.perch.cam.camera.CameraEngine
 import com.perch.cam.camera.SegmentedRecorder
 import com.perch.cam.data.AlertDao
@@ -26,6 +27,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import org.webrtc.PeerConnection
 import java.io.File
 
 /** Bridges the control API to the live camera, siren, settings and database. */
@@ -38,6 +40,7 @@ class ServiceControlBackend(
     private val siren: SirenPlayer,
     private val battery: StateFlow<BatteryStatus>,
     private val whep: WhepServer,
+    private val awayServers: () -> List<PeerConnection.IceServer>,
     private val greeter: Greeter,
     private val messageStore: MessageStore,
     private val scope: CoroutineScope
@@ -111,7 +114,8 @@ class ServiceControlBackend(
                 uploaded = counts.uploaded,
                 quotaUsedBytes = backup.quotaUsedBytes,
                 quotaTotalBytes = backup.quotaTotalBytes
-            )
+            ),
+            service = PerchService.of(settings)
         )
     }
 
@@ -171,7 +175,8 @@ class ServiceControlBackend(
     override fun visitorMessage(event: AlertEvent): File? =
         event.takeIf { it.type == AlertType.MESSAGE }?.let { Greeter.visitorMessage(context, it.timestamp) }
 
-    override suspend fun openLive(offerSdp: String): WhepAnswer = whep.open(offerSdp)
+    override suspend fun openLive(offerSdp: String, away: Boolean): WhepAnswer =
+        whep.open(offerSdp, if (away) awayServers() else null)
 
     override suspend fun closeLive(sessionId: String): Boolean = whep.close(sessionId)
 

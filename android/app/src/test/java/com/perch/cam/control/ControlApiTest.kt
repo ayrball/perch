@@ -76,7 +76,8 @@ class FakeBackend : ControlBackend {
         sirenActive = sirenSeconds != null,
         battery = BatteryInfo(92, true, 33.4f),
         storage = StorageInfo(100, 8_589_934_592, 5_000),
-        backup = BackupInfo("connected", "me@example.com", true, 15, 2, 40, 4_200_000_000, null)
+        backup = BackupInfo("connected", "me@example.com", true, 15, 2, 40, 4_200_000_000, null),
+        service = "https://perch.example.com"
     )
 
     var eventList = listOf(AlertEvent(id = 7, type = AlertType.MOTION, title = "Motion Detected", description = "d", timestamp = 5))
@@ -95,7 +96,8 @@ class FakeBackend : ControlBackend {
     override fun currentClipStart(): Long? = null
     override fun settings() = RemoteSettings(perchSettings, micAllowed = true, driveConnected = false)
     override fun updateSettings(change: (PerchSettings) -> PerchSettings) { perchSettings = change(perchSettings) }
-    override suspend fun openLive(offerSdp: String) = openLiveResult()
+    var openedFromAway: Boolean? = null
+    override suspend fun openLive(offerSdp: String, away: Boolean) = openLiveResult().also { openedFromAway = away }
     override suspend fun closeLive(sessionId: String) = (sessionId == "s1").also { if (it) closedSessions.add(sessionId) }
 
     override fun setFlashlight(on: Boolean?): Boolean {
@@ -354,6 +356,24 @@ class LiveClipAndSettingsRoutesTest {
         assertEquals(200, call("DELETE", "/api/whep/s1").status)
         assertEquals(listOf("s1"), backend.closedSessions)
         assertEquals(404, call("DELETE", "/api/whep/other").status)
+    }
+
+    @Test
+    fun aViewerOnAnotherNetworkSaysSo() {
+        call("POST", "/api/whep", "v=0")
+        assertEquals(false, backend.openedFromAway)
+        val headers = mapOf("authorization" to "Bearer t", "x-perch-away" to "1")
+        runBlocking { api.handle(ControlApi.Request("POST", "/api/whep", emptyMap(), headers, "v=0")) }
+        assertEquals(true, backend.openedFromAway)
+    }
+
+    @Test
+    fun provesThatItKnowsTheCodeWithoutGivingItAway() = runBlocking {
+        val challenge = "00112233445566778899aabbccddeeff"
+        val r = api.handle(ControlApi.Request("GET", "/api/hello", mapOf("challenge" to challenge)))
+        assertEquals("{\"proof\":\"${com.perch.cam.away.AwayKeys("t").proof(challenge)}\"}", r.body)
+        assertEquals(400, api.handle(ControlApi.Request("GET", "/api/hello", mapOf("challenge" to "x"))).status)
+        assertEquals(404, ControlApi(backend) { "" }.handle(ControlApi.Request("GET", "/api/hello", mapOf("challenge" to challenge))).status)
     }
 
     @Test

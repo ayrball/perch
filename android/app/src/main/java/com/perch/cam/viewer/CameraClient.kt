@@ -1,5 +1,7 @@
 package com.perch.cam.viewer
 
+import com.perch.cam.away.AwayKeys
+import com.perch.cam.away.AwayRoute
 import com.perch.cam.control.RemoteSettings
 import com.perch.cam.util.MiniJson
 import com.perch.cam.voice.SavedMessage
@@ -11,8 +13,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import org.webrtc.PeerConnection
 import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
@@ -24,12 +28,18 @@ class CameraHttpException(val status: Int, message: String) : IOException(messag
 
 /**
  * Talks to one paired camera. It can have several addresses (home Wi-Fi, Tailscale), so the first
- * one that answers as the right camera is used until it stops working.
+ * one that answers as the right camera is used until it stops working. When none does, [away] finds
+ * it from another network.
  */
-class CameraClient(private val connectTimeoutMs: Int = 3_000, private val camera: () -> PairedCamera) {
+class CameraClient(
+    private val connectTimeoutMs: Int = 3_000,
+    private val away: AwayRoute? = null,
+    private val camera: () -> PairedCamera
+) {
 
     private class Refusal(val token: String, val untilNs: Long)
 
+    /** One of the camera's addresses, or [AWAY]. */
     @Volatile
     private var host: String? = null
 
@@ -42,9 +52,16 @@ class CameraClient(private val connectTimeoutMs: Int = 3_000, private val camera
     val token: String get() = camera().token
 
     /** Null until an address has answered. */
-    fun url(path: String): String? = host?.let { address(it, path) }
+    fun url(path: String): String? = host?.let { runCatching { address(it, path) }.getOrNull() }
 
-    private fun address(host: String, path: String) = "http://$host:${camera().port}$path"
+    private fun address(host: String, path: String): String {
+        if (host != AWAY) return "http://$host:${camera().port}$path"
+        val port = away?.port(camera()) ?: throw IOException("The tunnel is closed")
+        return "http://127.0.0.1:$port$path"
+    }
+
+    /** Null while the camera is on this network; otherwise what live video needs to get across. */
+    fun awayServers(): List<PeerConnection.IceServer>? = if (host == AWAY) away?.iceServers(camera()).orEmpty() else null
 
     suspend fun status(): CameraStatus {
         host?.let { current ->
@@ -68,11 +85,17 @@ class CameraClient(private val connectTimeoutMs: Int = 3_000, private val camera
     }
 
     private suspend fun findHost(): CameraStatus = coroutineScope {
-        val hosts = camera().hosts
+        val service = camera().service
+        val hosts = camera().hosts + listOfNotNull(AWAY.takeIf { away != null && service != null })
         val results = Channel<Pair<String, Result<CameraStatus>>>(hosts.size)
         hosts.forEach { h ->
             async {
                 val r = try {
+                    if (h == AWAY) {
+                        // At home the direct way answers first, and nothing leaves the house.
+                        if (hosts.size > 1) delay(HOME_FIRST_MS)
+                        away!!.connect(camera())
+                    } else if (service != null) prove(h)
                     Result.success(statusFrom(h))
                 } catch (e: CancellationException) {
                     throw e
@@ -89,12 +112,40 @@ class CameraClient(private val connectTimeoutMs: Int = 3_000, private val camera
                 host = h
                 coroutineContext.cancelChildren()
                 return@coroutineScope status
-            }.onFailure { if (problem !is CameraHttpException) problem = it }
+            }.onFailure { if (it is CameraHttpException || problem !is CameraHttpException) problem = it }
         }
         throw problem ?: IOException("No address to try")
     }
 
-    private suspend fun currentHost(): String = host ?: run { status(); host ?: throw IOException("Camera not reachable") }
+    /**
+     * The saved addresses mean something else on another network, where any device can sit on them.
+     * So the camera shows that it knows the code before it is sent there.
+     */
+    private suspend fun prove(host: String) = withContext(Dispatchers.IO) {
+        val challenge = AwayKeys.newChallenge()
+        val conn = connection(host, "GET", "/api/hello?challenge=$challenge")
+        try {
+            val answer = if (conn.responseCode == 200) conn.inputStream.use { it.readNBytesCompat(1_000) } else ""
+            val proof = MiniJson.parseObject(answer)?.get("proof") as? String
+            if (proof == null) throw IOException("Not this camera")
+            if (!AwayKeys(token).isProof(proof, challenge)) throw CameraHttpException(401, "The camera has a new code")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun java.io.InputStream.readNBytesCompat(limit: Int): String {
+        val buffer = ByteArray(limit)
+        var size = 0
+        while (size < limit) {
+            val n = read(buffer, size, limit - size)
+            if (n < 0) break
+            size += n
+        }
+        return String(buffer, 0, size, Charsets.UTF_8)
+    }
+
+    private suspend fun currentHost(): String = host?.takeIf { it != AWAY || away?.port(camera()) != null } ?: run { status(); host ?: throw IOException("Camera not reachable") }
 
     /** Everything in the time range, newest first, however many there are. */
     suspend fun events(from: Long, to: Long): List<CameraEvent> {
@@ -179,10 +230,11 @@ class CameraClient(private val connectTimeoutMs: Int = 3_000, private val camera
     private suspend fun action(path: String, body: String) { request(currentHost(), "POST", path, body) }
 
     /** Sends a WebRTC offer; returns the answer and the path that ends the session. */
-    suspend fun openLive(offer: String): Pair<String, String?> = withContext(Dispatchers.IO) {
+    suspend fun openLive(offer: String, fromAway: Boolean = false): Pair<String, String?> = withContext(Dispatchers.IO) {
         val conn = open(currentHost(), "POST", "/api/whep")
         try {
             conn.setRequestProperty("Content-Type", "application/sdp")
+            if (fromAway) conn.setRequestProperty("X-Perch-Away", "1")
             conn.doOutput = true
             conn.outputStream.use { it.write(offer.toByteArray()) }
             val answer = read(conn)
@@ -250,15 +302,17 @@ class CameraClient(private val connectTimeoutMs: Int = 3_000, private val camera
         refusals[host]?.let { r ->
             if (r.token == token && System.nanoTime() - r.untilNs < 0) throw CameraHttpException(401, "The camera has a new code")
         }
-        return (URL(address(host, path)).openConnection() as HttpURLConnection).apply {
+        return connection(host, method, path).apply { setRequestProperty("Authorization", "Bearer $token") }
+    }
+
+    private fun connection(host: String, method: String, path: String) =
+        (URL(address(host, path)).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = connectTimeoutMs
-            readTimeout = READ_TIMEOUT_MS
+            readTimeout = if (host == AWAY) AWAY_READ_TIMEOUT_MS else READ_TIMEOUT_MS
             instanceFollowRedirects = false // a redirect must never carry the token elsewhere
             useCaches = false
-            setRequestProperty("Authorization", "Bearer $token")
         }
-    }
 
     private fun read(conn: HttpURLConnection): String {
         failOnError(conn)
@@ -283,7 +337,11 @@ class CameraClient(private val connectTimeoutMs: Int = 3_000, private val camera
     }
 
     private companion object {
+        /** Stands for the tunnel in place of an address; no address looks like this. */
+        const val AWAY = "(away)"
+        const val HOME_FIRST_MS = 1_200L
         const val READ_TIMEOUT_MS = 8_000
+        const val AWAY_READ_TIMEOUT_MS = 15_000
         /** The camera sends something at least every 50 s. */
         const val STREAM_SILENCE_MS = 120_000
         const val REFUSED_WAIT_NS = 60_000_000_000L

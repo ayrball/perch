@@ -1,6 +1,9 @@
 package com.perch.cam.viewer
 
+import com.perch.cam.away.PerchService
+import com.perch.cam.away.ServiceAddress
 import com.perch.cam.control.RemoteSettings
+import com.perch.cam.data.PerchSettings
 import com.perch.cam.util.MiniJson
 import java.util.Base64
 
@@ -10,12 +13,21 @@ data class PairedCamera(
     val name: String,
     val port: Int,
     val token: String,
-    val hosts: List<String>
+    val hosts: List<String>,
+    /** The Perch service that finds this camera from other networks, or null. */
+    val service: String? = null
 ) {
     override fun toString() = "PairedCamera($id, $name)" // never the token, e.g. in a log
 
     internal fun toMap(): Map<String, Any?> =
-        linkedMapOf("v" to 1, "id" to id, "name" to name, "port" to port, "token" to token, "hosts" to hosts)
+        linkedMapOf("v" to 1, "id" to id, "name" to name, "port" to port, "token" to token, "hosts" to hosts).also { if (service != null) it["service"] = service }
+}
+
+/** This camera phone, as a viewer gets to know it. Null while nobody could reach it. */
+fun PerchSettings.asPairedCamera(hosts: List<String>): PairedCamera? {
+    val service = PerchService.of(this)
+    if (hosts.isEmpty() && service == null) return null
+    return PairedCamera(cameraId, cameraName, controlPort, controlToken, hosts.take(8), service)
 }
 
 /** The text inside the QR code. See docs/CONTROL_API.md. */
@@ -48,9 +60,10 @@ object PairingCode {
         val token = (m["token"] as? String)?.takeIf(TOKEN::matches) ?: return null
         val port = (m["port"] as? Long)?.takeIf { it in 1..65535 }?.toInt() ?: return null
         val hosts = (m["hosts"] as? List<*>)?.map { h -> (h as? String)?.takeIf(::isHost) ?: return null }.orEmpty()
-        if (hosts.isEmpty() || hosts.size > 8) return null
+        val service = ServiceAddress.clean(m["service"] as? String)
+        if (hosts.size > 8 || (hosts.isEmpty() && service == null)) return null
         val name = (m["name"] as? String)?.let(RemoteSettings::cleanName) ?: "Camera"
-        return PairedCamera(id, name, port, token, hosts.distinct())
+        return PairedCamera(id, name, port, token, hosts.distinct(), service)
     }
 
     fun isHost(host: String) = HOST.matches(host)
