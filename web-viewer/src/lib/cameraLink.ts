@@ -1,7 +1,7 @@
 import { awayKeys, canSeal, newChallenge } from './awayKeys'
 import { PerchApiError, PerchClient, RateLimitedError, UnauthorizedError, type Status } from './api'
 import { mergeHosts, type Camera } from './cameras'
-import { canTunnel, openTunnel, type Tunnel } from './tunnel'
+import { cameraBack, canTunnel, openTunnel, type Tunnel } from './tunnel'
 import { backoffDelay } from './whep'
 
 export type Connection = 'connecting' | 'online' | 'offline' | 'unauthorized' | 'rate_limited'
@@ -80,12 +80,18 @@ export class CameraLink {
     this.onCamera = onCamera
   }
 
+  private readonly onCameraBack = (token: string) => {
+    if (token === this.camera.token && !document.hidden) this.wake()
+  }
+
   start(): void {
+    cameraBack.add(this.onCameraBack)
     void this.search()
   }
 
   stop(): void {
     this.stopped = true
+    cameraBack.delete(this.onCameraBack)
     this.leave()
     this.step.abort()
     clearTimeout(this.timer)

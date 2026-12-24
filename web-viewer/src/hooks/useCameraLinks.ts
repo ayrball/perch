@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Status } from '../lib/api'
 import type { Camera } from '../lib/cameras'
 import { CameraLink, type LinkState } from '../lib/cameraLink'
-import { CAMERA_BACK, stopWaiting } from '../lib/tunnel'
+import { stopWaiting } from '../lib/tunnel'
 
 export interface LinkedCamera extends LinkState {
   camera: Camera
@@ -54,16 +54,11 @@ export function useCameraLinks(cameras: Camera[], onCamera: (camera: Camera) => 
       stopWaiting()
       current.forEach(link => link.wake())
     }
-    const onCameraBack = () => {
-      if (!document.hidden) current.forEach(link => link.wake())
-    }
     document.addEventListener('visibilitychange', onVisibility)
-    window.addEventListener(CAMERA_BACK, onCameraBack)
     window.addEventListener('online', onVisibility)
     return () => {
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('online', onVisibility)
-      window.removeEventListener(CAMERA_BACK, onCameraBack)
       current.forEach(link => link.stop())
       current.clear()
     }

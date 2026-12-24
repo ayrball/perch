@@ -128,10 +128,10 @@ class AwayHost(context: Context, private val service: String, token: String, pri
             if (!offers.change(sealed, earlier, reply)) return
             earlier.tunnel?.close()
         }
-        // Somebody who is watching never has to make room for a new offer.
-        if (tunnels.size >= MAX_TUNNELS) (tunnels.firstOrNull { !it.wasConnected } ?: return).close()
         var made: Tunnel? = null
         try {
+            // Somebody who is watching never has to make room for a new offer.
+            if (tunnels.size >= MAX_TUNNELS) (tunnels.firstOrNull { !it.wasConnected } ?: return).close()
             val tunnel = Tunnel().also { made = it; reply.tunnel = it; tunnels.add(it) }
             val answer = keys.sealAnswer(tunnel.answer(offer), sealed)
             reply.answer = answer

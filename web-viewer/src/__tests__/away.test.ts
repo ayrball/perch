@@ -3,7 +3,7 @@ import vectors from '../../../service/test-vectors.json'
 import { awayKeys } from '../lib/awayKeys'
 import { CameraLink, HOME_FIRST_MS } from '../lib/cameraLink'
 import { cleanService, parsePairingCode, type Camera } from '../lib/cameras'
-import { CAMERA_BACK, httpOver, openTunnel, stopWaiting, usableServers } from '../lib/tunnel'
+import { cameraBack, httpOver, openTunnel, stopWaiting, usableServers } from '../lib/tunnel'
 import { makeCamera, makeStatus, pairingCode } from '../test-utils/fixtures'
 
 const SERVICE = 'https://perch.example'
@@ -210,6 +210,10 @@ async function introduceThem() {
   socket.receive({ t: 'answer', data: await sealedAnswer(data) })
   await vi.waitFor(() => expect(FakePeer.made[0].remoteDescription).toEqual({ type: 'answer', sdp: 'camera-sdp' }))
   await settle()
+  // The camera came back to the service while the tunnel opens: no need to ask again.
+  socket.receive({ t: 'ready', ice: [] })
+  await settle()
+  expect(socket.sent).toHaveLength(1)
   FakePeer.made[0].become('connected')
   return { socket, pc: FakePeer.made[0] }
 }
@@ -304,9 +308,10 @@ describe('the tunnel', () => {
     await expect(openTunnel(SERVICE, vectors.token, new AbortController().signal)).rejects.toThrow()
     expect(FakeSocket.made).toHaveLength(1)
     const back = vi.fn()
-    window.addEventListener(CAMERA_BACK, back, { once: true })
+    cameraBack.add(back)
     FakeSocket.made[0].receive({ t: 'ready', ice: [] })
-    expect(back).toHaveBeenCalledTimes(1)
+    expect(back.mock.calls).toEqual([[vectors.token]])
+    cameraBack.delete(back)
     expect(FakeSocket.made[0].closed).toBe(true)
     const abort = new AbortController()
     const again = openTunnel(SERVICE, vectors.token, abort.signal)
@@ -353,6 +358,17 @@ describe('a camera that can be reached from anywhere', () => {
 
     pc.become('failed')
     expect(link.state).toMatchObject({ connection: 'offline', tunnel: null, client: null })
+    link.stop()
+  })
+
+  it('connects at once when the camera is back', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('no network') }))
+    const { link } = start(makeCamera({ token: vectors.token, service: SERVICE, hosts: [] }))
+    await vi.waitFor(() => expect(FakeSocket.made).toHaveLength(1))
+    FakeSocket.made[0].receive({ t: 'away' })
+    await vi.waitFor(() => expect(link.state.connection).toBe('offline'))
+    FakeSocket.made[0].receive({ t: 'ready', ice: [] })
+    await vi.waitFor(() => expect(FakeSocket.made).toHaveLength(2), { timeout: 500 })
     link.stop()
   })
 

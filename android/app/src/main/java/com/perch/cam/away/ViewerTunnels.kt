@@ -1,6 +1,8 @@
 package com.perch.cam.away
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.SystemClock
 import android.util.Log
 import com.perch.cam.streaming.IceGathering
@@ -56,6 +58,17 @@ class ViewerTunnels private constructor(private val context: Context) : AwayRout
     private val absent = ConcurrentHashMap<String, AbsentCamera>()
     override val cameraBack = MutableSharedFlow<String>(extraBufferCapacity = 16)
 
+    init {
+        // On another network the waiting connections can be dead without a word.
+        runCatching {
+            context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) = absent.values.forEach { it.socket.close() }
+                }
+            )
+        }
+    }
+
     /** A new access code makes a new tunnel. */
     private fun key(camera: PairedCamera) = "${camera.id}|${camera.service}|${camera.token}"
 
@@ -104,7 +117,7 @@ class ViewerTunnels private constructor(private val context: Context) : AwayRout
 private class CameraAwayException(val socket: ServiceSocket) : IOException("The camera is not connected to the service")
 
 /** Waits on one connection, which costs nothing, in place of asking the service every few seconds. */
-private class AbsentCamera(private val socket: ServiceSocket) {
+private class AbsentCamera(val socket: ServiceSocket) {
     @Volatile var askedAt = SystemClock.elapsedRealtime()
 
     /** True when the camera is back. False when the connection ended or no screen asks for the camera any more. */

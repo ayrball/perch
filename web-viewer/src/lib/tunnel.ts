@@ -56,8 +56,8 @@ export function usableServers(list: unknown): RTCIceServer[] {
   })
 }
 
-/** Fires on the window when a camera that was away can be reached again. */
-export const CAMERA_BACK = 'perch:camera-back'
+/** Called with the code of a camera that was away and can be reached again. */
+export const cameraBack = new Set<(token: string) => void>()
 
 /** After sleep or on another network a waiting connection can be dead without a word, so the next search opens a new one. */
 export function stopWaiting(): void {
@@ -65,7 +65,7 @@ export function stopWaiting(): void {
 }
 
 /** Waits on the open connection, which costs nothing, in place of asking the service every few seconds. */
-function waitForCamera(room: string, socket: WebSocket): void {
+function waitForCamera(room: string, token: string, socket: WebSocket): void {
   const end = () => {
     clearTimeout(timer)
     if (absent.get(room) === socket) absent.delete(room)
@@ -78,7 +78,7 @@ function waitForCamera(room: string, socket: WebSocket): void {
   socket.onmessage = event => {
     if (!String(event.data).includes('"ready"')) return
     end()
-    window.dispatchEvent(new Event(CAMERA_BACK))
+    cameraBack.forEach(listener => listener(token))
   }
 }
 
@@ -112,7 +112,7 @@ export async function openTunnel(service: string, token: string, signal: AbortSi
         introduced,
         fail,
         absent: () => {
-          waitForCamera(keys.room, socket)
+          waitForCamera(keys.room, token, socket)
           fail()
         },
       })
@@ -161,6 +161,8 @@ function introduce(service: string, keys: AwayKeys, { createConnection, introduc
       const sdp = await keys.openAnswer(String(message.data), offer)
       if (sdp === null) return
       await pc.setRemoteDescription({ type: 'answer', sdp })
+      // Asking again now would make the camera drop the tunnel that is opening.
+      offer = null
       introduced(pc, iceServers)
     }
   }
