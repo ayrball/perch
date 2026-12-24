@@ -1,16 +1,22 @@
 import { useId, useState, type FormEvent } from 'react'
+import { homeAllowed } from '../lib/cameraLink'
 import { parsePairingCode, type Camera } from '../lib/cameras'
+
+const NOT_COMPLETE = 'This code is not complete. Copy it again on the camera phone.'
+const ONLY_AT_HOME =
+  'This camera only works at home. On the camera phone, open Settings, turn on Watch from anywhere, and copy the code again.'
 
 export function PairForm({ onAdd }: { onAdd: (camera: Camera) => void }) {
   const id = useId()
   const [code, setCode] = useState('')
-  const [invalid, setInvalid] = useState(false)
+  const [invalid, setInvalid] = useState<string | null>(null)
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
     const camera = parsePairingCode(code)
-    setInvalid(!camera)
-    if (!camera) return
+    const problem = !camera ? NOT_COMPLETE : !camera.service && !homeAllowed() ? ONLY_AT_HOME : null
+    setInvalid(problem)
+    if (!camera || problem) return
     setCode('')
     onAdd(camera)
   }
@@ -27,17 +33,17 @@ export function PairForm({ onAdd }: { onAdd: (camera: Camera) => void }) {
         value={code}
         onChange={event => {
           setCode(event.target.value)
-          setInvalid(false)
+          setInvalid(null)
         }}
         aria-describedby={`${id}-hint`}
-        aria-invalid={invalid}
+        aria-invalid={invalid !== null}
         autoComplete="off"
         autoCapitalize="off"
         spellCheck={false}
       />
       {invalid && (
         <p role="alert" className="error">
-          This code is not complete. Copy it again on the camera phone.
+          {invalid}
         </p>
       )}
       <button type="submit" className="button primary">

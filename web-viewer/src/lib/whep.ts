@@ -1,4 +1,10 @@
+import type { Tunnel } from './tunnel'
+
 export const ICE_GATHER_TIMEOUT_MS = 2000
+/** A blocked server is only given up after many seconds. */
+const AWAY_GATHER_TIMEOUT_MS = 6000
+/** The relay is the last address to come, and the one that always works. */
+const AFTER_RELAY_MS = 200
 const BACKOFF_BASE_MS = 1000
 const BACKOFF_MAX_MS = 15000
 
@@ -20,18 +26,30 @@ export function backoffDelay(attempt: number): number {
 }
 
 /** Resolves once ICE gathering completes, or after `timeoutMs`, whichever comes first. */
-export function waitForIceGathering(pc: RTCPeerConnection, timeoutMs: number): Promise<void> {
+export function waitForIceGathering(
+  pc: RTCPeerConnection,
+  options: { away?: boolean; timeoutMs?: number } = {},
+): Promise<void> {
+  const { away = false } = options
+  const timeoutMs = options.timeoutMs ?? (away ? AWAY_GATHER_TIMEOUT_MS : ICE_GATHER_TIMEOUT_MS)
   if (pc.iceGatheringState === 'complete') return Promise.resolve()
   return new Promise(resolve => {
     const finish = () => {
       clearTimeout(timer)
       pc.removeEventListener('icegatheringstatechange', onChange)
+      pc.removeEventListener('icecandidate', onCandidate)
       resolve()
     }
     const onChange = () => {
       if (pc.iceGatheringState === 'complete') finish()
     }
-    const timer = setTimeout(finish, timeoutMs)
+    const onCandidate = ({ candidate }: RTCPeerConnectionIceEvent) => {
+      if (!away || !candidate?.candidate.includes(' typ relay')) return
+      clearTimeout(timer)
+      timer = setTimeout(finish, AFTER_RELAY_MS)
+    }
+    let timer = setTimeout(finish, timeoutMs)
+    pc.addEventListener('icecandidate', onCandidate)
     pc.addEventListener('icegatheringstatechange', onChange)
   })
 }
@@ -74,22 +92,24 @@ export async function whepConnect(
   pc: RTCPeerConnection,
   whepUrl: string,
   token: string,
-  options: { media?: LiveMedia; iceTimeoutMs?: number; signal?: AbortSignal } = {},
+  options: { media?: LiveMedia; iceTimeoutMs?: number; signal?: AbortSignal; tunnel?: Tunnel | null } = {},
 ): Promise<WhepSession> {
+  const { tunnel } = options
+  const send = tunnel?.fetch ?? fetch
   const sound = options.media === 'sound'
   const transceiver = sound
     ? pc.addTransceiver('audio', { direction: 'sendrecv' })
     : pc.addTransceiver('video', { direction: 'recvonly' })
 
   await pc.setLocalDescription(await pc.createOffer())
-  await waitForIceGathering(pc, options.iceTimeoutMs ?? ICE_GATHER_TIMEOUT_MS)
+  await waitForIceGathering(pc, { away: !!tunnel, timeoutMs: options.iceTimeoutMs })
 
   const offerSdp = pc.localDescription?.sdp
   if (!offerSdp) throw new WhepError(`This browser could not start live ${sound ? 'sound' : 'video'}.`)
 
   let response: Response
   try {
-    response = await fetch(whepUrl, {
+    response = await send(whepUrl, {
       method: 'POST',
       headers: headers(token, { 'Content-Type': 'application/sdp' }),
       body: offerSdp,
@@ -117,7 +137,7 @@ export async function whepConnect(
     const answerSdp = await response.text()
     await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp })
   } catch {
-    if (resourceUrl) await whepDisconnect(resourceUrl, token)
+    if (resourceUrl) await whepDisconnect(resourceUrl, token, tunnel)
     throw new WhepError('The camera sent an invalid answer.')
   }
 
@@ -125,9 +145,9 @@ export async function whepConnect(
 }
 
 /** Best-effort DELETE of the WHEP session resource. */
-export async function whepDisconnect(resourceUrl: string, token: string): Promise<void> {
+export async function whepDisconnect(resourceUrl: string, token: string, tunnel?: Tunnel | null): Promise<void> {
   try {
-    await fetch(resourceUrl, { method: 'DELETE', keepalive: true, redirect: 'error', headers: headers(token) })
+    await (tunnel?.fetch ?? fetch)(resourceUrl, { method: 'DELETE', keepalive: true, redirect: 'error', headers: headers(token) })
   } catch {
     // The server expires abandoned sessions on its own.
   }

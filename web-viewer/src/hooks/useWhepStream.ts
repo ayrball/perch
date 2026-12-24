@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { Tunnel } from '../lib/tunnel'
 import { backoffDelay, describeWhepError, whepConnect, whepDisconnect, type LiveMedia } from '../lib/whep'
 
 export type StreamState = 'idle' | 'connecting' | 'live' | 'reconnecting'
@@ -15,7 +16,12 @@ export interface WhepStream {
 }
 
 /** Receives the camera's live video or sound while `whepUrl` is set, and reconnects by itself. */
-export function useWhepStream(whepUrl: string | null, token: string, media: LiveMedia = 'video'): WhepStream {
+export function useWhepStream(
+  whepUrl: string | null,
+  token: string,
+  media: LiveMedia = 'video',
+  tunnel: Tunnel | null = null,
+): WhepStream {
   const [stream, setStream] = useState<MediaStream | null>(null)
   const [sender, setSender] = useState<RTCRtpSender | null>(null)
   const [state, setState] = useState<StreamState>(whepUrl ? 'connecting' : 'idle')
@@ -39,7 +45,7 @@ export function useWhepStream(whepUrl: string | null, token: string, media: Live
     let failCurrent: (message: string) => void = () => {}
 
     const connect = () => {
-      const pc = new RTCPeerConnection()
+      const pc = new RTCPeerConnection(tunnel ? { iceServers: tunnel.iceServers } : undefined)
       const received = new MediaStream()
       const abort = new AbortController()
       let resourceUrl: string | null = null
@@ -54,7 +60,7 @@ export function useWhepStream(whepUrl: string | null, token: string, media: Live
         pc.onconnectionstatechange = null
         pc.ontrack = null
         pc.close()
-        if (resourceUrl) void whepDisconnect(resourceUrl, token)
+        if (resourceUrl) void whepDisconnect(resourceUrl, token, tunnel)
       }
 
       const fail = (message: string) => {
@@ -91,12 +97,12 @@ export function useWhepStream(whepUrl: string | null, token: string, media: Live
         }
       }
 
-      whepConnect(pc, whepUrl, token, { media, signal: abort.signal })
+      whepConnect(pc, whepUrl, token, { media, signal: abort.signal, tunnel })
         .then(session => {
           resourceUrl = session.resourceUrl
           // The page may have been torn down while the answer was in flight.
           if (!finished) setSender(session.sender)
-          else if (resourceUrl) void whepDisconnect(resourceUrl, token)
+          else if (resourceUrl) void whepDisconnect(resourceUrl, token, tunnel)
         })
         .catch(err => fail(describeWhepError(err)))
     }
@@ -113,7 +119,7 @@ export function useWhepStream(whepUrl: string | null, token: string, media: Live
       clearTimeout(retryTimer)
       teardownCurrent()
     }
-  }, [whepUrl, token, media])
+  }, [whepUrl, token, media, tunnel])
 
   return { stream, sender, state, error }
 }

@@ -134,9 +134,13 @@ private class ViewerTunnel(
         var offer: String? = null
         for (message in socket.messages) when (message["t"]) {
             "away" -> throw IOException("The camera is not connected to the service")
-            "ready" -> if (offer == null) {
-                iceServers = ServiceSocket.iceServers(message)
-                offer = keys.sealOffer(createOffer()).also { socket.send("t" to "offer", "data" to it) }
+            "ready" -> {
+                if (offer == null) {
+                    iceServers = ServiceSocket.iceServers(message)
+                    offer = keys.sealOffer(createOffer())
+                }
+                // A second "ready" is a camera that came back, for example on another network.
+                socket.send("t" to "offer", "data" to offer)
             }
             "answer" -> {
                 val sent = offer ?: continue
@@ -183,6 +187,7 @@ private class ViewerTunnel(
 
     // Runs on WebRTC's own thread, where closing the connection would deadlock.
     override fun onConnectionChange(state: PeerConnection.PeerConnectionState) {
+        Log.d(tag, "Tunnel $state")
         scope.launch {
             when (state) {
                 PeerConnection.PeerConnectionState.CONNECTED -> { connected.complete(Unit); lost?.cancel() }

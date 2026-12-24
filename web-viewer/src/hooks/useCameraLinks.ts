@@ -8,7 +8,7 @@ export interface LinkedCamera extends LinkState {
   applyStatus: (status: Status) => void
 }
 
-const CONNECTING: LinkState = { connection: 'connecting', status: null, client: null, whepUrl: null }
+const CONNECTING: LinkState = { connection: 'connecting', status: null, client: null, whepUrl: null, tunnel: null }
 
 /** A new code or port needs a new connection; a new name or address list does not. */
 const linkKey = ({ id, port, token }: Camera) => `${id} ${port} ${token}`

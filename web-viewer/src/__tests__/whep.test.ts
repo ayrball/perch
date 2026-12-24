@@ -122,14 +122,14 @@ describe('whepDisconnect', () => {
 describe('waitForIceGathering', () => {
   it('resolves immediately when gathering is complete', async () => {
     const pc = new FakePeerConnection()
-    await expect(waitForIceGathering(asPeerConnection(pc), 2000)).resolves.toBeUndefined()
+    await expect(waitForIceGathering(asPeerConnection(pc), { timeoutMs: 2000 })).resolves.toBeUndefined()
   })
 
   it('resolves when gathering completes', async () => {
     const pc = new FakePeerConnection()
     pc.iceGatheringState = 'gathering'
     const done = vi.fn()
-    const waiting = waitForIceGathering(asPeerConnection(pc), 2000).then(done)
+    const waiting = waitForIceGathering(asPeerConnection(pc), { timeoutMs: 2000 }).then(done)
 
     await Promise.resolve()
     expect(done).not.toHaveBeenCalled()
@@ -145,7 +145,7 @@ describe('waitForIceGathering', () => {
     const pc = new FakePeerConnection()
     pc.iceGatheringState = 'gathering'
     const done = vi.fn()
-    void waitForIceGathering(asPeerConnection(pc), 2000).then(done)
+    void waitForIceGathering(asPeerConnection(pc), { timeoutMs: 2000 }).then(done)
 
     await vi.advanceTimersByTimeAsync(1999)
     expect(done).not.toHaveBeenCalled()

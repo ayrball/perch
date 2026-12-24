@@ -1,5 +1,7 @@
+import { awayKeys, canSeal, newChallenge } from './awayKeys'
 import { PerchApiError, PerchClient, RateLimitedError, UnauthorizedError, type Status } from './api'
 import { mergeHosts, type Camera } from './cameras'
+import { canTunnel, openTunnel, type Tunnel } from './tunnel'
 import { backoffDelay } from './whep'
 
 export type Connection = 'connecting' | 'online' | 'offline' | 'unauthorized' | 'rate_limited'
@@ -12,18 +14,23 @@ export interface LinkState {
   client: PerchClient | null
   /** Live video address of the same host. */
   whepUrl: string | null
+  /** The way there when the camera is on another network. */
+  tunnel: Tunnel | null
 }
 
 export const STATUS_POLL_MS = 2000
 /** While the page is in the background. */
 export const HIDDEN_POLL_MS = 30_000
 export const SEARCH_TIMEOUT_MS = 3000
+/** At home the phone answers sooner than this, and then nobody needs the service. */
+export const HOME_FIRST_MS = 1200
 /** The phone blocks an address for a minute after 5 wrong codes, so a refused code is tried rarely. */
 export const REFUSED_PAUSE_MS = 60_000
 /** One lost request on Wi-Fi is normal and must not blank the picture. */
 const FAILURES_BEFORE_SEARCH = 2
 
-const CONNECTING: LinkState = { connection: 'connecting', status: null, client: null, whepUrl: null }
+const NOT_CONNECTED = { status: null, client: null, whepUrl: null, tunnel: null }
+const CONNECTING: LinkState = { connection: 'connecting', ...NOT_CONNECTED }
 
 class WrongCameraError extends PerchApiError {
   constructor() {
@@ -33,11 +40,23 @@ class WrongCameraError extends PerchApiError {
 
 const pollDelay = () => (document.hidden ? HIDDEN_POLL_MS : STATUS_POLL_MS)
 
+/** An https page may not talk to an address at home, so it always takes the way through the service. */
+export const homeAllowed = () => location.protocol !== 'https:'
+
+interface Way {
+  /** Null for the way through the service. */
+  host: string | null
+  tunnel: Tunnel | null
+  client: PerchClient
+  base: string
+}
+
 const baseUrl = (host: string, port: number) => `http://${host}:${port}`
 
 /**
  * The connection to one paired camera: finds the address that works, polls its status and starts
- * over when it stops answering. It only ever talks to addresses in the camera's own list.
+ * over when it stops answering. It only ever talks to addresses in the camera's own list, and to
+ * the camera itself through its service.
  */
 export class CameraLink {
   state: LinkState = CONNECTING
@@ -45,7 +64,7 @@ export class CameraLink {
   private camera: Camera
   private readonly onState: (state: LinkState) => void
   private readonly onCamera: (camera: Camera) => void
-  private host: string | null = null
+  private way: Way | null = null
   private failures = 0
   private searches = 0
   private timer: ReturnType<typeof setTimeout> | undefined
@@ -67,6 +86,7 @@ export class CameraLink {
 
   stop(): void {
     this.stopped = true
+    this.leave()
     this.step.abort()
     clearTimeout(this.timer)
   }
@@ -74,13 +94,16 @@ export class CameraLink {
   /** The page is on screen again: what it shows can be old, so ask now. */
   wake(): void {
     if (this.state.client) void this.poll()
+    else if (this.state.connection === 'offline') void this.search()
   }
 
   /** Adopts a changed name or list of addresses. */
   update(camera: Camera): void {
-    const sameHosts = camera.hosts.join() === this.camera.hosts.join()
+    const { way, camera: before } = this
     this.camera = camera
-    if (sameHosts || (this.host !== null && camera.hosts.includes(this.host))) return
+    const same = camera.hosts.join() === before.hosts.join() && camera.service === before.service
+    const allowed = way && (way.host === null ? camera.service === before.service : camera.hosts.includes(way.host))
+    if (same || allowed) return
     // The address in use is no longer in the list, so nothing may talk to it any more.
     this.setState(CONNECTING)
     void this.search()
@@ -88,7 +111,7 @@ export class CameraLink {
 
   /** Adopts the status a command returned, so the page does not wait for the next poll. */
   applyStatus(status: Status): void {
-    if (this.stopped || this.host === null || status.cameraId !== this.camera.id) return
+    if (this.stopped || !this.way || status.cameraId !== this.camera.id) return
     this.adopted++
     this.setState({ ...this.state, status })
   }
@@ -96,6 +119,15 @@ export class CameraLink {
   private setState(state: LinkState): void {
     this.state = state
     this.onState(state)
+  }
+
+  /** Ends the way in use. */
+  private leave(): void {
+    const { way } = this
+    this.way = null
+    if (!way?.tunnel) return
+    way.tunnel.onLost = null
+    way.tunnel.close()
   }
 
   private later(delayMs: number, step: () => Promise<void>): void {
@@ -117,39 +149,82 @@ export class CameraLink {
     return status
   }
 
-  /** Asks every address at once and keeps the first that answers as this camera. */
+  /** Without sending the code: an address at home can belong to another device on another network. */
+  private async prove(client: PerchClient, signal: AbortSignal): Promise<void> {
+    const challenge = newChallenge()
+    const proof = await client.getProof(challenge, { signal, timeoutMs: SEARCH_TIMEOUT_MS })
+    if (proof === null) throw new WrongCameraError()
+    if (proof !== (await (await awayKeys(this.camera.token)).proof(challenge))) throw new UnauthorizedError()
+  }
+
+  private async tryHome(host: string, signal: AbortSignal): Promise<{ way: Way; status: Status }> {
+    const { port, token } = this.camera
+    const base = baseUrl(host, port)
+    const client = new PerchClient({ controlUrl: base, token })
+    if (this.camera.service && canSeal()) await this.prove(client, signal)
+    return { way: { host, tunnel: null, client, base }, status: await this.statusFrom(client, signal, SEARCH_TIMEOUT_MS) }
+  }
+
+  private async tryAway(service: string, delayMs: number, signal: AbortSignal): Promise<{ way: Way; status: Status }> {
+    if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs))
+    const { token } = this.camera
+    const tunnel = await openTunnel(service, token, signal)
+    try {
+      const client = new PerchClient({ controlUrl: tunnel.origin, token, fetch: tunnel.fetch })
+      const status = await this.statusFrom(client, signal)
+      return { way: { host: null, tunnel, client, base: tunnel.origin }, status }
+    } catch (error) {
+      tunnel.close()
+      throw error
+    }
+  }
+
+  /** Asks every address at once, a little later also the service, and keeps the first that answers. */
   private async search(): Promise<void> {
     if (this.stopped) return
     const signal = this.newStep()
-    this.host = null
-    const { hosts, port, token } = this.camera
+    this.leave()
+    const { service } = this.camera
+    const hosts = homeAllowed() ? this.camera.hosts : []
     const attempts = new AbortController()
     const cancel = () => attempts.abort()
     signal.addEventListener('abort', cancel)
+    let done = false
 
     try {
-      const found = await Promise.any(
-        hosts.map(async host => {
-          const client = new PerchClient({ controlUrl: baseUrl(host, port), token })
-          const status = await this.statusFrom(client, attempts.signal, SEARCH_TIMEOUT_MS)
-          return { host, client, status }
-        }),
-      )
-      if (signal.aborted) return
-      this.host = found.host
+      const tries = hosts.map(host => this.tryHome(host, attempts.signal))
+      if (service && canTunnel()) {
+        const away = this.tryAway(service, hosts.length > 0 ? HOME_FIRST_MS : 0, attempts.signal)
+        // It can still arrive after an address at home won.
+        void away.then(late => done && late.way !== this.way && late.way.tunnel?.close(), () => undefined)
+        tries.push(away)
+      }
+      const { way, status } = await Promise.any(tries)
+      if (signal.aborted) return way.tunnel?.close()
+      this.way = way
       this.searches = 0
       this.failures = 0
-      const whepUrl = `${baseUrl(found.host, port)}/api/whep`
-      this.setState({ connection: 'online', status: found.status, client: found.client, whepUrl })
-      this.learn(found.status)
+      if (way.tunnel) {
+        way.tunnel.onLost = () => {
+          if (this.way === way) this.startOver()
+        }
+      }
+      this.setState({ connection: 'online', status, client: way.client, whepUrl: `${way.base}/api/whep`, tunnel: way.tunnel })
+      this.learn(status)
       if (!signal.aborted) this.later(pollDelay(), this.poll)
     } catch (error) {
       if (signal.aborted) return
       this.lost(error instanceof AggregateError ? error.errors : [error])
     } finally {
+      done = true
       signal.removeEventListener('abort', cancel)
       cancel()
     }
+  }
+
+  private startOver(): void {
+    this.setState({ connection: 'offline', ...NOT_CONNECTED })
+    void this.search()
   }
 
   private async poll(): Promise<void> {
@@ -168,8 +243,7 @@ export class CameraLink {
       if (error instanceof UnauthorizedError || error instanceof RateLimitedError) return this.lost([error])
       this.failures++
       if (error instanceof WrongCameraError || this.failures >= FAILURES_BEFORE_SEARCH) {
-        this.setState({ connection: 'offline', status: null, client: null, whepUrl: null })
-        return void this.search()
+        return this.startOver()
       }
     }
     if (!signal.aborted) this.later(pollDelay(), this.poll)
@@ -177,22 +251,27 @@ export class CameraLink {
 
   /** No address worked. A refused code only counts when no address accepted it. */
   private lost(errors: unknown[]): void {
-    this.host = null
+    this.leave()
     const limited = errors.some(error => error instanceof RateLimitedError)
     const refused = errors.some(error => error instanceof UnauthorizedError)
     const connection = limited ? 'rate_limited' : refused ? 'unauthorized' : 'offline'
-    this.setState({ connection, status: null, client: null, whepUrl: null })
-    this.later(connection === 'offline' ? backoffDelay(this.searches++) : REFUSED_PAUSE_MS, this.search)
+    this.setState({ connection, ...NOT_CONNECTED })
+    const pause = backoffDelay(this.searches++)
+    if (connection !== 'offline') this.later(REFUSED_PAUSE_MS, this.search)
+    else this.later(document.hidden ? Math.max(pause, HIDDEN_POLL_MS) : pause, this.search)
   }
 
   /** Keeps the saved name and addresses up to date with what the camera reports. */
   private learn(status: Status): void {
-    if (this.host === null) return
-    const { camera } = this
-    const hosts = mergeHosts(camera.hosts, status.hosts, this.host)
+    const { camera, way } = this
+    if (!way) return
+    const hosts = mergeHosts(camera.hosts, status.hosts, way.host)
+    // Without any address, forgetting the service would lose the camera.
+    const service = status.service ?? (hosts.length === 0 ? camera.service : undefined)
     const name = status.cameraName || camera.name
-    if (name === camera.name && hosts.join() === camera.hosts.join()) return
-    this.camera = { ...camera, name, hosts }
+    if (name === camera.name && hosts.join() === camera.hosts.join() && service === camera.service) return
+    const { service: _old, ...rest } = camera
+    this.camera = { ...rest, name, hosts, ...(service && { service }) }
     this.onCamera(this.camera)
   }
 }

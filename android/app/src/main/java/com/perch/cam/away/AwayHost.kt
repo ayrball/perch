@@ -159,6 +159,7 @@ class AwayHost(context: Context, private val service: String, token: String, pri
 
         // Runs on WebRTC's own thread, where closing the connection would deadlock.
         override fun onConnectionChange(state: PeerConnection.PeerConnectionState) {
+            Log.d(tag, "Tunnel $state")
             scope.launch {
                 when (state) {
                     PeerConnection.PeerConnectionState.CONNECTED -> { wasConnected = true; lost?.cancel() }
