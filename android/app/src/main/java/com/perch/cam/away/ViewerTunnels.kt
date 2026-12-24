@@ -18,6 +18,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -40,6 +43,8 @@ interface AwayRoute {
     /** The port while the connection works, or null. */
     fun port(camera: PairedCamera): Int?
     fun iceServers(camera: PairedCamera): List<PeerConnection.IceServer>
+    /** The id of a camera that was away and can be reached again. */
+    val cameraBack: Flow<String> get() = emptyFlow()
 }
 
 /** One tunnel per camera, shared by all screens, and closed when nobody used it for a minute. */
@@ -49,6 +54,7 @@ class ViewerTunnels private constructor(private val context: Context) : AwayRout
     private val tunnels = ConcurrentHashMap<String, ViewerTunnel>()
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val absent = ConcurrentHashMap<String, AbsentCamera>()
+    override val cameraBack = MutableSharedFlow<String>(extraBufferCapacity = 16)
 
     /** A new access code makes a new tunnel. */
     private fun key(camera: PairedCamera) = "${camera.id}|${camera.service}|${camera.token}"
@@ -70,7 +76,10 @@ class ViewerTunnels private constructor(private val context: Context) : AwayRout
                 tunnel.open()
             } catch (e: CameraAwayException) {
                 tunnel.close()
-                AbsentCamera(e.socket).also { absent[key] = it; scope.launch { try { it.await() } finally { absent.remove(key, it) } } }
+                AbsentCamera(e.socket).also { absent[key] = it; scope.launch {
+                    val back = try { it.await() } finally { absent.remove(key, it) }
+                    if (back) cameraBack.tryEmit(camera.id)
+                } }
                 throw e
             } catch (e: Throwable) {
                 tunnel.close()
@@ -98,16 +107,17 @@ private class CameraAwayException(val socket: ServiceSocket) : IOException("The 
 private class AbsentCamera(private val socket: ServiceSocket) {
     @Volatile var askedAt = SystemClock.elapsedRealtime()
 
-    /** Until the camera is back, the connection ends, or no screen asks for the camera any more. */
-    suspend fun await() = coroutineScope {
+    /** True when the camera is back. False when the connection ended or no screen asks for the camera any more. */
+    suspend fun await(): Boolean = coroutineScope {
         val unused = launch {
             while (SystemClock.elapsedRealtime() - askedAt < UNUSED_MS) delay(5_000)
             socket.close()
         }
         try {
-            for (message in socket.messages) if (message["t"] == "ready") break
+            for (message in socket.messages) if (message["t"] == "ready") return@coroutineScope true
+            false
         } catch (_: IOException) {
-            // Asked again on a new connection.
+            false // asked again on a new connection
         } finally {
             unused.cancel()
             socket.close()

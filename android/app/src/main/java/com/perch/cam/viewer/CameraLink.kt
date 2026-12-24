@@ -7,11 +7,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface LinkState {
     object Connecting : LinkState
@@ -53,7 +56,9 @@ class CameraLink(
             // One lost request on Wi-Fi is normal and must not blank the picture.
             if (failures != 1 || next == LinkState.SignedOut) emit(next)
             // The camera blocks an address for a minute after 5 wrong codes, so ask rarely then.
-            delay(if (next == LinkState.SignedOut) 30_000L else minOf(2_000L + failures * 1_000L, 10_000L))
+            withTimeoutOrNull(if (next == LinkState.SignedOut) 30_000L else minOf(2_000L + failures * 1_000L, 10_000L)) {
+                (away?.cameraBack ?: emptyFlow()).firstOrNull { it == id } ?: awaitCancellation()
+            }
         }
     }.stateIn(scope, SharingStarted.WhileSubscribed(3_000), LinkState.Connecting)
 }

@@ -3,7 +3,7 @@ import vectors from '../../../service/test-vectors.json'
 import { awayKeys } from '../lib/awayKeys'
 import { CameraLink, HOME_FIRST_MS } from '../lib/cameraLink'
 import { cleanService, parsePairingCode, type Camera } from '../lib/cameras'
-import { httpOver, openTunnel, usableServers } from '../lib/tunnel'
+import { CAMERA_BACK, httpOver, openTunnel, stopWaiting, usableServers } from '../lib/tunnel'
 import { makeCamera, makeStatus, pairingCode } from '../test-utils/fixtures'
 
 const SERVICE = 'https://perch.example'
@@ -265,6 +265,21 @@ describe('the tunnel', () => {
     expect(FakePeer.made[0].closed).toBe(true)
   })
 
+  it('asks on a new connection after the page was asleep', async () => {
+    const opening = openTunnel(SERVICE, vectors.token, new AbortController().signal)
+    await vi.waitFor(() => expect(FakeSocket.made).toHaveLength(1))
+    FakeSocket.made[0].receive({ t: 'away' })
+    await expect(opening).rejects.toThrow()
+
+    stopWaiting()
+    expect(FakeSocket.made[0].closed).toBe(true)
+    const abort = new AbortController()
+    const again = openTunnel(SERVICE, vectors.token, abort.signal)
+    await vi.waitFor(() => expect(FakeSocket.made).toHaveLength(2))
+    abort.abort()
+    await expect(again).rejects.toThrow()
+  })
+
   it('leaves out servers that would make the browser refuse the whole list', () => {
     const login = { username: 'u', credential: 'c' }
     expect(
@@ -288,7 +303,10 @@ describe('the tunnel', () => {
     expect(FakeSocket.made[0].closed).toBe(false)
     await expect(openTunnel(SERVICE, vectors.token, new AbortController().signal)).rejects.toThrow()
     expect(FakeSocket.made).toHaveLength(1)
+    const back = vi.fn()
+    window.addEventListener(CAMERA_BACK, back, { once: true })
     FakeSocket.made[0].receive({ t: 'ready', ice: [] })
+    expect(back).toHaveBeenCalledTimes(1)
     expect(FakeSocket.made[0].closed).toBe(true)
     const abort = new AbortController()
     const again = openTunnel(SERVICE, vectors.token, abort.signal)

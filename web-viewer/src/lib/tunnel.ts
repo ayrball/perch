@@ -37,7 +37,7 @@ export const canTunnel = (): boolean => canSeal() && typeof RTCPeerConnection ==
 let opened = 0
 
 /** Longer than this nobody waits for a camera on one connection. */
-const ABSENT_MS = 10 * 60_000
+const ABSENT_MS = 2 * 60_000
 /** Cameras that are not at the service now. One open connection hears when each comes back. */
 const absent = new Map<string, WebSocket>()
 
@@ -56,6 +56,14 @@ export function usableServers(list: unknown): RTCIceServer[] {
   })
 }
 
+/** Fires on the window when a camera that was away can be reached again. */
+export const CAMERA_BACK = 'perch:camera-back'
+
+/** After sleep or on another network a waiting connection can be dead without a word, so the next search opens a new one. */
+export function stopWaiting(): void {
+  for (const socket of [...absent.values()]) socket.onclose?.(new CloseEvent('close'))
+}
+
 /** Waits on the open connection, which costs nothing, in place of asking the service every few seconds. */
 function waitForCamera(room: string, socket: WebSocket): void {
   const end = () => {
@@ -68,7 +76,9 @@ function waitForCamera(room: string, socket: WebSocket): void {
   absent.set(room, socket)
   socket.onclose = socket.onerror = end
   socket.onmessage = event => {
-    if (String(event.data).includes('"ready"')) end()
+    if (!String(event.data).includes('"ready"')) return
+    end()
+    window.dispatchEvent(new Event(CAMERA_BACK))
   }
 }
 
