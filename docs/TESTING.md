@@ -106,7 +106,8 @@ The service ran in Cloudflare's local runtime on the computer, with a small TURN
 | The phone goes from Wi-Fi to mobile data and back (viewer and camera on one phone, only the tunnel allowed) | The live picture came back by itself both times |
 | The same offer sent 20 times | The camera works on it once and keeps running |
 | Camera app stopped for 40 s and for 95 s, a phone and a browser watch, only the service path open | 1 connection to the service from each viewer in 95 s; both start to connect again within about 2 s of the camera's return and show the picture without a touch |
-| Two viewers for 25 minutes, the browser through the relay | The browser stopped twice for a few seconds and came back by itself, cause not found. Camera app: 250 to 260 open files, 88 to 96 threads, 236 to 270 MB of memory |
+| Two viewers for 3 hours, the browser through the relay | The browser stopped 5 times for a few seconds, each time 9 minutes after it connected, and came back by itself. The test relay (node-turn 0.0.6) was at fault: it ends a connection when the browser renews it. Camera app, start to end: 277 to 270 open files, 93 to 96 threads, 257 to 257 MB of memory |
+| The same with the relay repaired, the browser allowed to use only the relay | 25 minutes, past two renewals, without a stop. 280 MB went through the relay |
 
 Real mobile networks, Cloudflare itself and its relay are not tried yet.
 
