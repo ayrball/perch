@@ -10,9 +10,9 @@ import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.PhoneRole
 import com.perch.cam.util.LocalNetwork
 import com.perch.cam.util.PermissionHelper
-import com.perch.cam.viewer.PairedCamera
 import com.perch.cam.viewer.PairingCode
 import com.perch.cam.viewer.PairingQr
+import com.perch.cam.viewer.asPairedCamera
 
 /**
  * Lets a computer on the USB cable set this phone up as a camera (tools/setup-camera.ps1), for a
@@ -42,8 +42,7 @@ class SetupReceiver : BroadcastReceiver() {
                 val s = preferences.settingsFlow.value
                 val hosts = LocalNetwork.addresses()
                 if (s.role != PhoneRole.CAMERA) return answer("not-a-camera")
-                if (hosts.isEmpty()) return answer("no-network")
-                val code = PairingCode.encode(PairedCamera(s.cameraId, s.cameraName, s.controlPort, s.controlToken, hosts.take(8)))
+                val code = PairingCode.encode(s.asPairedCamera(hosts) ?: return answer("no-network"))
                 answer("$code|${Base64.encodeToString(PairingQr.png(code), Base64.NO_WRAP)}")
             }
         }

@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.perch.cam.PerchApp
+import com.perch.cam.away.PerchService
 import com.perch.cam.receiver.HandsFree
 import com.perch.cam.backup.BackupStatusStore
 import com.perch.cam.backup.ConnectOutcome
@@ -341,6 +342,12 @@ fun CameraSettingsScreen(
             Line()
             ValueRow("Start without a tap", "Allow") { HandsFree.askPermission(context) }
             Note("Android starts the camera only for an app on screen. Allow Perch to display over other apps, and it opens by itself after a restart.", Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp))
+        }
+        if (PerchService.address != null) {
+            Line()
+            SwitchRow("Watch from anywhere", s.awayEnabled, "Off: only viewers on this Wi-Fi or in your own private network reach this camera.") { on ->
+                prefs.updateSettings { it.copy(awayEnabled = on) }
+            }
         }
         if (!unrestricted) {
             Line()

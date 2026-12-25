@@ -133,7 +133,7 @@ describe('losing the camera', () => {
     await wait()
     delete phones[HOME]
     await wait(STATUS_POLL_MS * 2)
-    expect(link.state).toEqual({ connection: 'offline', status: null, client: null, whepUrl: null })
+    expect(link.state).toEqual({ connection: 'offline', status: null, client: null, whepUrl: null, tunnel: null })
     link.stop()
   })
 

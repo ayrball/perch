@@ -56,7 +56,7 @@ interface LiveVideoProps {
 export function LiveVideo({ link, fit, children }: LiveVideoProps) {
   // A camera serves only a few viewers and gets warm from each, so a forgotten tab gives its place back.
   const inUse = usePageInUse()
-  const { stream, error } = useWhepStream(inUse ? link.whepUrl : null, link.camera.token)
+  const { stream, error } = useWhepStream(inUse ? link.whepUrl : null, link.camera.token, 'video', link.tunnel)
   const videoRef = useRef<HTMLVideoElement>(null)
   const picture = usePicture(videoRef, stream)
 

@@ -1,3 +1,6 @@
+import { cleanService } from './cameras'
+import type { Tunnel } from './tunnel'
+
 export type CameraFacing = 'back' | 'front'
 export type VideoQuality = '720p' | '1080p' | '1440p' | '4K'
 export type NightMode = 'AUTO' | 'ON' | 'OFF'
@@ -68,6 +71,8 @@ export interface Status {
   cameraId: string
   cameraName: string
   hosts: string[]
+  /** The Perch service that finds this camera from other networks. Null when it works at home only. */
+  service: string | null
   recordMode: RecordMode
   savingClip: boolean
   viewers: number
@@ -171,6 +176,8 @@ export interface CameraChange {
 export interface ClientConfig {
   controlUrl: string
   token: string
+  /** Replaces the browser's own fetch when the camera is on another network. */
+  fetch?: typeof fetch | Tunnel['fetch']
 }
 
 export interface RequestOptions {
@@ -300,6 +307,7 @@ export function normalizeStatus(raw: unknown): Status {
     cameraId: stringOr(raw.cameraId, ''),
     cameraName: stringOr(raw.cameraName, ''),
     hosts: Array.isArray(raw.hosts) ? raw.hosts.filter(host => typeof host === 'string') : [],
+    service: cleanService(raw.service),
     recordMode: raw.recordMode === 'CONTINUOUS' ? 'CONTINUOUS' : 'MOTION',
     savingClip: raw.savingClip === true,
     viewers: numberOr(raw.viewers, 0),
@@ -442,14 +450,26 @@ async function failOnError(response: Response): Promise<void> {
   if (!response.ok) throw new HttpError(response.status, await errorMessage(response))
 }
 
+export interface Proof {
+  cameraId: string
+  proof: string
+}
+
+const readProof = (raw: unknown): Proof | null =>
+  isRecord(raw) && typeof raw.proof === 'string' && /^[0-9a-f]{64}$/.test(raw.proof)
+    ? { cameraId: stringOr(raw.cameraId, ''), proof: raw.proof }
+    : null
+
 const timedOut = () => new NetworkError('The camera did not answer in time.')
 
 /** Talks to one camera phone at one address. */
 export class PerchClient {
   private readonly baseUrl: string
   private readonly token: string
+  private readonly fetch: ClientConfig['fetch']
 
   constructor(config: ClientConfig) {
+    this.fetch = config.fetch
     this.baseUrl = config.controlUrl.replace(/\/+$/, '')
     this.token = config.token
   }
@@ -479,6 +499,12 @@ export class PerchClient {
       end = oldest + 1
     }
     return [...all.values()].sort((a, b) => b.timestamp - a.timestamp || b.id - a.id)
+  }
+
+  /** What the device at this address makes of `challenge`. The access code is not sent. */
+  async getProof(challenge: string, { signal, timeoutMs }: RequestOptions = {}): Promise<Proof | null> {
+    const open = new PerchClient({ controlUrl: this.baseUrl, token: '', fetch: this.fetch })
+    return open.request('GET', `/api/hello?challenge=${challenge}`, readProof, undefined, { signal, timeoutMs })
   }
 
   /** The current version of one event, or null when the camera no longer has it. */
@@ -600,9 +626,10 @@ export class PerchClient {
   }
 
   private send(path: string, init: RequestInit): Promise<Response> {
-    return fetch(`${this.baseUrl}${path}`, {
+    const send: Tunnel['fetch'] = this.fetch ?? fetch
+    return send(`${this.baseUrl}${path}`, {
       ...init,
-      headers: { ...init.headers, Authorization: `Bearer ${this.token}` },
+      headers: this.token ? { ...init.headers, Authorization: `Bearer ${this.token}` } : init.headers,
       // A redirect must never carry the token to another address.
       redirect: 'error',
     })

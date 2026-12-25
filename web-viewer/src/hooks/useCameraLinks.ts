@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Status } from '../lib/api'
 import type { Camera } from '../lib/cameras'
 import { CameraLink, type LinkState } from '../lib/cameraLink'
+import { stopWaiting } from '../lib/tunnel'
 
 export interface LinkedCamera extends LinkState {
   camera: Camera
   applyStatus: (status: Status) => void
 }
 
-const CONNECTING: LinkState = { connection: 'connecting', status: null, client: null, whepUrl: null }
+const CONNECTING: LinkState = { connection: 'connecting', status: null, client: null, whepUrl: null, tunnel: null }
 
 /** A new code or port needs a new connection; a new name or address list does not. */
 const linkKey = ({ id, port, token }: Camera) => `${id} ${port} ${token}`
@@ -49,11 +50,15 @@ export function useCameraLinks(cameras: Camera[], onCamera: (camera: Camera) => 
   useEffect(() => {
     const current = links.current
     const onVisibility = () => {
-      if (!document.hidden) current.forEach(link => link.wake())
+      if (document.hidden) return
+      stopWaiting()
+      current.forEach(link => link.wake())
     }
     document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('online', onVisibility)
     return () => {
       document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('online', onVisibility)
       current.forEach(link => link.stop())
       current.clear()
     }

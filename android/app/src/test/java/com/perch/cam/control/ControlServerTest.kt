@@ -29,7 +29,8 @@ class ControlServerTest {
             port,
             AuthThrottle(maxFailures = 3, windowMs = 60_000),
             clock = { now },
-            pages = { path -> if (path == "/") PageAsset("<html>".toByteArray(), "text/html") else null }
+            pages = { path -> if (path == "/") PageAsset("<html>".toByteArray(), "text/html") else null },
+            uncountedPeer = null
         )
         assertTrue(server.start())
     }

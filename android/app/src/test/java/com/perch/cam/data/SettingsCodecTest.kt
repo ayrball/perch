@@ -78,6 +78,7 @@ class SettingsCodecTest {
         controlServerEnabled = true,
         controlPort = 9090,
         controlToken = "tok-123",
+        awayEnabled = false,
         autoStartOnBoot = false
     )
 

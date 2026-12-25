@@ -60,7 +60,9 @@ data class StatusSnapshot(
     val sirenActive: Boolean,
     val battery: BatteryInfo,
     val storage: StorageInfo,
-    val backup: BackupInfo
+    val backup: BackupInfo,
+    /** Where viewers on other networks find this phone; null when it is only for home. */
+    val service: String?
 ) {
     fun toJsonMap(): Map<String, Any?> = linkedMapOf(
         "deviceName" to deviceName,
@@ -119,7 +121,8 @@ data class StatusSnapshot(
             "uploaded" to backup.uploaded,
             "quotaUsedBytes" to backup.quotaUsedBytes,
             "quotaTotalBytes" to backup.quotaTotalBytes
-        )
+        ),
+        "service" to service
     )
 }
 

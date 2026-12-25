@@ -60,6 +60,7 @@ export function makeStatus(overrides: Partial<Status> = {}): Status {
     cameraId: 'cam-1',
     cameraName: 'Front door',
     hosts: ['192.168.1.50'],
+    service: null,
     recordMode: 'MOTION',
     savingClip: false,
     viewers: 0,

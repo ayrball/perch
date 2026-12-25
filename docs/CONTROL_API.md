@@ -1,6 +1,6 @@
 # 🎛️ Camera Phone API
 
-A camera phone serves this HTTP API and the viewer web page itself, on port 8080. It is on while the phone is a camera. (After an update from a version without viewers it stays off until you tap **Add a viewer** or **Clips** once.) No other computer or server is needed.
+A camera phone serves this HTTP API and the viewer web page itself, on port 8080. It is on while the phone is a camera. (After an update from a version without viewers it stays off until you tap **Add a viewer** or **Clips** once.) At home no other computer or server is needed. From other networks the same API is reached [through a tunnel](#from-other-networks).
 
 Open `http://<phone-ip>:8080` in a browser for the web viewer, or pair the Perch app on another phone.
 
@@ -15,19 +15,24 @@ perch1.<base64url of UTF-8 JSON, no padding>
 
 `hosts` lists every address the phone can be reached on (Wi-Fi, then Tailscale). A viewer tries all of them and uses the first that answers. `GET /api/status` returns the current list, so a viewer keeps up with changes. Pairing the same `id` again replaces the old entry.
 
+`service` is present when the camera can be found from other networks: the address of its [Perch service](../service/README.md). `hosts` may be empty then.
+
 ### Security model
-- Every request except CORS preflights needs `Authorization: Bearer <token>`. The token is compared in constant time.
-- After 5 wrong tokens from one address in a minute that address gets `429` until the minute is up.
+- Every request except CORS preflights and `/api/hello` needs `Authorization: Bearer <token>`. The token is compared in constant time.
+- After 5 wrong tokens from one address in a minute that address gets `429` until the minute is up. This does not count for the phone itself (`127.0.0.1`), where every viewer from another network arrives; a token has about 185 random bits, so guessing it is hopeless anyway.
 - **The pairing code contains the token. Whoever has it can watch live, play every clip and change camera settings.** Treat it like a password. *New code* on the camera phone signs every viewer out.
 - It is plain HTTP on your local network, so somebody who can record that network's traffic can read the token. Live video itself is always encrypted (WebRTC). Tailscale encrypts everything.
-- A viewer sends the token to every saved address and only then checks which camera answered. If your router gives a camera's old address to another device, that device can receive the token. A reserved address in the router avoids this.
+- When the pairing has a `service`, a viewer first asks each address at home to show that it knows the token (`GET /api/hello`), and only then sends it. That stops strangers who happen to have the same address; it does not stop an attacker inside your home network, who can read plain `http` anyway. Without a `service`, and on a page that a phone serves over plain `http` (browsers do not offer the cryptography there), the token goes to every saved address. If your router gives a camera's old address to another device, that device can then receive the token; a reserved address in the router avoids this.
 - The viewer page (`/`, `/assets/...`) loads without a token. It holds no data.
-- Do not port-forward it to the internet. Use a VPN (Tailscale/WireGuard) to reach it from outside.
+- Do not port-forward it to the internet. Use the Perch service or a VPN (Tailscale/WireGuard) to reach it from outside.
 - The token is encrypted with a key held in the phone's Android Keystore, and app backups are disabled, so a copied settings file does not reveal it.
 
 ## Endpoints
 
 Unless noted, bodies and responses are JSON. Every response carries `Access-Control-Allow-Origin: *` (including `401`/`4xx`), and `OPTIONS` preflights are answered without credentials.
+
+### `GET /api/hello?challenge=<32 hex digits>`
+The only request without a token. The answer `{"cameraId": "…", "proof": "<64 hex digits>"}` shows that the camera knows the access code, without telling it: HMAC-SHA256 of the challenge with the hello key [below](#keys).
 
 ### `GET /api/status`
 ```json
@@ -36,6 +41,7 @@ Unless noted, bodies and responses are JSON. Every response carries `Access-Cont
   "cameraId": "0b0e…",
   "cameraName": "Front door",
   "hosts": ["192.168.1.50"],
+  "service": "https://perch.example.workers.dev",
   "recordMode": "MOTION",
   "savingClip": false,
   "lastClipAt": 1729999000000,
@@ -183,6 +189,8 @@ Send an offer with one send-and-receive audio section and no video. It is a sepa
 
 A browser only gives a page its microphone over `https` or on `localhost`. On the camera's own `http://` address a page can listen, but not talk; it can use `POST /api/say` and the stored messages.
 
+When the viewer is on another network it adds `X-Perch-Away: 1`, and the camera then also offers the STUN and relay addresses that came with the tunnel.
+
 ### Actions
 Each returns the updated status object.
 
@@ -198,3 +206,36 @@ Each returns the updated status object.
 
 ### Errors
 Non-2xx responses look like `{"error": "message"}`: `400` bad input, `401` bad/missing token, `404`, `405`, `409`, `413` body over 4 KB (64 KB for a video offer, about 400 KB for a recorded message), `429` too many failed attempts, `503` busy.
+
+## From other networks
+
+The camera keeps one WebSocket open to its service. A viewer connects to the same *room*, and the service passes on one sealed offer and one sealed answer. With these the two devices open a WebRTC connection, directly or through a relay, and the viewer sends ordinary HTTP requests through it. They come out at `127.0.0.1:<port>` on the camera phone, so every endpoint above works the same and still needs the token. Live video and sound have WebRTC connections of their own, negotiated through the tunnel.
+
+### Keys
+
+All of them come from the access token `T`:
+
+```
+root      = HMAC-SHA256(key = "perch away v1", T)
+key(name) = HMAC-SHA256(key = root, name || 0x01)        name: service, offer, answer, hello
+auth      = hex(key(service))
+room      = hex(SHA-256(key(service)))
+```
+
+`service/test-vectors.json` has an example that the Android app, the web viewer and the service are all tested with.
+
+### Service messages
+
+`wss://<service>/v1/rooms/<room>/camera` or `/viewer`, with `Sec-WebSocket-Protocol: perch1, key.<auth>`.
+
+| From, to | Message |
+|---|---|
+| service → viewer | `{"t":"ready","ice":[…]}` the camera is there; `{"t":"away"}` it is not |
+| viewer → service → camera | `{"t":"offer","data":"<sealed>"}`; the camera also gets `from` and `ice` |
+| camera → service → viewer | `{"t":"answer","to":"<from>","data":"<sealed>"}` |
+
+*Sealed* is `base64url(nonce (12 bytes) || AES-256-GCM(key, SDP))`. The additional data is `offer|<room>` for an offer and `answer|<room>|<hex(SHA-256(sealed offer))>` for an answer, so an answer only fits its own offer. A viewer that gets a second `ready` sends the same offer again. A camera works on each offer once. For 25 s a repeated one gets the same answer again, or a new one when the camera itself had to come back to the service; after that it gets nothing. A viewer that gets `away` keeps its connection open and waits for `ready`.
+
+### In the tunnel
+
+One data channel labelled `http` for each HTTP connection; other labels only hold the tunnel open. Binary messages (at most 16 KB) are the bytes of the connection. Text messages steer it: `a<bytes>` confirms bytes that were used, and at most 1 MB may be unconfirmed; `e` is the end of the camera's answer.

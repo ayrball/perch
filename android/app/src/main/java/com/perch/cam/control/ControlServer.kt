@@ -29,7 +29,9 @@ class ControlServer(
     /** Total time a client gets to send one complete request. */
     private val requestDeadlineMs: Long = 10_000L,
     /** The built-in viewer web page, or null to serve only the API. */
-    private val pages: StaticPages? = null
+    private val pages: StaticPages? = null,
+    /** Its wrong codes are not counted: this phone itself, where the tunnels of viewers end. */
+    private val uncountedPeer: String? = "127.0.0.1"
 ) {
     private val tag = "Perch:ControlServer"
 
@@ -157,12 +159,16 @@ class ControlServer(
         if (!request.path.startsWith("/api/")) return staticPage(request)
 
         val now = clock()
-        if (throttle.isBlocked(peer, now)) {
+        // Viewers on other networks all come through the tunnel, which only opens for the right
+        // code. One of them with an old code must not lock out the others.
+        val counted = peer != uncountedPeer && request.path != ControlApi.HELLO_PATH
+        if (counted && throttle.isBlocked(peer, now)) {
             return http(429, """{"error":"Too many failed attempts, try again in a minute"}""")
         }
 
         val authorized = api.isAuthorized(request.headers)
-        if (!authorized) {
+        if (!counted) Unit
+        else if (!authorized) {
             throttle.recordFailure(peer, now)
         } else {
             throttle.recordSuccess(peer)

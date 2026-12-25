@@ -50,12 +50,12 @@ function whyNoSound(settings: CameraSettings | null): string {
 
 /** Everything over the live picture of one camera. */
 export function LiveView({ link, picture, active, backRef, onBack, onSettings }: LiveViewProps) {
-  const { camera, client, status, whepUrl } = link
+  const { camera, client, status, whepUrl, tunnel } = link
   const { run, notice, say, fail } = useCommands(link)
   const { zoom, exposure, zooming, adjust } = useAdjust(link, fail)
   const { settings, error: settingsError, save } = useSettings(client, active)
   const canHear = status?.canHear ?? false
-  const sound = useSound(whepUrl, camera.token, canHear)
+  const sound = useSound(whepUrl, camera.token, canHear, tunnel)
   const [panel, setPanel] = useState<Panel | null>(null)
   const [confirming, setConfirming] = useState<'siren' | 'restart' | null>(null)
   const [boxes, setBoxes] = useState(loadBoxes)

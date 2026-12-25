@@ -1,5 +1,6 @@
 package com.perch.cam.viewer
 
+import com.perch.cam.away.ServiceAddress
 import com.perch.cam.detection.Box
 import com.perch.cam.detection.ObjectKind
 
@@ -30,7 +31,8 @@ data class CameraStatus(
     val maxExposure: Int = 0,
     val hasLight: Boolean = false,
     val canHear: Boolean = false,
-    val speaking: Boolean = false
+    val speaking: Boolean = false,
+    val service: String? = null
 ) {
     companion object {
         fun from(m: Map<String, Any?>): CameraStatus? {
@@ -64,7 +66,8 @@ data class CameraStatus(
                 maxExposure = limit("maxExposure", 0f).toInt(),
                 hasLight = limits?.get("light") == true,
                 canHear = m["canHear"] == true,
-                speaking = m["speaking"] == true
+                speaking = m["speaking"] == true,
+                service = ServiceAddress.clean(m["service"] as? String)
             )
         }
 

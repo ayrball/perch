@@ -2,9 +2,11 @@ package com.perch.cam.viewer
 
 import android.content.Context
 import android.util.Log
+import com.perch.cam.streaming.IceGathering
 import com.perch.cam.streaming.PeerFactory
 import com.perch.cam.streaming.PeerObserverAdapter
 import com.perch.cam.streaming.createOfferSuspend
+import com.perch.cam.streaming.peerConfig
 import com.perch.cam.streaming.setLocalDescriptionSuspend
 import com.perch.cam.streaming.setRemoteDescriptionSuspend
 import kotlinx.coroutines.CancellationException
@@ -15,6 +17,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.webrtc.MediaStreamTrack
+import org.webrtc.IceCandidate
 import org.webrtc.PeerConnection
 import org.webrtc.RtpTransceiver
 import org.webrtc.SessionDescription
@@ -45,18 +48,16 @@ class LiveConnection(private val context: Context, private val client: CameraCli
     }
 
     private suspend fun session(sink: VideoSink, onConnected: () -> Unit) {
-        val gathered = CompletableDeferred<Unit>()
+        // Decided once: the offer has to match the way it is sent.
+        val away = client.awayServers()
+        val gathering = IceGathering(away != null)
         val connected = CompletableDeferred<Unit>()
         val ended = CompletableDeferred<String>()
         val pc = PeerFactory.get(context).createPeerConnection(
-            PeerConnection.RTCConfiguration(emptyList()).apply {
-                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-                continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
-            },
+            peerConfig(away.orEmpty()),
             object : PeerObserverAdapter() {
-                override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {
-                    if (state == PeerConnection.IceGatheringState.COMPLETE) gathered.complete(Unit)
-                }
+                override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = gathering.onState(state)
+                override fun onIceCandidate(candidate: IceCandidate) = gathering.onCandidate(candidate)
 
                 override fun onConnectionChange(state: PeerConnection.PeerConnectionState) {
                     when (state) {
@@ -79,9 +80,9 @@ class LiveConnection(private val context: Context, private val client: CameraCli
             )
             track = (transceiver.receiver.track() as? VideoTrack)?.also { it.addSink(sink) }
             pc.setLocalDescriptionSuspend(pc.createOfferSuspend())
-            withTimeoutOrNull(GATHER_TIMEOUT_MS) { gathered.await() }
+            gathering.await()
             val offer = pc.localDescription?.description ?: throw IOException("No local SDP")
-            val (answer, path) = client.openLive(offer)
+            val (answer, path) = client.openLive(offer, away != null)
             sessionPath = path
             pc.setRemoteDescriptionSuspend(SessionDescription(SessionDescription.Type.ANSWER, answer))
             withTimeoutOrNull(CONNECT_TIMEOUT_MS) { connected.await() } ?: throw IOException("Timed out")
@@ -97,7 +98,6 @@ class LiveConnection(private val context: Context, private val client: CameraCli
     }
 
     private companion object {
-        const val GATHER_TIMEOUT_MS = 2_000L
         const val CONNECT_TIMEOUT_MS = 12_000L
     }
 }
