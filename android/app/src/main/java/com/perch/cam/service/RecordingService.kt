@@ -87,7 +87,10 @@ class RecordingService : Service() {
     val viewerCount get() = whep.viewerCount
 
     private var controlServer: ControlServer? = null
-    private val familyHosts = java.util.concurrent.ConcurrentHashMap<String, AwayHost>()
+    private val familyHosts = FamilyHosts(
+        start = { address, token, port -> AwayHost(this, address, token, port).also { it.start() } },
+        stop = { host -> host.stop() }
+    )
     @Volatile private var awayHost: AwayHost? = null
     private var timerJob: Job? = null
     private var serviceStartTime = 0L
@@ -212,12 +215,7 @@ class RecordingService : Service() {
         serviceScope.launch {
             preferences.settingsFlow.map { Triple(PerchService.of(it), it.controlPort, it.familyCodes) }
                 .distinctUntilChanged().collect { (address, port, codes) ->
-                    val tokens = FamilyCode.decode(codes).map { it.token }
-                    familyHosts.values.forEach { it.stop() }
-                    familyHosts.clear()
-                    if (address != null) for (token in tokens) {
-                        familyHosts[token] = AwayHost(this@RecordingService, address, token, port).also { it.start() }
-                    }
+                    familyHosts.update(address, port, FamilyCode.decode(codes).map { it.token }.toSet())
                 }
         }
         serviceScope.launch {
@@ -523,7 +521,6 @@ class RecordingService : Service() {
         timerJob?.cancel()
         awayHost?.stop()
         awayHost = null
-        familyHosts.values.forEach { it.stop() }
         familyHosts.clear()
         controlServer?.stop()
         controlServer = null

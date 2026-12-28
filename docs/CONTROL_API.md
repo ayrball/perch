@@ -244,7 +244,9 @@ One data channel labelled `http` for each HTTP connection; other labels only hol
 
 The camera creates up to five individual family codes. Only the owner can list and revoke them.
 `GET /api/family` returns public selectors, names, clip permissions and recent access history.
-`DELETE /api/family/{id}` revokes one selector. Existing connections can reconnect during a change.
+`DELETE /api/family/{id}` revokes one selector. Live and event connections can reconnect during a change.
+The HTTP server stops active file transfers for revoked codes. It rechecks permission before handing off a file or event stream.
+Other local downloads continue. A remote tunnel may reconnect. Already delivered or buffered data remains on the viewer.
 For a family proof, include the public selector as `guest` in the hello request.
 Use the full family code as the bearer credential. Never put it in the URL.
 

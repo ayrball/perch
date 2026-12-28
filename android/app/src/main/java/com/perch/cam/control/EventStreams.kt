@@ -51,6 +51,8 @@ class EventStreams(private val maxClients: Int = 8, private val heartbeatMs: Lon
      */
     @Synchronized
     fun open(socket: Socket, head: ByteArray) {
+        // Shutdown or a code change can cancel a pending stream before registration.
+        if (socket.isClosed) return
         while (clients.size >= maxClients) clients.removeAt(0).close()
         val client = Client(socket)
         clients.add(client)

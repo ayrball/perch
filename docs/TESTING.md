@@ -176,3 +176,15 @@ After disabling that delegate, five fresh app processes each loaded and ran the 
 The full device suite also passed. The emulator had no live microphone input.
 Lint reported zero errors and 88 warnings. The phone APK passed ZIP alignment and ARM64 library segment checks for 16 KB.
 The APK uses the same debug signing certificate as the local 1.3.0 installer.
+
+## Perch 2.0 beta 2
+
+The family tests pair Android viewer clients with a local HTTP server and a simulated camera backend.
+They check owner revocation while three 16 MiB downloads run, revocation during clip lookup, and a server restart.
+The removed viewer gets a partial file. The other viewer and owner receive complete files.
+A separate test checks remote host lifetimes without contacting a remote provider.
+
+The Android 15 emulator upgraded from beta 1 and passed 46 device tests.
+A final change skips closed event sockets before registration. Its new regression test and the full JVM suite passed (270 tests).
+Lint had zero errors and 88 warnings. The ARM APK matched the beta 1 signing certificate.
+Physical phones and remote transfers over mobile data remain unverified.

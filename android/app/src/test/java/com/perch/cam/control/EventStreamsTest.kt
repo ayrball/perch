@@ -57,6 +57,18 @@ class EventStreamsTest {
     }
 
     @Test
+    fun cancelledHandoffDoesNotDisplaceAnActiveViewer() {
+        val first = viewer()
+        val second = viewer()
+        val cancelled = Socket().apply { close() }
+        streams.open(cancelled, byteArrayOf())
+        streams.send("still connected")
+        assertEquals("still connected", first.nextData())
+        assertEquals("still connected", second.nextData())
+        assertEquals(2, streams.count)
+    }
+
+    @Test
     fun closeAllEndsThem() {
         val v = viewer()
         streams.closeAll()

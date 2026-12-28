@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 /** Sends clips and snapshots on their own threads, so a slow download never blocks the API. */
 internal class FileTransfers(private val clock: () -> Long = { System.nanoTime() / 1_000_000 }) {
 
-    private class Transfer(val socket: Socket, @Volatile var lastProgressMs: Long)
+    private class Transfer(val socket: Socket, val authorization: String, @Volatile var lastProgressMs: Long)
 
     private val active = ConcurrentHashMap.newKeySet<Transfer>()
     private val pool = ThreadPoolExecutor(0, MAX_TRANSFERS, 30, TimeUnit.SECONDS, SynchronousQueue()) { r ->
@@ -21,9 +21,8 @@ internal class FileTransfers(private val clock: () -> Long = { System.nanoTime()
     }
 
     /** Takes over [socket] and closes it when done. Returns false when every slot is busy. */
-    fun send(socket: Socket, head: ByteArray, file: File, range: ByteRange): Boolean {
-        dropStalled()
-        val transfer = Transfer(socket, clock())
+    fun send(socket: Socket, head: ByteArray, file: File, range: ByteRange, authorization: String): Boolean {
+        val transfer = Transfer(socket, authorization, clock())
         active.add(transfer)
         return try {
             pool.execute { run(transfer, head, file, range) }
@@ -61,10 +60,13 @@ internal class FileTransfers(private val clock: () -> Long = { System.nanoTime()
     }
 
     /** Java sockets have no write timeout: a client that stopped reading is cut off here instead. */
-    private fun dropStalled() {
+    fun dropStalled() {
         val limit = clock() - STALL_MS
         active.filter { it.lastProgressMs < limit }.forEach { runCatching { it.socket.close() } }
     }
+
+    fun unauthorizedSockets(isAuthorized: (String) -> Boolean): List<Socket> =
+        active.mapNotNull { if (isAuthorized(it.authorization)) null else it.socket }
 
     fun stop() = active.forEach { runCatching { it.socket.close() } }
 
