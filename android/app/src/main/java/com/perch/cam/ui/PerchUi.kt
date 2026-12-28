@@ -44,6 +44,7 @@ private sealed interface Page {
     object ShowCode : Page
     object AddCamera : Page
     object OwnClips : Page
+    data class Recordings(val id: String) : Page
     data class CameraSettings(val id: String) : Page
     data class Messages(val id: String) : Page
     data class Live(val id: String) : Page
@@ -146,6 +147,7 @@ fun PerchUi(
 
         PhoneRole.CAMERA -> {
             val own = ownLink(prefs)
+            val recordingsAvailable = service != null && !stopped
             when (val page = pages.lastOrNull()) {
                 Page.Settings -> CameraSettingsScreen(
                     prefs, service?.cameraEngine?.engineState?.collectAsState()?.value?.streamState ?: StreamState.IDLE,
@@ -161,8 +163,16 @@ fun PerchUi(
                 Page.ShowCode -> ShowCodeScreen(prefs, back)
                 is Page.Messages -> MessagesScreen(own, back)
                 Page.OwnClips -> Screen {
-                    TopBar("Clips", back)
+                    TopBar("Clips", back) {
+                        QuietButton("Recordings", enabled = recordingsAvailable) { pages.add(Page.Recordings(own.id)) }
+                    }
                     DayView(listOf(own), live = false) { all, e -> pages.add(Page.Clip(all, e)) }
+                }
+                is Page.Recordings -> if (recordingsAvailable) {
+                    RecordingsScreen(own, appScope, back)
+                } else Screen {
+                    TopBar("Recordings", back)
+                    Note("Start the camera to see recordings.", Modifier.padding(16.dp))
                 }
                 is Page.Clip -> ClipScreen(listOf(own), page.events, page.event, appScope, back)
                 else -> CameraPhoneScreen(
@@ -182,7 +192,16 @@ fun PerchUi(
             )
             Page.AddCamera -> AddCameraScreen({ store.add(it); back() }, back)
             is Page.CameraSettings -> links.firstOrNull { it.id == page.id }
-                ?.let { RemoteSettingsScreen(it, { pages.add(Page.Messages(page.id)) }, onRemove = { back(); store.remove(page.id) }, onBack = back) }
+                ?.let {
+                    RemoteSettingsScreen(
+                        it, onMessages = { pages.add(Page.Messages(page.id)) },
+                        onRecordings = { pages.add(Page.Recordings(page.id)) },
+                        onRemove = { back(); store.remove(page.id) }, onBack = back
+                    )
+                }
+                ?: LaunchedEffect(page) { back() }
+            is Page.Recordings -> links.firstOrNull { it.id == page.id }
+                ?.let { RemoteRecordingsScreen(it, appScope, back) }
                 ?: LaunchedEffect(page) { back() }
             is Page.Messages -> links.firstOrNull { it.id == page.id }?.let { MessagesScreen(it, back) } ?: LaunchedEffect(page) { back() }
             is Page.Live -> links.firstOrNull { it.id == page.id }?.let { LiveScreen(it, { pages.add(Page.CameraSettings(page.id)) }, back) } ?: LaunchedEffect(page) { back() }

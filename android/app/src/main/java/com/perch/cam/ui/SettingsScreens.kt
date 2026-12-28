@@ -129,7 +129,9 @@ fun ViewerSettingsScreen(
 
 /** One camera's settings, changed from a viewer phone. */
 @Composable
-fun RemoteSettingsScreen(link: CameraLink, onMessages: () -> Unit, onRemove: () -> Unit, onBack: () -> Unit) = Screen {
+fun RemoteSettingsScreen(
+    link: CameraLink, onMessages: () -> Unit, onRecordings: () -> Unit, onRemove: () -> Unit, onBack: () -> Unit
+) = Screen {
     val state by link.state.whileVisible()
     val scope = rememberCoroutineScope()
     var settings by remember(link) { mutableStateOf<RemoteSettings?>(null) }
@@ -165,6 +167,7 @@ fun RemoteSettingsScreen(link: CameraLink, onMessages: () -> Unit, onRemove: () 
     TopBar(link.name, onBack)
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
         (state as? LinkState.Online)?.status?.let { CameraHealth(it, link.client.awayServers() != null) }
+        if (access == "owner" && link.hasOwnerCode()) ValueRow("Recordings", "Open", onClick = onRecordings)
         problem?.let { Note(it, Modifier.padding(16.dp), danger = true) }
         val s = settings
         if (s == null) {

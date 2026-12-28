@@ -26,6 +26,8 @@ interface ControlBackend {
 
     /** Saved clips that overlap the time range, newest first. */
     suspend fun clips(from: Long, to: Long): List<RecordingItem>
+    /** Up to [limit] available rows in descending ID order, excluding [before]. */
+    suspend fun recordings(before: Long?, limit: Int): List<RecordingItem> = emptyList()
     suspend fun clip(id: Long): RecordingItem?
 
     /** When the segment being recorded right now started, or null while nothing is recording. */
@@ -92,6 +94,9 @@ class ControlApi(
     companion object {
         const val DEFAULT_SIREN_SECONDS = 10
         const val MAX_SIREN_SECONDS = 60
+        private const val DEFAULT_RECORDING_LIMIT = 50
+        private const val MAX_RECORDING_LIMIT = 100
+        private val DRIVE_ID = Regex("[A-Za-z0-9_-]{1,200}")
         const val DEFAULT_EVENT_LIMIT = 50
         const val MAX_EVENT_LIMIT = 500
         const val JSON = "application/json; charset=utf-8"
@@ -151,6 +156,26 @@ class ControlApi(
             "/api/family" -> allow(method, "GET") {
                 ok(mapOf("codes" to guests().map { mapOf("id" to it.id, "name" to it.name, "clips" to it.clips) },
                     "history" to backend.accessHistory()))
+            }
+            "/api/recordings" -> allow(method, "GET") {
+                val before = request.query["before"]?.let { raw ->
+                    raw.toLongOrNull()?.takeIf { it > 0 }
+                        ?: return@allow error(400, "before must be a positive recording ID")
+                }
+                val limit = request.query["limit"]?.let { raw ->
+                    raw.toIntOrNull()?.takeIf { it in 1..MAX_RECORDING_LIMIT }
+                        ?: return@allow error(400, "limit must be between 1 and $MAX_RECORDING_LIMIT")
+                } ?: DEFAULT_RECORDING_LIMIT
+                val rows = backend.recordings(before, limit + 1).mapNotNull { row ->
+                    val driveId = row.driveFileId?.takeIf(DRIVE_ID::matches)
+                    if (!row.localAvailable && driveId == null) null else row.copy(driveFileId = driveId)
+                }
+                val items = rows.take(limit).map { row ->
+                    val state = if (row.localAvailable) "ready" else "drive_only"
+                    ClipMatcher.Match(state, row).toJsonMap() + ("recovered" to row.recovered)
+                }
+                val nextBefore = if (rows.size > limit) rows[limit - 1].id else null
+                ok(mapOf("items" to items, "nextBefore" to nextBefore))
             }
             "/api/events" -> allow(method, "GET") {
                 val limit = (request.query["limit"]?.toIntOrNull() ?: DEFAULT_EVENT_LIMIT)

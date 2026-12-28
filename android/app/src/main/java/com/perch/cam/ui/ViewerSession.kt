@@ -50,6 +50,8 @@ internal class ViewerSession(private val activity: ComponentActivity) {
         finishPrompt(it.resultCode == Activity.RESULT_OK)
     }
 
+    val downloads = ClipDownloads(activity, this)
+
     fun chooseLayout(value: WallLayout) {
         layout = value
         prefs.edit().putString("layout", value.name).apply()
@@ -85,6 +87,7 @@ internal class ViewerSession(private val activity: ComponentActivity) {
 
     fun lock() {
         unlocked = false
+        downloads.onLock()
     }
 
     fun disableLock() {
@@ -106,11 +109,13 @@ internal class ViewerSession(private val activity: ComponentActivity) {
         if (ok) {
             unlocked = true
             if (enrolling) updateLock(true)
+            downloads.startIfReady()
         }
         enrolling = false
     }
 
     fun dispose() {
+        downloads.dispose()
         signal?.cancel()
         finishPrompt(false)
     }

@@ -159,6 +159,9 @@ class ServiceControlBackend(
 
     override suspend fun clips(from: Long, to: Long): List<RecordingItem> = recordingDao.recordingsBetween(from, to)
 
+    override suspend fun recordings(before: Long?, limit: Int): List<RecordingItem> =
+        recordingDao.availableRecordings(before, limit)
+
     override suspend fun clip(id: Long): RecordingItem? = recordingDao.getRecordingById(id)
 
     override fun currentClipStart(): Long? = cameraEngine.currentSegmentStart

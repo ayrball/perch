@@ -283,3 +283,13 @@ The emulator test shuts down CameraX before the camera provider callback runs.
 Unit tests simulate late file completion, storage retries, pause and resume, and video delivery during shutdown.
 The ARM build contains the same application bytecode as the emulator build.
 A physical camera failure during shutdown and external streaming servers remain unverified.
+
+## 2.0.0-beta14 - Android recordings library
+
+Android passed 364 JVM tests and 95 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 89 warnings and 4 hints.
+Local HTTP tests cover owner access, family refusal, page changes and exact video bytes.
+An in-memory Android database checks availability filters and exclusive page boundaries.
+JVM tests check pending download ownership, cancellation and unlock requirements.
+The Android file picker, playback after network loss and real Drive links still need hands-on tests.
+Android discards pending requests after process death. The picker can leave an empty file.

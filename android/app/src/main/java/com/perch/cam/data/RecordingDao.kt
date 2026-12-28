@@ -11,6 +11,9 @@ interface RecordingDao {
 
     suspend fun countByStatus(status: UploadStatus): Int
 
+    /** Local or valid Drive copies, descending by ID, strictly below [before] when supplied. */
+    suspend fun availableRecordings(before: Long?, limit: Int): List<RecordingItem> = emptyList()
+
     suspend fun getRecordingById(id: Long): RecordingItem?
 
     /** Recordings that overlap [from] (inclusive) to [to] (exclusive), newest first. */

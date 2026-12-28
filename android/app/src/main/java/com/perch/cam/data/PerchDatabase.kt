@@ -89,7 +89,7 @@ private fun RecordingItem.toValues() = ContentValues().apply {
     put("startedAtTimestamp", startedAtTimestamp)
 }
 
-private class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : RecordingDao {
+internal class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : RecordingDao {
 
     private val _recordingsFlow = MutableStateFlow<List<RecordingItem>>(emptyList())
     private val _usedBytes = MutableStateFlow(0L)
@@ -133,6 +133,22 @@ private class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : Recor
         dbHelper.readableDatabase
             .rawQuery("SELECT COUNT(*) FROM recordings WHERE uploadStatus = ?", arrayOf(status.name))
             .use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+    }
+
+    override suspend fun availableRecordings(before: Long?, limit: Int): List<RecordingItem> = withContext(Dispatchers.IO) {
+        require(limit in 1..101) // Up to 100 items plus one to detect another page.
+        val cursor = if (before == null) "" else "id < ? AND "
+        // Match the viewer's Drive ID rule before LIMIT. GLOB alone stops at an embedded NUL.
+        val sql = """
+            SELECT * FROM recordings
+            WHERE $cursor(localAvailable = 1 OR (
+                length(driveFileId) BETWEEN 1 AND 200
+                AND instr(driveFileId, char(0)) = 0
+                AND driveFileId NOT GLOB '*[^A-Za-z0-9_-]*'
+            ))
+            ORDER BY id DESC LIMIT ?
+        """.trimIndent()
+        query(sql, *listOfNotNull(before?.toString(), limit.toString()).toTypedArray())
     }
 
     override suspend fun getRecordingById(id: Long): RecordingItem? = withContext(Dispatchers.IO) {

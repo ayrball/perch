@@ -188,6 +188,14 @@ class CameraClient(
 
     private suspend fun currentHost(): String = host?.takeIf { it != AWAY || away?.port(camera()) != null } ?: run { status(); host ?: throw IOException("Camera not reachable") }
 
+    suspend fun recordings(before: Long? = null): RecordingPage {
+        require(before == null || before > 0)
+        val cameraId = camera().id
+        val path = "/api/recordings?limit=${RecordingPage.LIMIT}" + (before?.let { "&before=$it" } ?: "")
+        val body = readGet(currentHost(), path) { it.string() }
+        return RecordingPage.parse(cameraId, body, before)
+    }
+
     /** Everything in the time range, newest first, however many there are. */
     suspend fun events(from: Long, to: Long): List<CameraEvent> {
         val id = camera().id

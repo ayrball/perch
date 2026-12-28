@@ -1,8 +1,16 @@
-# Perch 2.0 beta 13
+# Perch 2.0 beta 14
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Browse saved recordings
+
+Install beta 14 on both phones. Use your owner code on the Android viewer.
+Open the camera settings and select **Recordings**. The list includes recordings without matching alerts.
+Open a recording to play or download it. Perch can also open a Drive link when only the backup remains.
+Drive access still requires the correct Google account. Recovered recordings may be incomplete.
+This list only covers indexed videos. It cannot browse other folders or delete files.
 
 ## Stopping and restarting
 

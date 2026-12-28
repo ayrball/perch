@@ -2,14 +2,12 @@ package com.perch.cam.ui
 
 import android.content.Intent
 import android.net.Uri
-import android.provider.DocumentsContract
 import android.widget.Toast
 import android.widget.VideoView
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -49,29 +47,39 @@ import com.perch.cam.viewer.CameraEvent
 import com.perch.cam.viewer.CameraLink
 import com.perch.cam.viewer.ClipState
 import com.perch.cam.viewer.EventKind
+import com.perch.cam.viewer.LinkState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.IOException
 
 private const val LEAD_IN_MS = 3_000L
 
-/** Plays the clip of one event; previous and next go through that day's events. */
+/** Step through the day or the current recordings page in the supplied order. */
+@Suppress("UNUSED_PARAMETER") // Keep appScope for existing callers. ViewerSession owns downloads.
 @Composable
-fun ClipScreen(links: List<CameraLink>, events: List<CameraEvent>, first: CameraEvent, appScope: CoroutineScope, onBack: () -> Unit) =
+fun ClipScreen(
+    links: List<CameraLink>, events: List<CameraEvent>, first: CameraEvent, appScope: CoroutineScope,
+    onBack: () -> Unit, library: Boolean = false
+) =
     Screen(video = true) {
         KeepScreenOn()
         val context = LocalContext.current
         val voice = rememberVoicePlayer()
         val voiceScope = rememberCoroutineScope()
-        val playable = remember(events) { events.filter { it.kind != EventKind.SYSTEM } } // newest first
-        var index by remember { mutableIntStateOf(playable.indexOfFirst { it.key == first.key }.coerceAtLeast(0)) }
-        val listed = playable[index]
+        val playable = remember(events, library) {
+            if (library) events else events.filter { it.kind != EventKind.SYSTEM }
+        }
+        var index by remember(playable, first) {
+            mutableIntStateOf(playable.indexOfFirst { if (library) it.clipId == first.clipId else it.key == first.key }.coerceAtLeast(0))
+        }
+        val listed = playable.getOrNull(index) ?: run {
+            TopBar("Clip", onBack)
+            Note("No clip available.", Modifier.padding(16.dp))
+            return@Screen
+        }
         val link = links.firstOrNull { it.id == listed.cameraId }
-        var event by remember(listed.key) { mutableStateOf(listed) }
+        var event by remember(listed.key, listed.clipId) { mutableStateOf(listed) }
 
         // Asks again while the camera is still writing this clip.
         WhileVisible(listed.key) {
@@ -87,23 +95,7 @@ fun ClipScreen(links: List<CameraLink>, events: List<CameraEvent>, first: Camera
             }
         }
 
-        val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { target ->
-            val clipId = event.clipId
-            if (target != null && link != null && clipId != null) appScope.launch {
-                val ok = withContext(Dispatchers.IO) {
-                    try {
-                        (context.contentResolver.openOutputStream(target) ?: throw IOException()).use { link.client.downloadClip(clipId, it) }
-                        true
-                    } catch (e: Exception) {
-                        // Half a video must not look like a saved one.
-                        runCatching { DocumentsContract.deleteDocument(context.contentResolver, target) }
-                        if (e is CancellationException) throw e
-                        false
-                    }
-                }
-                Toast.makeText(context, if (ok) "Clip downloaded" else "The download failed. Try again.", Toast.LENGTH_LONG).show()
-            }
-        }
+        val downloads = LocalViewer.current.downloads
 
         TopBar("${link?.name ?: "Camera"}, ${clockTime(context, event.timestamp)}", onBack)
 
@@ -113,7 +105,7 @@ fun ClipScreen(links: List<CameraLink>, events: List<CameraEvent>, first: Camera
         val clipId = event.clipId
         if (event.clipState == ClipState.READY && link != null && clipId != null) {
             key(link.id, clipId, event.id) {
-                Player(link, clipId, (event.timestamp - event.clipStart - LEAD_IN_MS).coerceAtLeast(0).toInt(), Modifier.weight(1f), older, newer, move)
+                Player(link, clipId, if (library) 0 else (event.timestamp - event.clipStart - LEAD_IN_MS).coerceAtLeast(0).toInt(), Modifier.weight(1f), older, newer, move)
             }
         } else {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -152,8 +144,11 @@ fun ClipScreen(links: List<CameraLink>, events: List<CameraEvent>, first: Camera
                     }
                 }
             }
-            if (event.clipState == ClipState.READY) QuietButton("Download") {
-                save.launch("${link?.name ?: "Camera"} ${clockTime(context, event.timestamp)}.mp4".replace(Regex("[\\\\/:*?\"<>|]"), "-"))
+            if (event.clipState == ClipState.READY && link != null && clipId != null && event.cameraId == link.id) {
+                QuietButton("Download", enabled = !downloads.busy) {
+                    val filename = "${link.name} ${clockTime(context, event.timestamp)}.mp4".replace(Regex("[\\\\/:*?\"<>|]"), "-")
+                    downloads.choose(link, clipId, filename)
+                }
             } else event.driveFileId?.takeIf { event.clipState == ClipState.DRIVE_ONLY }?.let { id ->
                 QuietButton("Open in Drive") {
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://drive.google.com/file/d/$id/view"))) }
@@ -168,29 +163,52 @@ private fun Player(
     link: CameraLink, clipId: Long, startAt: Int, modifier: Modifier, older: Boolean, newer: Boolean, move: (Int) -> Unit
 ) {
     val context = LocalContext.current
-    var url by remember { mutableStateOf(link.client.url("/api/clips/$clipId/video")) }
-    var length by remember { mutableIntStateOf(0) }
+    val path = "/api/clips/$clipId/video"
     var position by remember { mutableIntStateOf(startAt) }
-    var dragging by remember { mutableStateOf(false) }
-    var dragTo by remember { mutableFloatStateOf(0f) }
-    var playing by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    val video = remember { VideoView(context).apply { setAudioFocusRequest(android.media.AudioManager.AUDIOFOCUS_NONE) } }
+    var playWhenReady by remember { mutableStateOf(true) }
+    var attempt by remember(link) { mutableIntStateOf(0) }
+    val video = remember(link, attempt) {
+        VideoView(context).apply { setAudioFocusRequest(android.media.AudioManager.AUDIOFOCUS_NONE) }
+    }
+    var address by remember(video) { mutableStateOf<String?>(null) }
+    var length by remember(video) { mutableIntStateOf(0) }
+    var dragging by remember(video) { mutableStateOf(false) }
+    var dragTo by remember(video) { mutableFloatStateOf(0f) }
+    var playing by remember(video) { mutableStateOf(false) }
+    var failed by remember(video) { mutableStateOf(false) }
 
-    WhileVisible(url) {
-        // The address is known only after the camera has answered once.
+    // Consume each outage once. Routine online status updates must not restart playback.
+    var offline by remember(link) { mutableStateOf(false) }
+    WhileVisible(link, video) {
+        link.state.collect { state ->
+            when (state) {
+                LinkState.Connecting, LinkState.Unreachable -> offline = true
+                LinkState.SignedOut -> offline = false
+                is LinkState.Online -> if (offline) {
+                    offline = false
+                    val current = link.client.url(path)
+                    if (failed || (address != null && current != null && current != address)) attempt++
+                }
+            }
+        }
+    }
+
+    WhileVisible(video) {
+        // Resolve again for each new view. Finding the first address must not restart this effect.
+        var url = link.client.url(path)
         while (url == null) {
             runCatching { link.client.status() }
-            url = link.client.url("/api/clips/$clipId/video")
+            url = link.client.url(path)
             if (url == null) delay(2_000)
         }
+        address = url
         video.setOnPreparedListener { p ->
             length = p.duration
             // An event near the end of a short clip still shows something.
             video.seekTo(position.coerceIn(0, (p.duration - 1_000).coerceAtLeast(0)))
-            video.start()
+            if (playWhenReady) video.start()
         }
-        video.setOnCompletionListener { position = length }
+        video.setOnCompletionListener { position = length; playWhenReady = false }
         video.setOnErrorListener { _, _, _ -> failed = true; true }
         video.setVideoURI(Uri.parse(url), mapOf("Authorization" to "Bearer ${link.client.token}"))
         try {
@@ -206,8 +224,15 @@ private fun Player(
     DisposableEffect(video) { onDispose { video.stopPlayback() } }
 
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        if (failed) Text("The clip can't be played.\nCheck that the camera phone is on.", color = palette.muted, textAlign = TextAlign.Center, fontSize = 16.sp)
-        else AndroidView({ video })
+        if (failed) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("The clip can't be played.\nCheck that the camera phone is on.", color = palette.muted, textAlign = TextAlign.Center, fontSize = 16.sp)
+                QuietButton("Retry") {
+                    playWhenReady = true
+                    attempt++
+                }
+            }
+        } else key(video) { AndroidView({ video }) }
     }
     val shown = if (dragging) dragTo.toInt() else position
     @OptIn(ExperimentalMaterial3Api::class)
@@ -231,7 +256,8 @@ private fun Player(
     }
     Steps(older, newer, move) {
         IconButton(enabled = length > 0 && !failed, modifier = Modifier.size(64.dp), onClick = {
-            if (video.isPlaying) video.pause() else {
+            playWhenReady = !video.isPlaying
+            if (!playWhenReady) video.pause() else {
                 if (position >= length - 300) { position = 0; video.seekTo(0) }
                 video.start()
             }

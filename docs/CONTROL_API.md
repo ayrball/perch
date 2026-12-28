@@ -145,6 +145,15 @@ What the visitor said (`audio/mp4`), for an event of type `MESSAGE`.
 ### `GET /api/events/{id}/snapshot`
 The event's photo as `image/jpeg`, or `404`.
 
+### `GET /api/recordings`
+
+The owner can list saved recordings without matching them to events. Family codes cannot list the catalog.
+The optional `limit` ranges from 1 to 100 and defaults to 50.
+Rows use descending database ID order. A recovered clip can appear ahead of newer footage.
+Pass `nextBefore` as the exclusive `before` ID for the next page. Stop when it is null.
+Each item in `items` includes `clipId`, `clipStart`, `clipSeconds`, `clipBytes`, `clipState`, `clipBackedUp`, `driveFileId` and `recovered`.
+The catalog omits file paths and names. A local copy can expire between listing and playback.
+
 ### `GET /api/clips/{id}/video`
 The clip as `video/mp4`. Supports `Range` (`206`, `416`).
 
