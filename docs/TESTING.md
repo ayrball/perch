@@ -188,3 +188,15 @@ The Android 15 emulator upgraded from beta 1 and passed 46 device tests.
 A final change skips closed event sockets before registration. Its new regression test and the full JVM suite passed (270 tests).
 Lint had zero errors and 88 warnings. The ARM APK matched the beta 1 signing certificate.
 Physical phones and remote transfers over mobile data remain unverified.
+
+## Perch 2.0 beta 3
+
+Android passed 270 JVM tests and 59 tests on the Android 15 PerchTest emulator.
+Ten recovery tests use synthetic files, real Android file descriptors and a local test provider.
+They cover two-chunk round trips, cancellation, partial output, stalled reads and provider errors.
+Three lifecycle tests cover waiting for resume, destruction before launch and restoring only an interruption marker.
+These simulate lifecycle transitions and saved state. They do not drive the Google Drive picker.
+Provider delays during open or close and a cloud provider keeping partial data remain possible.
+
+Lint reported 0 errors and 88 warnings. The ARM APK matched the beta 2 signing certificate.
+Real Drive backup and restore on a physical phone still require a separate test.

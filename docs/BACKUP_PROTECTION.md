@@ -29,15 +29,17 @@ Keep each old code for its own backups.
 2. Enter the original recovery code. Leave it blank only for the matching saved key.
 3. Select **Recover MP4**.
 4. Choose a `.perch` file from Drive or local storage.
-5. Choose a private destination for the plain MP4.
+5. Wait for verification. Then choose a private destination for the plain MP4.
 6. Wait for **Recovered the MP4.** before opening the file.
 
 Recovery works with encryption off. It needs no Perch Drive connection for a downloaded file.
 Drive cannot preview encrypted clips. Use the Drive creation time to identify a clip.
 The camera needs temporary space for one encrypted copy. Recovery also needs space for the output.
-Perch checks all encrypted data before writing any video. The document picker can leave an empty file after failure.
-A write failure can leave a partial MP4. Remove failed outputs before trying again.
-Keep Settings open during recovery. Rotation can clear the entered code and file selection.
+Beta 3 checks the entire encrypted copy before it opens the save picker.
+A wrong code or incomplete backup does not create an MP4. Cancelling the picker releases the temporary copy.
+If writing fails, Perch tries to empty the new local file through its original file handle.
+A cloud provider may leave an empty or incomplete MP4. Check for partial output before retrying.
+Keep Settings open during recovery. If Android restarts the screen, select the file again.
 
 ## Upload and Cleanup Rules
 
@@ -45,7 +47,7 @@ Keep Settings open during recovery. Rotation can clear the entered code and file
 - Perch compares the Drive ID, byte count and SHA-256 checksum with the actual upload.
   It requests file details once if Drive omits size or checksum.
   Only a verified upload earns `UPLOADED`. A failed check returns the recording to `PENDING`.
-  A lost response or failed check can leave a duplicate on Drive.
+  Perch saves a reserved file ID before uploading. After a lost response, it checks that ID before retrying.
   Phone storage pressure can still remove pending clips.
 - Limits apply across cameras in one private, owned **Perch Recordings** folder.
   Duplicate or shared folders block backup. Cleanup requires complete results and a camera tag.

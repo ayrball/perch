@@ -1,5 +1,6 @@
 package com.perch.cam.ui
 
+import android.app.KeyguardManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -72,7 +76,15 @@ fun PerchUi(
     val context = LocalContext.current
     val currentSettings by prefs.settingsFlow.collectAsState()
     val role = currentSettings.role
-    val pages = remember(role) { mutableStateListOf<Page>() }
+    // Save only whether camera settings is on top. Hands-free starts can appear over the lock screen.
+    val pages = rememberSaveable(role, saver = Saver<SnapshotStateList<Page>, Boolean>(
+        save = { role == PhoneRole.CAMERA && it.lastOrNull() == Page.Settings },
+        restore = { settings ->
+            if (settings && role == PhoneRole.CAMERA &&
+                context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
+            ) mutableStateListOf<Page>(Page.Settings) else null
+        }
+    )) { mutableStateListOf<Page>() }
     val viewer = LocalViewer.current
     if (role == PhoneRole.VIEWER && viewer.lockEnabled) {
         SecureViewer()

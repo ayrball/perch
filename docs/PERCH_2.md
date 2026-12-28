@@ -1,12 +1,18 @@
-# Perch 2.0 beta 2
+# Perch 2.0 beta 3
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
-Install the same APK on the camera and viewer. Install over version 1.3 or beta 1 to keep app data.
+Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Backup recovery
+
+Open **Settings** on the camera phone. Select **Encryption and recovery** and follow the [recovery guide](BACKUP_PROTECTION.md).
+Perch checks the complete backup before asking where to save the MP4. Wait for **Recovered the MP4.**
+Check the video before removing any original files.
 
 ## Family sharing update
 
-Install beta 2 on the camera phone. Removing a family code now stops ongoing downloads for that code.
+Install beta 2 or later on the camera phone. Removing a family code now stops ongoing downloads for that code.
 The camera cannot remove data that reached a viewer before revocation.
 To remove a code from the owner phone, open camera settings, then **Family and access history**.
 Choose the person and confirm **Revoke**.
