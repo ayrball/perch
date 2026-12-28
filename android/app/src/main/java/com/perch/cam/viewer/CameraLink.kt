@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -64,23 +65,44 @@ class CameraLink(
 }
 
 /** One [CameraLink] per paired camera, shared by all screens. */
-class CameraLinks private constructor(private val store: CameraStore, private val away: AwayRoute) {
-
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val links = HashMap<String, CameraLink>()
+class CameraLinks internal constructor(
+    private val paired: StateFlow<List<PairedCamera>>,
+    private val away: AwayRoute?,
+    private val refresh: (id: String, expectedToken: String, name: String, hosts: List<String>, service: String?) -> Unit
+) {
+    // Keep the original pairing in memory. The client's token follows the store and can already be new.
+    private class Entry(val token: String, val scope: CoroutineScope, val link: CameraLink)
+    private val links = HashMap<String, Entry>()
 
     @Synchronized
     fun forCameras(cameras: List<PairedCamera>): List<CameraLink> {
-        links.keys.retainAll(cameras.map { it.id }.toSet())
-        return cameras.map { c -> links.getOrPut(c.id) { create(c) } }
+        val byId = cameras.associateBy { it.id }
+        val iterator = links.iterator()
+        while (iterator.hasNext()) {
+            val (id, entry) = iterator.next()
+            if (byId[id]?.token != entry.token) {
+                entry.scope.cancel()
+                iterator.remove()
+            }
+        }
+        return cameras.map { camera ->
+            links.getOrPut(camera.id) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                Entry(camera.token, scope, create(camera, scope))
+            }.link
+        }
     }
 
-    private fun create(first: PairedCamera) = CameraLink(
+    private fun create(first: PairedCamera, scope: CoroutineScope) = CameraLink(
         id = first.id,
         scope = scope,
         away = away,
-        camera = { store.cameras.value.firstOrNull { it.id == first.id } ?: first },
-        onStatus = { s -> if (s.hosts.isNotEmpty() || s.service != null) store.refresh(s.cameraId, s.name.ifBlank { first.name }, s.hosts, s.service) }
+        camera = { paired.value.firstOrNull { it.id == first.id } ?: first },
+        onStatus = { s ->
+            if (s.hosts.isNotEmpty() || s.service != null) {
+                refresh(s.cameraId, first.token, s.name.ifBlank { first.name }, s.hosts, s.service)
+            }
+        }
     )
 
     companion object {
@@ -88,7 +110,8 @@ class CameraLinks private constructor(private val store: CameraStore, private va
         private var instance: CameraLinks? = null
 
         fun get(context: Context): CameraLinks = instance ?: synchronized(this) {
-            instance ?: CameraLinks(CameraStore.get(context), ViewerTunnels.get(context)).also { instance = it }
+            val store = CameraStore.get(context)
+            instance ?: CameraLinks(store.cameras, ViewerTunnels.get(context), store::refresh).also { instance = it }
         }
 
         /** The camera phone looking at its own clips, through the same API as every other viewer. */

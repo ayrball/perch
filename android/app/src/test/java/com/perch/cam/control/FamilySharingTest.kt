@@ -2,6 +2,7 @@ package com.perch.cam.control
 
 import com.perch.cam.data.RecordingItem
 import com.perch.cam.viewer.CameraClient
+import com.perch.cam.viewer.ClipState
 import com.perch.cam.viewer.CameraHttpException
 import com.perch.cam.viewer.PairedCamera
 import com.perch.cam.viewer.PairingCode
@@ -69,6 +70,40 @@ class FamilySharingTest {
         assertEquals("clips", pair(other.token).status().access)
         val error = runCatching { viewer.status() }.exceptionOrNull()
         assertEquals(401, (error as CameraHttpException).status)
+    }
+
+    @Test fun familyStillPlaysLocalVideoWithoutSeeingTheOwnersBackup() = runBlocking {
+        val file = File.createTempFile("perch-sharing", ".mp4").apply {
+            deleteOnExit()
+            writeText("shared video")
+        }
+        val clip = RecordingItem(id = 1, filePath = file.path, fileName = file.name,
+            durationSeconds = 20, fileSizeBytes = file.length(), startedAtTimestamp = 10_000,
+            driveFileId = "private_backup_1")
+        fake.clipList = listOf(clip)
+        fake.eventList = listOf(fake.eventList.single().copy(timestamp = 11_000))
+        val shared = pair(guest.token)
+        val original = pair(owner)
+        suspend fun event(client: CameraClient) = client.events(10_000, 30_000).single()
+        val local = event(shared)
+        assertEquals(ClipState.READY, local.clipState)
+        assertFalse(local.clipBackedUp)
+        assertNull(local.driveFileId)
+        val output = java.io.ByteArrayOutputStream()
+        shared.downloadClip(requireNotNull(local.clipId), output)
+        assertArrayEquals(file.readBytes(), output.toByteArray())
+        assertEquals(clip.driveFileId, event(original).driveFileId)
+
+        fake.clipList = listOf(clip.copy(localAvailable = false))
+        val expired = event(shared)
+        assertEquals(ClipState.NONE, expired.clipState)
+        assertNull(expired.clipId)
+        assertNull(expired.driveFileId)
+        assertFalse(expired.clipBackedUp)
+        assertEquals(ClipState.DRIVE_ONLY, event(original).clipState)
+        fake.clipList = listOf(clip.copy(localAvailable = false, driveFileId = null))
+        assertEquals(expired, event(shared))
+        assertEquals(ClipState.DELETED, event(original).clipState)
     }
 
     private fun startDownload(code: String) = Socket().apply {

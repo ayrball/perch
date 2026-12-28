@@ -320,3 +320,12 @@ Lint reported 0 errors, 89 warnings and 4 hints.
 An in-memory Android database test marks 30 clips uploaded and checks 29 later queue decisions.
 It also checks that a new clip, a stuck upload and a cleanup retry still require work.
 The test simulates the queue. It does not measure live Drive traffic or concurrent WorkManager jobs.
+
+## 2.0.0-beta18 - Family clip privacy
+
+Android passed 392 JVM tests and 97 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 89 warnings and 4 hints.
+The web viewer passed 322 tests, type checks and the production build.
+Local HTTP tests checked owner and family event responses, clip downloads and expired access.
+Viewer tests simulated pairing again with a different code. Web tests used jsdom.
+This run did not test a physical phone, a live browser or Google Drive.

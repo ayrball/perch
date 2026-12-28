@@ -271,3 +271,6 @@ Use the full family code as the bearer credential. Never put it in the URL.
 A family viewer can read reduced status and open video-only live sessions.
 It can close only its own live sessions. Clip access also permits event lists, streams, snapshots and recorded videos.
 Videos can contain audio. Family codes do not permit controls, calls or separate voice messages.
+For family codes, event rows always return `driveFileId: null` and `clipBackedUp: false`.
+When the camera no longer has a local copy, it sends `clipState: "none"` without clip metadata.
+The owner still receives the original state and backup fields.

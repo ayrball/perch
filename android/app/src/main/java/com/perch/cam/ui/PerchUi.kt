@@ -96,8 +96,8 @@ fun PerchUi(
     }
     val store = remember { CameraStore.get(context) }
     val cameras by store.cameras.collectAsState()
-    // Names and addresses change; the links themselves stay while the set of cameras is the same.
-    val links = remember(cameras.map { it.id }, viewer.order) {
+    // CameraLinks reuses links for address and name updates, but replaces them on re-pairing.
+    val links = remember(cameras, viewer.order) {
         val byId = CameraLinks.get(context).forCameras(cameras).associateBy { it.id }
         cameraOrder(viewer.order, cameras.map { it.id }).map { byId.getValue(it) }
     }

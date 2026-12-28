@@ -390,6 +390,13 @@ function normalizeEvent(item: unknown): PerchEvent | null {
   }
 }
 
+/** Older cameras include owner backup details in family event lists. */
+function familyEvent(event: PerchEvent): PerchEvent {
+  const local = { ...event, driveFileId: null, clipBackedUp: false }
+  if (event.clipState === 'ready' || event.clipState === 'recording') return local
+  return { ...local, clipState: 'none', clipId: null, clipStart: null, clipSeconds: null, clipBytes: null }
+}
+
 /** Validates the events payload, dropping entries that cannot be shown. */
 export function normalizeEvents(raw: unknown): PerchEvent[] {
   if (!Array.isArray(raw)) throw new TypeError('Events is not an array.')
@@ -495,8 +502,15 @@ export class PerchClient {
     this.token = config.token
   }
 
+  private readonly readStatus = (raw: unknown): Status => {
+    const status = normalizeStatus(raw)
+    if (!isGuestCode(this.token)) return status
+    // Legacy phones may omit access and include the owner's backup details.
+    return { ...status, access: status.access ?? 'live', backup: null }
+  }
+
   getStatus(options?: RequestOptions): Promise<Status> {
-    return this.request('GET', '/api/status', normalizeStatus, undefined, options)
+    return this.request('GET', '/api/status', this.readStatus, undefined, options)
   }
 
   async getRecordings(before: number | null, signal?: AbortSignal): Promise<RecordingPage> {
@@ -515,6 +529,7 @@ export class PerchClient {
 
   /** Everything in the time range (`to` is exclusive), newest first, however many there are. */
   async getEvents(from: number, to: number, signal?: AbortSignal): Promise<PerchEvent[]> {
+    const guest = isGuestCode(this.token)
     const all = new Map<number, PerchEvent>()
     let end = to
     for (let page = 0; page < MAX_EVENT_PAGES; page++) {
@@ -526,7 +541,7 @@ export class PerchClient {
         undefined,
         { signal },
       )
-      events.forEach(event => all.set(event.id, event))
+      events.forEach(event => all.set(event.id, guest ? familyEvent(event) : event))
       if (rows < EVENT_PAGE_SIZE || events.length === 0) break
       const oldest = events.reduce((min, event) => Math.min(min, event.timestamp), Infinity)
       // The same millisecond can hold more than one event, so the next page includes it again.
@@ -558,31 +573,31 @@ export class PerchClient {
   }
 
   setFlashlight(on: boolean): Promise<Status> {
-    return this.request('POST', '/api/flashlight', normalizeStatus, { on })
+    return this.request('POST', '/api/flashlight', this.readStatus, { on })
   }
 
   startSiren(seconds: number): Promise<Status> {
-    return this.request('POST', '/api/siren', normalizeStatus, { seconds })
+    return this.request('POST', '/api/siren', this.readStatus, { seconds })
   }
 
   stopSiren(): Promise<Status> {
-    return this.request('POST', '/api/siren/stop', normalizeStatus)
+    return this.request('POST', '/api/siren/stop', this.readStatus)
   }
 
   flipCamera(): Promise<Status> {
-    return this.request('POST', '/api/camera/flip', normalizeStatus)
+    return this.request('POST', '/api/camera/flip', this.readStatus)
   }
 
   adjustCamera(change: CameraChange): Promise<Status> {
-    return this.request('POST', '/api/camera', normalizeStatus, change)
+    return this.request('POST', '/api/camera', this.readStatus, change)
   }
 
   restartCamera(): Promise<Status> {
-    return this.request('POST', '/api/camera/restart', normalizeStatus)
+    return this.request('POST', '/api/camera/restart', this.readStatus)
   }
 
   setRecording(on: boolean): Promise<Status> {
-    return this.request('POST', '/api/recording', normalizeStatus, { on })
+    return this.request('POST', '/api/recording', this.readStatus, { on })
   }
 
   getMessages(): Promise<StoredMessage[]> {

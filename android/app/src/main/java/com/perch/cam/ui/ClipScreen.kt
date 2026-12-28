@@ -26,6 +26,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -45,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.perch.cam.viewer.CameraEvent
 import com.perch.cam.viewer.CameraLink
+import com.perch.cam.viewer.CameraStore
 import com.perch.cam.viewer.ClipState
 import com.perch.cam.viewer.EventKind
 import com.perch.cam.viewer.LinkState
@@ -79,14 +81,18 @@ fun ClipScreen(
             return@Screen
         }
         val link = links.firstOrNull { it.id == listed.cameraId }
-        var event by remember(listed.key, listed.clipId) { mutableStateOf(listed) }
+        // CameraLink survives re-pairing. Observe the store even when the event list stays unchanged.
+        val cameras by remember(context) { CameraStore.get(context).cameras }.collectAsState()
+        val family = remember(link, cameras) { link?.client?.isFamily != false }
+        var current by remember(listed.key, listed.clipId) { mutableStateOf(listed) }
+        val event = current.forViewer(family)
 
         // Asks again while the camera is still writing this clip.
-        WhileVisible(listed.key) {
-            while (link != null && event.clipState == ClipState.RECORDING) {
+        WhileVisible(listed.key, listed.clipId, link, family) {
+            while (link != null && current.clipState == ClipState.RECORDING) {
                 delay(3_000)
                 try {
-                    link.client.events(event.timestamp, event.timestamp + 1).firstOrNull { it.id == event.id }?.let { event = it }
+                    link.client.events(current.timestamp, current.timestamp + 1).firstOrNull { it.id == current.id }?.let { current = it }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -114,7 +120,7 @@ fun ClipScreen(
                         ClipState.RECORDING -> "The camera is still recording this clip.\nIt plays here when it is finished."
                         ClipState.DRIVE_ONLY -> "This clip is no longer on the camera phone.\nIt is saved in Google Drive."
                         ClipState.DELETED -> "This clip was deleted to make space."
-                        else -> "There is no clip for this event."
+                        else -> if (family) "No clip is available on the camera phone." else "There is no clip for this event."
                     },
                     Modifier.padding(24.dp), textAlign = TextAlign.Center, color = palette.muted, fontSize = 16.sp, lineHeight = 23.sp
                 )
@@ -130,7 +136,7 @@ fun ClipScreen(
                 if (event.clipBackedUp && event.driveFileId != null) "Saved to Drive" else if (event.clipState == ClipState.READY) "On the camera phone" else "",
                 Modifier.weight(1f), color = palette.muted, fontSize = 15.sp
             )
-            if (event.kind == EventKind.MESSAGE && link != null && com.perch.cam.control.FamilyCode.selector(link.client.token).isEmpty()) {
+            if (event.kind == EventKind.MESSAGE && link != null && !family) {
                 val playing = voice.playing == event.key
                 QuietButton(if (playing) "Stop" else "Hear message") {
                     if (playing) voice.stop() else voiceScope.launch {
@@ -151,6 +157,7 @@ fun ClipScreen(
                 }
             } else event.driveFileId?.takeIf { event.clipState == ClipState.DRIVE_ONLY }?.let { id ->
                 QuietButton("Open in Drive") {
+                    if (link?.client?.isFamily != false) return@QuietButton
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://drive.google.com/file/d/$id/view"))) }
                         .onFailure { Toast.makeText(context, "No app can open Google Drive", Toast.LENGTH_LONG).show() }
                 }

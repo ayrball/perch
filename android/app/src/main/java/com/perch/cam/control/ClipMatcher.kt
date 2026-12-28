@@ -12,6 +12,11 @@ class ClipMatcher(
 ) {
     /** [state]: `ready`, `recording`, `drive_only`, `deleted` or `none`. */
     data class Match(val state: String, val clip: RecordingItem? = null) {
+        fun forFamily(): Match = when (state) {
+            "drive_only", "deleted" -> Match("none")
+            else -> if (clip?.driveFileId == null) this else copy(clip = clip.copy(driveFileId = null))
+        }
+
         fun toJsonMap(): Map<String, Any?> = mapOf(
             "clipState" to state,
             "clipId" to clip?.id,

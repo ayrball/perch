@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { App } from '../App'
-import { MAX_CLIP_BYTES, RECORDING_POLL_MS } from '../components/ClipView'
+import { DayView } from '../components/DayView'
+import { ClipView, MAX_CLIP_BYTES, RECORDING_POLL_MS } from '../components/ClipView'
 import { EVENTS_POLL_MS } from '../hooks/useDayEvents'
-import type { PerchEvent } from '../lib/api'
+import { HttpError, PerchClient, type PerchEvent } from '../lib/api'
 import { STATUS_POLL_MS } from '../lib/cameraLink'
 import { saveCameras, saveMode } from '../lib/cameras'
 import { HIDDEN_GRACE_MS } from '../hooks/usePageInUse'
@@ -62,6 +63,116 @@ beforeEach(() => {
   vi.stubGlobal('fetch', network)
   saveCameras([makeCamera({ hosts: ['10.0.0.1'] }), makeCamera({ id: 'cam-2', name: 'Garden', hosts: ['10.0.0.2'] })])
   saveMode('day')
+})
+
+describe('Family clip privacy', () => {
+  const token = `g${'a'.repeat(16)}.${'B'.repeat(32)}`
+  const backup = { driveFileId: 'owner-file', clipBackedUp: true }
+
+  it('drops the owner list and open player before the new pairing answers', async () => {
+    const camera = makeCamera()
+    const controlUrl = 'http://phone.local'
+    const owner = new PerchClient({ controlUrl, token: camera.token })
+    const family = new PerchClient({ controlUrl, token })
+    const event = makeEvent({ ...READY, ...backup, clipState: 'drive_only' })
+    vi.spyOn(owner, 'getEvents').mockResolvedValue([event])
+    let answer!: (events: PerchEvent[]) => void
+    vi.spyOn(family, 'getEvents').mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const onPlace = vi.fn()
+    const day = (client: PerchClient, openKey: string | null) => (
+      <DayView
+        links={[{
+          camera: client === owner ? camera : { ...camera, token },
+          status: client === owner ? makeStatus() : makeStatus({ access: 'clips' }),
+          connection: 'online', client, whepUrl: null, tunnel: null, applyStatus: vi.fn(),
+        }]}
+        selectedId={camera.id} onSelect={vi.fn()} onOpenLive={vi.fn()} place={{ pastDay: null, openKey }}
+        onPlace={onPlace} news={{}} bar={null} fromLive={false}
+      />
+    )
+    const key = `${camera.id}:${event.id}`
+    const view = render(day(owner, null))
+    await wait()
+    expect(rows()[0]).toContain('0:34')
+    view.rerender(day(owner, key))
+    expect(dialog().getByRole('link', { name: 'Open in Google Drive' })).toBeDefined()
+
+    view.rerender(day(family, key))
+    expect(family.getEvents).toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(rows()).toEqual([])
+    expect(screen.getByText('Loading')).toBeDefined()
+    expect(onPlace).toHaveBeenCalledWith({ pastDay: null, openKey: null })
+    view.rerender(day(family, null))
+    await act(async () => { answer([makeEvent({ id: event.id })]) })
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0]).not.toContain('0:34')
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it.each([undefined, 'live', 'clips'] as const)('removes backup from family status with access %s', async access => {
+    const client = new PerchClient({
+      token, controlUrl: 'http://phone.local', fetch: async () => jsonResponse(makeStatus({ access })),
+    })
+    expect(await client.getStatus()).toMatchObject({ access: access ?? 'live', backup: null })
+  })
+
+  it('limits family codes to live view when legacy status omits access', async () => {
+    phones[FRONT].token = token
+    saveCameras([makeCamera({ hosts: ['10.0.0.1'], token })])
+    saveMode('wall')
+    await openDay()
+    click('Open Front door')
+    await wait()
+    expect(screen.getByText('View only')).toBeDefined()
+    expect(screen.queryByRole('button', { name: 'Light' })).toBeNull()
+    click('Back')
+    click('Health')
+    expect(screen.getByText('Family camera · view only')).toBeDefined()
+    expect(screen.queryByText(/Drive|pending/i)).toBeNull()
+    expect(network.requests().some(request => request.includes('/api/events'))).toBe(false)
+  })
+
+  it.each(['drive_only', 'deleted', 'recording', 'ready'] as const)(
+    'filters older camera events for family codes only (%s)',
+    async clipState => {
+      const event = makeEvent({ ...READY, ...backup, clipState })
+      const config = { controlUrl: 'http://phone.local', fetch: async () => jsonResponse([event]) }
+      const family = new PerchClient({ ...config, token })
+      const owner = new PerchClient({ ...config, token: 'owner' })
+      const expected = clipState === 'ready' || clipState === 'recording'
+        ? { ...event, driveFileId: null, clipBackedUp: false }
+        : makeEvent({ timestamp: event.timestamp })
+      expect(await family.getEvents(NOW, NOW + 1)).toEqual([expected])
+      expect(await owner.getEvents(NOW, NOW + 1)).toEqual([event])
+    },
+  )
+
+  function showGuestClip(source: PerchEvent, client: PerchClient | null = null) {
+    const event = { ...source, source, key: 'front:1', cameraId: 'front', cameraName: 'Front door' }
+    render(
+      <ClipView events={[event]} allEvents={[event]} guest={() => true} openKey={event.key}
+        clientFor={() => client} onOpen={vi.fn()} onClose={vi.fn()} />,
+    )
+  }
+
+  it.each(['drive_only', 'deleted', 'none'] as const)('hides stale %s details without local video', clipState => {
+    showGuestClip(makeEvent({ ...READY, ...backup, clipState }))
+    expect(dialog().getByText('No clip is available on the camera phone.')).toBeDefined()
+    expect(dialog().queryByRole('link')).toBeNull()
+    expect(dialog().queryByText(/drive/i)).toBeNull()
+  })
+
+  it('hides backup details in camera errors and keeps retry available', async () => {
+    const client = new PerchClient({ controlUrl: 'http://phone.local', token })
+    vi.spyOn(client, 'getClip').mockRejectedValue(new HttpError(404, 'Only in Google Drive'))
+    vi.spyOn(client, 'getEvent').mockResolvedValue(null)
+    showGuestClip(makeEvent({ ...READY, ...backup }), client)
+    await wait()
+    expect(dialog().getByRole('alert').textContent).toBe('Could not load the clip from the camera phone.')
+    expect(dialog().getByRole('button', { name: 'Try again' })).toBeDefined()
+    expect(dialog().queryByText(/drive/i)).toBeNull()
+  })
 })
 
 describe('Day', () => {

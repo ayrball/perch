@@ -27,6 +27,11 @@ interface Loader {
 /** How often each camera had news. A higher number loads its events again at once. */
 export type News = Record<string, number>
 
+/** A camera can be paired again under the same id with different permissions. */
+export function eventPairing({ camera, status }: LinkedCamera) {
+  return JSON.stringify([camera.id, camera.port, camera.token, status?.access])
+}
+
 /** Loads one day from every camera. Only today is asked for again, because the past does not change. */
 export function useDayEvents(links: LinkedCamera[], { from, to }: DayRange, isToday: boolean, news: News = {}): DayEvents {
   const [loaded, setLoaded] = useState<Record<string, Loaded>>({})
@@ -35,7 +40,7 @@ export function useDayEvents(links: LinkedCamera[], { from, to }: DayRange, isTo
   linksRef.current = links
 
   const loaders = useRef(new Map<string, Loader>())
-  const linkKey = ({ camera, client, whepUrl }: LinkedCamera) => (client ? `${camera.id} ${whepUrl} ${camera.token}` : null)
+  const linkKey = (link: LinkedCamera) => link.client ? `${eventPairing(link)} ${link.whepUrl}` : null
   // Changes when a camera comes, goes, or answers on another address.
   const reachable = links.map(linkKey).join()
 
@@ -52,8 +57,10 @@ export function useDayEvents(links: LinkedCamera[], { from, to }: DayRange, isTo
       loader.stop()
       running.delete(key)
     }
-    for (const [key, { camera, client }] of wanted) {
+    for (const [key, link] of wanted) {
+      const { camera, client } = link
       if (!client || running.has(key)) continue
+      const pairing = eventPairing(link)
       const controller = new AbortController()
       const { signal } = controller
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -69,11 +76,11 @@ export function useDayEvents(links: LinkedCamera[], { from, to }: DayRange, isTo
         try {
           const events = await client.getEvents(from, to, signal)
           if (signal.aborted) return
-          setLoaded(all => ({ ...all, [camera.id]: { day: from, events } }))
-          setFailed(all => ({ ...all, [camera.id]: false }))
+          setLoaded(all => ({ ...all, [pairing]: { day: from, events } }))
+          setFailed(all => ({ ...all, [pairing]: false }))
         } catch {
           if (signal.aborted) return
-          setFailed(all => ({ ...all, [camera.id]: true }))
+          setFailed(all => ({ ...all, [pairing]: true }))
           again = true
         }
         loading = false
@@ -116,27 +123,43 @@ export function useDayEvents(links: LinkedCamera[], { from, to }: DayRange, isTo
     })
   }, [news, isToday])
 
-  const names = links.map(({ camera }) => `${camera.id} ${camera.name}`).join('\n')
+  const pairings = JSON.stringify(links.map(link => [eventPairing(link), link.camera.name]))
+  useEffect(() => {
+    const active = new Set(linksRef.current.map(eventPairing))
+    function prune<T>(all: Record<string, T>) {
+      const keys = Object.keys(all)
+      if (keys.every(key => active.has(key))) return all
+      return Object.fromEntries(Object.entries(all).filter(([key]) => active.has(key)))
+    }
+    setLoaded(prune<Loaded>)
+    setFailed(prune<boolean>)
+  }, [pairings])
+
   const events = useMemo(
     () =>
       mergeEvents(
-        linksRef.current.map(({ camera }) => ({
-          cameraId: camera.id,
-          cameraName: camera.name,
-          events: loaded[camera.id]?.day === from ? loaded[camera.id].events : [],
-        })),
+        linksRef.current.map(link => {
+          const data = loaded[eventPairing(link)]
+          return {
+            cameraId: link.camera.id,
+            cameraName: link.camera.name,
+            events: data?.day === from ? data.events : [],
+          }
+        }),
       ),
-    // `names` stands for the cameras: `links` is a new array on every status poll.
-    [loaded, from, names],
+    // `links` is a new array on every status poll.
+    [loaded, from, pairings],
   )
 
   const missing: string[] = []
   let loading = false
-  for (const { camera, client, connection } of links) {
-    const known = loaded[camera.id]?.day === from
+  for (const link of links) {
+    const { camera, client, connection } = link
+    const pairing = eventPairing(link)
+    const known = loaded[pairing]?.day === from
     if (known && !isToday) continue
     if (connection === 'connecting') loading = true
-    else if (!client || failed[camera.id]) missing.push(camera.name)
+    else if (!client || failed[pairing]) missing.push(camera.name)
     else if (!known) loading = true
   }
   return { events, loading, missing }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { accessOf, canReadEvents, type LinkedCamera } from '../hooks/useCameraLinks'
-import { useDayEvents, type News } from '../hooks/useDayEvents'
+import { eventPairing, useDayEvents, type News } from '../hooks/useDayEvents'
 import { dayRange, eventKind, filtersFor, hoursOf, isQuiet, startOfDay, type EventFilter } from '../lib/day'
 import { ClipView } from './ClipView'
 import { Timeline } from './Timeline'
@@ -71,9 +71,19 @@ export function DayView({ links, selectedId, onSelect, onOpenLive, place, onPlac
   const playable = useMemo(() => shown.filter(event => !isQuiet(event)), [shown])
 
   // An event that an alert asked for can still be on its way. Once it was here it stays open.
-  const arrived = useRef<string | null>(null)
-  if (openKey !== null && events.some(event => event.key === openKey)) arrived.current = openKey
-  const clipOpen = openKey !== null && arrived.current === openKey && readable.some(link => openKey.startsWith(link.camera.id + ':'))
+  const arrived = useRef<{ key: string; pairing: string } | null>(null)
+  const link = readable.find(link => openKey?.startsWith(link.camera.id + ':'))
+  const pairing = link && eventPairing(link)
+  if (arrived.current?.key !== openKey) arrived.current = null
+  if (openKey && pairing && !arrived.current && events.some(event => event.key === openKey)) {
+    arrived.current = { key: openKey, pairing }
+  }
+  const changedPairing = arrived.current !== null && arrived.current.pairing !== pairing
+  const clipOpen = openKey !== null && arrived.current !== null && !changedPairing
+
+  useEffect(() => {
+    if (changedPairing) onPlace({ pastDay, openKey: null })
+  }, [changedPairing, onPlace, pastDay])
 
   useEffect(() => {
     if (fromLive) expand.current?.focus()

@@ -52,6 +52,7 @@ import com.perch.cam.util.formatBytes
 import com.perch.cam.viewer.CameraHttpException
 import com.perch.cam.viewer.CameraLink
 import com.perch.cam.viewer.LinkState
+import com.perch.cam.viewer.viewerAccess
 import com.perch.cam.voice.MessageStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -139,7 +140,8 @@ fun RemoteSettingsScreen(
     var askRemove by remember { mutableStateOf(false) }
     var messages by remember(link) { mutableStateOf<List<SavedMessage>>(emptyList()) }
 
-    val access = (state as? LinkState.Online)?.status?.access
+    val status = (state as? LinkState.Online)?.status
+    val access = viewerAccess(status?.access, link.client.isFamily)
     if (access == "clips" || access == "live") {
         TopBar(link.name, onBack)
         Note(if (access == "clips") "Family access · Live video and clips" else "Family access · Live video only", Modifier.padding(16.dp))
@@ -166,7 +168,7 @@ fun RemoteSettingsScreen(
 
     TopBar(link.name, onBack)
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-        (state as? LinkState.Online)?.status?.let { CameraHealth(it, link.client.awayServers() != null) }
+        status?.let { CameraHealth(it, link.client.awayServers() != null) }
         if (access == "owner" && link.hasOwnerCode()) ValueRow("Recordings", "Open", onClick = onRecordings)
         problem?.let { Note(it, Modifier.padding(16.dp), danger = true) }
         val s = settings

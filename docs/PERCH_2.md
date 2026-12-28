@@ -1,4 +1,4 @@
-# Perch 2.0 beta 17
+# Perch 2.0 beta 18
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
@@ -6,7 +6,7 @@ Android can refuse an older APK after an upgrade. Uninstalling removes local rec
 
 ## Browse saved recordings
 
-Install beta 17 on the camera phone. Use your owner code on the Android viewer or the bundled web viewer.
+Install beta 18 on the camera phone. Use your owner code on the Android viewer or the bundled web viewer.
 For the web viewer, open the camera phone's local page on your trusted network.
 The browser holds a video in memory. Use the Android viewer for clips over 300 MiB.
 Updating the phone does not update a separately hosted viewer.
@@ -106,6 +106,11 @@ Perch checks the complete backup before asking where to save the MP4. Wait for *
 Check the video before removing any original files.
 
 ## Family sharing update
+
+Update the camera phone to beta 18 to keep Drive details out of shared events.
+Family viewers with clip access can still watch recordings stored on the camera.
+When a local clip expires, the family viewer cannot see whether a backup exists.
+Updating the viewer alone cannot change what an older camera sends.
 
 Install beta 11 on the camera phone to keep other viewers connected during a family code change.
 Removing a code ends its live video, alert streams and downloads. Other family viewers and owner calls can continue.

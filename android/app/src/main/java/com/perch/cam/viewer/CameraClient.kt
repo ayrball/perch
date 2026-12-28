@@ -2,6 +2,7 @@ package com.perch.cam.viewer
 
 import com.perch.cam.away.AwayKeys
 import com.perch.cam.away.AwayRoute
+import com.perch.cam.control.FamilyCode
 import com.perch.cam.control.RemoteSettings
 import com.perch.cam.util.MiniJson
 import com.perch.cam.voice.SavedMessage
@@ -56,6 +57,7 @@ class CameraClient(
     private val refusals = ConcurrentHashMap<String, Refusal>()
 
     val token: String get() = camera().token
+    internal val isFamily: Boolean get() = FamilyCode.selector(token).isNotEmpty()
 
     /** Rediscover the camera on the new network without forgetting refused codes. */
     private var alertGeneration: Long? = null
@@ -118,7 +120,7 @@ class CameraClient(
 
     private suspend fun statusFrom(host: String): StatusResponse {
         val m = MiniJson.parseObject(readGet(host, "/api/status") { it.string() }) ?: throw IOException("Unreadable answer")
-        val status = CameraStatus.from(m) ?: throw IOException("Unreadable answer")
+        val status = CameraStatus.from(m, family = isFamily) ?: throw IOException("Unreadable answer")
         // After a router hands out addresses again, another camera can sit on this one's address.
         if (status.cameraId != camera().id) throw IOException("A different camera answered")
         return StatusResponse(status, (m["timestamp"] as? Long)?.takeIf { it > 0L })
@@ -163,7 +165,7 @@ class CameraClient(
      */
     private suspend fun prove(host: String) = withContext(Dispatchers.IO) {
         val challenge = AwayKeys.newChallenge()
-        val path = "/api/hello?challenge=$challenge${com.perch.cam.control.FamilyCode.selector(token)}"
+        val path = "/api/hello?challenge=$challenge${FamilyCode.selector(token)}"
         val request = getBuilder(host, path).build()
         val answer = executeCancellable(reads(host), request) { result ->
             if (result.code == 200) result.body?.byteStream()?.readNBytesCompat(1_000).orEmpty() else ""
@@ -211,7 +213,8 @@ class CameraClient(
             if (rows.size < PAGE_SIZE || oldest == null || oldest + 1 >= end) break
             end = oldest + 1 // the same millisecond can hold more than one event
         }
-        return all.values.toList()
+        val family = isFamily
+        return all.values.map { it.forViewer(family) }
     }
 
     data class Grant(val id: String, val name: String, val clips: Boolean)
@@ -282,7 +285,7 @@ class CameraClient(
                 for (line in lines) {
                     ensureActive()
                     if (!line.startsWith("data: ")) continue
-                    MiniJson.parseObject(line.removePrefix("data: "))?.let { CameraEvent.from(camera().id, it) }?.let { onEvent(it) }
+                    MiniJson.parseObject(line.removePrefix("data: "))?.let { CameraEvent.from(camera().id, it) }?.let { onEvent(it.forViewer(isFamily)) }
                 }
             }
         }

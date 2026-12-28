@@ -183,7 +183,7 @@ class ControlApi(
                 val from = request.query["from"]?.toLongOrNull() ?: 0L
                 val to = request.query["to"]?.toLongOrNull() ?: Long.MAX_VALUE
                 if (from >= to) return@allow error(400, "\"from\" must be before \"to\"")
-                ok(eventsWithClips(limit, from, to))
+                ok(eventsWithClips(limit, from, to, family = guest != null))
             }
             "/api/events/stream" -> allow(method, "GET") { Response(200, "", "text/event-stream", stream = true) }
             "/api/settings" -> when (method) {
@@ -363,7 +363,7 @@ class ControlApi(
         }
     }
 
-    private suspend fun eventsWithClips(limit: Int, from: Long, to: Long): List<Map<String, Any?>> {
+    private suspend fun eventsWithClips(limit: Int, from: Long, to: Long, family: Boolean): List<Map<String, Any?>> {
         val events = backend.events(limit, from, to)
         if (events.isEmpty()) return emptyList()
         val current = backend.currentClipStart()
@@ -389,7 +389,10 @@ class ControlApi(
             collect(page.subList(middle, page.size))
         }
         collect(ordered)
-        return events.map { it.toJsonMap() + matches.getValue(it).toJsonMap() }
+        return events.map { event ->
+            val match = matches.getValue(event)
+            event.toJsonMap() + (if (family) match.forFamily() else match).toJsonMap()
+        }
     }
 
     private inline fun allow(method: String, expected: String, block: () -> Response): Response =

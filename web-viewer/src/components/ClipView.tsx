@@ -114,6 +114,7 @@ export function ClipView({ library = false, events, allEvents, guest, openKey, c
   const older = index >= 0 ? events[index + 1] : undefined
   const newer = index > 0 ? events[index - 1] : undefined
   const title = `${library ? 'Recording' : eventLabel(event)}, ${event.cameraName}`
+  const isGuest = guest(event.cameraId)
 
   return (
     <div {...dialog} role="dialog" aria-modal="true" aria-labelledby={titleId} className="clip">
@@ -131,7 +132,7 @@ export function ClipView({ library = false, events, allEvents, guest, openKey, c
         // Several events can share one clip: each starts at its own place, without a new download.
         <Player key={`${event.key} ${load.url}`} url={load.url} event={event} allEvents={allEvents} clientFor={clientFor} />
       ) : (
-        <Placeholder library={library} event={guest(event.cameraId) ? { ...event, driveFileId: null } : event} client={client} load={load} onRetry={retry} />
+        <Placeholder library={library} guest={isGuest} event={event} client={client} load={load} onRetry={retry} />
       )}
 
       <footer className="clip-footer">
@@ -140,7 +141,7 @@ export function ClipView({ library = false, events, allEvents, guest, openKey, c
           <IconButton icon="next" label={library ? 'Next recording' : 'Next event'} aria-disabled={!newer} onClick={() => newer && onOpen(newer.key)} />
         </div>
         <div className="button-row">
-          {!guest(event.cameraId) && event.clipBackedUp && event.clipState !== 'deleted' && <p className="muted">Saved to Drive</p>}
+          {!isGuest && event.clipBackedUp && event.clipState !== 'deleted' && <p className="muted">Saved to Drive</p>}
           {load.state === 'ready' && (
             <a className="button" href={load.url} download={clipFilename(event.cameraName, event.timestamp)}>
               <Icon name="download" size={20} />
@@ -271,6 +272,7 @@ const missingRecording = 'This recording may have expired. Close the player and 
 
 interface PlaceholderProps {
   library: boolean
+  guest: boolean
   event: DayEvent
   client: PerchClient | null
   load: ClipLoad
@@ -278,19 +280,23 @@ interface PlaceholderProps {
 }
 
 /** What to show while there is no clip to play: the photo of the event and one plain sentence. */
-function Placeholder({ library, event, client, load, onRetry }: PlaceholderProps) {
+function Placeholder({ library, guest, event, client, load, onRetry }: PlaceholderProps) {
   const photo = useSnapshot(client, event.cameraId, !library && event.hasSnapshot ? event.id : null)
   return (
     <div className="clip-stage">
       {!library && photo && <img src={photo} alt="Photo of the event" />}
       <div className="clip-note">
-        <ClipNote library={library} event={event} online={client !== null} load={load} onRetry={onRetry} />
+        <ClipNote library={library} guest={guest} event={event} online={client !== null} load={load} onRetry={onRetry} />
       </div>
     </div>
   )
 }
 
-function ClipNote({ library, event, online, load, onRetry }: Omit<PlaceholderProps, 'client'> & { online: boolean }) {
+function ClipNote({ library, guest, event, online, load, onRetry }: Omit<PlaceholderProps, 'client'> & { online: boolean }) {
+  // A held event may still contain the owner's backup state.
+  if (guest && event.clipState !== 'recording' && (event.clipState !== 'ready' || event.clipId === null)) {
+    return <p>No clip is available on the camera phone.</p>
+  }
   switch (event.clipState) {
     case 'recording':
       if (library) return <p role="status">Recording in progress. Refresh the recordings list when it finishes.</p>
@@ -323,7 +329,7 @@ function ClipNote({ library, event, online, load, onRetry }: Omit<PlaceholderPro
       if (load.state === 'failed') {
         return (
           <>
-            <p role="alert">{load.message}</p>
+            <p role="alert">{guest ? 'Could not load the clip from the camera phone.' : load.message}</p>
             {library && <p>If the recording is missing, close the player and refresh the recordings list.</p>}
             <button className="button" onClick={onRetry}>
               Try again

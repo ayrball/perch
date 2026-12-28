@@ -6,6 +6,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -55,9 +56,12 @@ fun WhileVisible(vararg keys: Any?, block: suspend CoroutineScope.() -> Unit) {
 @Composable
 fun <T> StateFlow<T>.whileVisible(): State<T> {
     val owner = LocalLifecycleOwner.current
-    val initial = remember(this) { value }
-    return produceState(initial, this, owner) {
-        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { collect { value = it } }
+    // Restarting the producer alone retains its previous value until the first emission.
+    return key(this) {
+        val initial = remember(this) { value }
+        produceState(initial, owner) {
+            owner.repeatOnLifecycle(Lifecycle.State.STARTED) { collect { value = it } }
+        }
     }
 }
 

@@ -8,6 +8,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/** Check the pairing against the list under the edit lock, even if the response arrived earlier. */
+internal fun refreshPairing(
+    id: String, expectedToken: String, name: String, hosts: List<String>, service: String?
+): (List<PairedCamera>) -> List<PairedCamera> = { cameras ->
+    cameras.map { camera ->
+        if (camera.id == id && camera.token == expectedToken) {
+            camera.copy(name = name, hosts = hosts.ifEmpty { camera.hosts }, service = service)
+        } else camera
+    }
+}
+
 /** The paired cameras. Stored encrypted, because each entry holds an access token. */
 class CameraStore private constructor(context: Context, private val cipher: SecretCipher) {
 
@@ -34,9 +45,8 @@ class CameraStore private constructor(context: Context, private val cipher: Secr
     }
 
     /** Keeps up with a camera whose address or name changed. */
-    fun refresh(id: String, name: String, hosts: List<String>, service: String?) = edit { list ->
-        list.map { if (it.id == id) it.copy(name = name, hosts = hosts.ifEmpty { it.hosts }, service = service) else it }
-    }
+    fun refresh(id: String, expectedToken: String, name: String, hosts: List<String>, service: String?) =
+        edit(refreshPairing(id, expectedToken, name, hosts, service))
 
     @Synchronized
     private fun edit(change: (List<PairedCamera>) -> List<PairedCamera>) {

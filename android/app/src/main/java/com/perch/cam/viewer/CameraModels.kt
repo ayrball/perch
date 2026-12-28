@@ -4,6 +4,13 @@ import com.perch.cam.away.ServiceAddress
 import com.perch.cam.detection.Box
 import com.perch.cam.detection.ObjectKind
 
+/** A family pairing needs explicit clip access, even with an old owner response. */
+internal fun viewerAccess(reported: String?, family: Boolean): String? = when {
+    !family -> reported
+    reported == "clips" -> "clips"
+    else -> "live"
+}
+
 /** The parts of `GET /api/status` that the viewer shows. */
 data class CameraStatus(
     val cameraId: String,
@@ -44,8 +51,8 @@ data class CameraStatus(
     val lastAutoRestart: String? = null
 ) {
     companion object {
-        fun from(m: Map<String, Any?>): CameraStatus? {
-            val backup = m["backup"] as? Map<*, *>
+        fun from(m: Map<String, Any?>, family: Boolean = false): CameraStatus? {
+            val backup = if (family) null else m["backup"] as? Map<*, *>
             val battery = m["battery"] as? Map<*, *>
             val storage = m["storage"] as? Map<*, *>
             val limits = m["limits"] as? Map<*, *>
@@ -77,7 +84,7 @@ data class CameraStatus(
                 hasLight = limits?.get("light") == true,
                 canHear = m["canHear"] == true,
                 speaking = m["speaking"] == true,
-                access = m["access"] as? String ?: "owner",
+                access = viewerAccess(m["access"] as? String, family) ?: "owner",
                 charging = battery?.get("charging") == true,
                 freeBytes = (storage?.get("freeBytes") as? Number)?.toLong(),
                 throttled = m["throttled"] == true,
@@ -128,6 +135,18 @@ data class CameraEvent(
     val isGreeting: Boolean = false
 ) {
     val key: String get() = "$cameraId/$id"
+
+    /** Apply again at display time because a paired camera can change codes. */
+    internal fun forViewer(family: Boolean): CameraEvent {
+        if (!family) return this
+        return when (clipState) {
+            ClipState.READY, ClipState.RECORDING -> copy(clipBackedUp = false, driveFileId = null)
+            ClipState.DRIVE_ONLY, ClipState.DELETED, ClipState.NONE -> copy(
+                clipState = ClipState.NONE, clipId = null, clipStart = 0L,
+                clipBackedUp = false, driveFileId = null
+            )
+        }
+    }
 
     companion object {
         private val DRIVE_ID = Regex("[A-Za-z0-9_-]{1,200}")
