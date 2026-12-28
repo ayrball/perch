@@ -14,8 +14,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.net.ConnectivityManager
-import android.net.Network
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -36,10 +34,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -61,16 +57,11 @@ class ViewerAlertService : Service() {
     private val connected = ConcurrentHashMap.newKeySet<String>()
     /** Cameras with an older Perch that cannot send alerts. */
     private val outdated = ConcurrentHashMap.newKeySet<String>()
-    private val networkBack = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val seen by lazy { getSharedPreferences("perch_alerts_seen", Context.MODE_PRIVATE) }
     private lateinit var preferences: PerchPreferences
     private lateinit var wakeLock: PowerManager.WakeLock
     @Volatile private var total = 0
     private val liveOnly = ConcurrentHashMap.newKeySet<String>()
-
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) { networkBack.tryEmit(Unit) }
-    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -79,7 +70,6 @@ class ViewerAlertService : Service() {
         preferences = PerchPreferences(this)
         wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Perch::Alert").apply { setReferenceCounted(false) }
-        runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback) }
 
         val store = CameraStore.get(this)
         scope.launch {
@@ -135,7 +125,9 @@ class ViewerAlertService : Service() {
     private suspend fun watchCamera(id: String, client: CameraClient, name: () -> String): Unit = coroutineScope {
         val manager = getSystemService(NotificationManager::class.java)
         var warning: Job? = null
-        val changes = merge(networkBack, ViewerTunnels.get(this@ViewerAlertService).cameraBack.filter { it == id }.map { Unit })
+        val tunnels = ViewerTunnels.get(this@ViewerAlertService)
+        val networks = tunnels.networks
+        val cameraBack = tunnels.cameraBack.filter { it == id }.map { Unit }
         val delivery = AlertDelivery(
             read = { seen.getLong(id, -1L) },
             save = { remember(id, it) },
@@ -144,27 +136,31 @@ class ViewerAlertService : Service() {
         )
         var failures = 0
         while (true) {
+            val expected = client.prepareAlertRoute(networks)
             var outdatedNow = false
             try {
-                client.watchEvents(
-                    onOpen = { cameraNow ->
-                        // An open socket alone cannot deliver alerts while history keeps failing.
-                        delivery.catchUp(cameraNow, client::events)
-                        warning?.cancel()
-                        warning?.join()
-                        warning = null
-                        manager.cancel(id, OFFLINE_ID)
-                        failures = 0
-                        connected.add(id)
-                        outdated.remove(id)
-                        showState()
-                    },
-                    onEvent = { event ->
-                        // The phone may fall asleep again right after the message arrived.
-                        wakeLock.acquire(WAKE_MS)
-                        delivery.live(event)
-                    }
-                )
+                networks.watch(expected) {
+                    client.watchEvents(
+                        onOpen = { cameraNow ->
+                            // An open socket alone cannot deliver alerts while history keeps failing.
+                            delivery.catchUp(cameraNow, client::events)
+                            val pending = warning
+                            warning = null // A network change can cancel the join below.
+                            pending?.cancel()
+                            pending?.join()
+                            manager.cancel(id, OFFLINE_ID)
+                            failures = 0
+                            connected.add(id)
+                            outdated.remove(id)
+                            showState()
+                        },
+                        onEvent = { event ->
+                            // The phone may fall asleep again right after the message arrived.
+                            wakeLock.acquire(WAKE_MS)
+                            delivery.live(event)
+                        }
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -196,10 +192,13 @@ class ViewerAlertService : Service() {
                     .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                     .setContentIntent(tap).setAutoCancel(true).build())
             }
+            if (networks.generation != expected) continue
             failures++
             val wait = if (outdatedNow) LONGEST_WAIT_MS else minOf(5_000L shl (failures - 1).coerceIn(0, 6), LONGEST_WAIT_MS)
-            // A phone that comes home gets its Wi-Fi back: do not wait for the timer then.
-            withTimeoutOrNull(wait) { changes.first() }
+            // Compare with the attempt, even if the network changed before we started waiting.
+            withTimeoutOrNull(wait) {
+                merge(networks.changes.filter { it != expected }.map { Unit }, cameraBack).first()
+            }
         }
     }
 
@@ -276,7 +275,6 @@ class ViewerAlertService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback) }
         scope.cancel()
         getSystemService(NotificationManager::class.java).run {
             activeNotifications.filter { it.id == OFFLINE_ID }.forEach { cancel(it.tag, OFFLINE_ID) }

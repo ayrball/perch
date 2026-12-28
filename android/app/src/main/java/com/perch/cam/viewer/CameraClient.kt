@@ -8,6 +8,7 @@ import com.perch.cam.voice.SavedMessage
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
@@ -16,12 +17,17 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody
 import org.webrtc.PeerConnection
 import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /** The camera answered, but not with success. */
 class CameraHttpException(val status: Int, message: String) : IOException(message)
@@ -50,6 +56,36 @@ class CameraClient(
     private val refusals = ConcurrentHashMap<String, Refusal>()
 
     val token: String get() = camera().token
+
+    /** Rediscover the camera on the new network without forgetting refused codes. */
+    private var alertGeneration: Long? = null
+
+    internal fun prepareAlertRoute(networks: AlertNetwork<*>): Long {
+        val expected = networks.generation
+        if (alertGeneration != expected) host = null
+        alertGeneration = expected
+        return expected
+    }
+
+    private val streams by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(STREAM_SILENCE_MS.toLong(), TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+
+    private val localReads by lazy {
+        streams.newBuilder().readTimeout(READ_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS).build()
+    }
+
+    private val awayReads by lazy {
+        streams.newBuilder().readTimeout(AWAY_READ_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS).build()
+    }
+
+    private fun reads(host: String) = if (host == AWAY) awayReads else localReads
 
     /** Null until an address has answered. */
     fun url(path: String): String? = host?.let { runCatching { address(it, path) }.getOrNull() }
@@ -81,7 +117,7 @@ class CameraClient(
     }
 
     private suspend fun statusFrom(host: String): StatusResponse {
-        val m = MiniJson.parseObject(request(host, "GET", "/api/status")) ?: throw IOException("Unreadable answer")
+        val m = MiniJson.parseObject(readGet(host, "/api/status") { it.string() }) ?: throw IOException("Unreadable answer")
         val status = CameraStatus.from(m) ?: throw IOException("Unreadable answer")
         // After a router hands out addresses again, another camera can sit on this one's address.
         if (status.cameraId != camera().id) throw IOException("A different camera answered")
@@ -127,17 +163,16 @@ class CameraClient(
      */
     private suspend fun prove(host: String) = withContext(Dispatchers.IO) {
         val challenge = AwayKeys.newChallenge()
-        val conn = connection(host, "GET", "/api/hello?challenge=$challenge${com.perch.cam.control.FamilyCode.selector(token)}")
-        try {
-            val answer = if (conn.responseCode == 200) conn.inputStream.use { it.readNBytesCompat(1_000) } else ""
-            val m = MiniJson.parseObject(answer)
-            val proof = m?.get("proof") as? String
-            // Another camera of the same owner can have this address now.
-            if (proof == null || m["cameraId"] != camera().id) throw IOException("Not this camera")
-            if (!AwayKeys(token).isProof(proof, challenge)) throw CameraHttpException(401, "The camera has a new code")
-        } finally {
-            conn.disconnect()
+        val path = "/api/hello?challenge=$challenge${com.perch.cam.control.FamilyCode.selector(token)}"
+        val request = getBuilder(host, path).build()
+        val answer = executeCancellable(reads(host), request) { result ->
+            if (result.code == 200) result.body?.byteStream()?.readNBytesCompat(1_000).orEmpty() else ""
         }
+        val m = MiniJson.parseObject(answer)
+        val proof = m?.get("proof") as? String
+        // Another camera of the same owner can have this address now.
+        if (proof == null || m["cameraId"] != camera().id) throw IOException("Not this camera")
+        if (!AwayKeys(token).isProof(proof, challenge)) throw CameraHttpException(401, "The camera has a new code")
     }
 
     private fun java.io.InputStream.readNBytesCompat(limit: Int): String {
@@ -159,7 +194,7 @@ class CameraClient(
         val all = LinkedHashMap<Long, CameraEvent>()
         var end = to
         for (page in 1..MAX_PAGES) {
-            val body = request(currentHost(), "GET", "/api/events?limit=$PAGE_SIZE&from=$from&to=$end")
+            val body = readGet(currentHost(), "/api/events?limit=$PAGE_SIZE&from=$from&to=$end") { it.string() }
             val rows = MiniJson.parseObject("{\"events\":$body}")?.get("events") as? List<*> ?: throw IOException("Unreadable answer")
             @Suppress("UNCHECKED_CAST")
             val events = rows.mapNotNull { (it as? Map<String, Any?>)?.let { m -> CameraEvent.from(id, m) } }
@@ -226,23 +261,22 @@ class CameraClient(
     suspend fun watchEvents(onOpen: suspend (Long) -> Unit, onEvent: suspend (CameraEvent) -> Unit) = withContext(Dispatchers.IO) {
         val response = statusResponse()
         if (response.status.access == "live") throw CameraHttpException(403, "Live video only")
-        val conn = open(currentHost(), "GET", "/api/events/stream")
-        // Reading blocks its thread; only closing the connection ends it early.
-        val closer = launch { try { awaitCancellation() } finally { conn.disconnect() } }
-        try {
-            conn.readTimeout = STREAM_SILENCE_MS
-            failOnError(conn)
+        val target = currentHost()
+        val request = Request.Builder()
+            .url(address(target, "/api/events/stream"))
+            .header("Authorization", authorization(target))
+            .build()
+        executeCancellable(streams, request) { result ->
+            failOnError(result.code, target) { result.body?.string() }
             onOpen(response.timestamp ?: System.currentTimeMillis())
-            conn.inputStream.bufferedReader().useLines { lines ->
+            val body = result.body ?: throw IOException("Missing event stream")
+            body.byteStream().bufferedReader().useLines { lines ->
                 for (line in lines) {
                     ensureActive()
                     if (!line.startsWith("data: ")) continue
                     MiniJson.parseObject(line.removePrefix("data: "))?.let { CameraEvent.from(camera().id, it) }?.let { onEvent(it) }
                 }
             }
-        } finally {
-            closer.cancel()
-            conn.disconnect()
         }
     }
 
@@ -273,7 +307,9 @@ class CameraClient(
 
     suspend fun closeLive(path: String) { request(currentHost(), "DELETE", path) }
 
-    suspend fun snapshot(eventId: Long): ByteArray = bytes("/api/events/$eventId/snapshot")
+    suspend fun snapshot(eventId: Long): ByteArray =
+        readGet(currentHost(), "/api/events/$eventId/snapshot") { it.bytes() }
+
     suspend fun visitorMessage(eventId: Long): ByteArray = bytes("/api/events/$eventId/audio")
     suspend fun messageAudio(id: String): ByteArray = bytes("/api/messages/$id/audio")
 
@@ -309,6 +345,44 @@ class CameraClient(
         }
     }
 
+    private fun getBuilder(host: String, path: String): Request.Builder = try {
+        Request.Builder().url(address(host, path))
+    } catch (e: IllegalArgumentException) {
+        throw IOException("Invalid camera address", e)
+    }
+
+    private suspend fun <T> readGet(host: String, path: String, read: (ResponseBody) -> T): T {
+        val auth = authorization(host)
+        val request = getBuilder(host, path).header("Authorization", auth).build()
+        return executeCancellable(reads(host), request) { result ->
+            failOnError(result.code, host) { result.body?.string() }
+            read(result.body ?: throw IOException("Unreadable answer"))
+        }
+    }
+
+    private suspend fun <T> executeCancellable(
+        client: OkHttpClient,
+        request: Request,
+        read: suspend (Response) -> T
+    ): T = withContext(Dispatchers.IO) {
+        val call = client.newCall(request)
+        // Arm cancellation before execute() and keep it active through the body read.
+        val closer = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { call.cancel() }
+        }
+        try {
+            call.execute().use { result ->
+                ensureActive()
+                read(result)
+            }
+        } catch (e: IOException) {
+            ensureActive() // call.cancel() can surface as a socket error.
+            throw e
+        } finally {
+            closer.cancel()
+        }
+    }
+
     private suspend fun request(host: String, method: String, path: String, body: String? = null): String =
         withContext(Dispatchers.IO) {
             val conn = open(host, method, path)
@@ -324,12 +398,17 @@ class CameraClient(
             }
         }
 
-    private fun open(host: String, method: String, path: String): HttpURLConnection {
+    private fun authorization(host: String): String {
         val token = token
         refusals[host]?.let { r ->
             if (r.token == token && System.nanoTime() - r.untilNs < 0) throw CameraHttpException(401, "The camera has a new code")
         }
-        return connection(host, method, path).apply { setRequestProperty("Authorization", "Bearer $token") }
+        return "Bearer $token"
+    }
+
+    private fun open(host: String, method: String, path: String): HttpURLConnection {
+        val auth = authorization(host)
+        return connection(host, method, path).apply { setRequestProperty("Authorization", auth) }
     }
 
     private fun connection(host: String, method: String, path: String) =
@@ -347,8 +426,12 @@ class CameraClient(
     }
 
     private fun failOnError(conn: HttpURLConnection) {
-        val status = conn.responseCode
-        val host = conn.url.host
+        failOnError(conn.responseCode, conn.url.host) {
+            conn.errorStream?.bufferedReader()?.use { it.readText() }
+        }
+    }
+
+    private fun failOnError(status: Int, host: String, errorBody: () -> String?) {
         if (status in 200..299) {
             refusals.remove(host)
             return
@@ -358,7 +441,7 @@ class CameraClient(
             refusals[host] = Refusal(token, System.nanoTime() + REFUSED_WAIT_NS)
             throw CameraHttpException(401, "The camera has a new code")
         }
-        val message = conn.errorStream?.bufferedReader()?.use { it.readText() }
+        val message = errorBody()
             ?.let(MiniJson::parseObject)?.get("error") as? String
         throw CameraHttpException(status, message ?: "The camera answered with error $status")
     }

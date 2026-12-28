@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.SystemClock
 import android.util.Log
+import com.perch.cam.viewer.AlertNetwork
 import com.perch.cam.streaming.IceGathering
 import com.perch.cam.streaming.PeerFactory
 import com.perch.cam.streaming.PeerObserverAdapter
@@ -58,21 +59,37 @@ class ViewerTunnels private constructor(private val context: Context) : AwayRout
     private val absent = ConcurrentHashMap<String, AbsentCamera>()
     override val cameraBack = MutableSharedFlow<String>(extraBufferCapacity = 16)
 
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    internal val networks = AlertNetwork(runCatching { connectivity.activeNetwork }.getOrNull())
+
     init {
-        // On another network the waiting connections can be dead without a word.
         runCatching {
-            context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
-                object : ConnectivityManager.NetworkCallback() {
-                    override fun onAvailable(network: Network) = absent.values.forEach { it.socket.close() }
+            connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    networks.available(network)
+                    dropOldWaits()
                 }
-            )
+                override fun onLost(network: Network) {
+                    networks.lost(network)
+                    dropOldWaits()
+                }
+            })
+        }
+    }
+
+    private fun dropOldWaits() {
+        absent.forEach { (key, wait) ->
+            if (wait.generation != networks.generation && absent.remove(key, wait)) wait.socket.close()
         }
     }
 
     /** A new access code makes a new tunnel. */
     private fun key(camera: PairedCamera) = "${camera.id}|${camera.service}|${camera.token}"
 
-    private fun usable(camera: PairedCamera) = tunnels[key(camera)]?.takeIf { it.isUsable }
+    // Existing transfers can finish on the old tunnel. New requests rediscover the route.
+    private fun usable(camera: PairedCamera) = tunnels[key(camera)]?.takeIf {
+        it.generation == networks.generation && it.isUsable
+    }
 
     override fun port(camera: PairedCamera): Int? = usable(camera)?.port
 
@@ -83,16 +100,29 @@ class ViewerTunnels private constructor(private val context: Context) : AwayRout
         val key = key(camera)
         return locks.getOrPut(key) { Mutex() }.withLock {
             usable(camera)?.let { return@withLock it.port }
-            absent[key]?.let { it.askedAt = SystemClock.elapsedRealtime(); throw IOException("The camera is not connected to the service") }
-            val tunnel = ViewerTunnel(context, scope, service, AwayKeys(camera.token)) { gone -> tunnels.remove(key, gone) }
+            val generation = networks.generation
+            absent[key]?.takeIf { it.generation == generation }?.let { it.askedAt = SystemClock.elapsedRealtime(); throw IOException("The camera is not connected to the service") }
+            val tunnel = ViewerTunnel(context, scope, service, AwayKeys(camera.token), generation) { gone -> tunnels.remove(key, gone) }
             try {
                 tunnel.open()
+                if (generation != networks.generation) throw IOException("Network changed during connection")
             } catch (e: CameraAwayException) {
                 tunnel.close()
-                AbsentCamera(e.socket).also { absent[key] = it; scope.launch {
-                    val back = try { it.await() } finally { absent.remove(key, it) }
-                    if (back) cameraBack.tryEmit(camera.id)
-                } }
+                if (generation != networks.generation) {
+                    e.socket.close()
+                    throw e
+                }
+                val wait = AbsentCamera(e.socket, generation)
+                absent.put(key, wait)?.socket?.close()
+                // A network callback may have swept the map just before insertion.
+                if (generation != networks.generation) {
+                    if (absent.remove(key, wait)) wait.socket.close()
+                    throw e
+                }
+                scope.launch {
+                    val back = try { wait.await() } finally { absent.remove(key, wait) }
+                    if (back && generation == networks.generation) cameraBack.tryEmit(camera.id)
+                }
                 throw e
             } catch (e: Throwable) {
                 tunnel.close()
@@ -117,7 +147,7 @@ class ViewerTunnels private constructor(private val context: Context) : AwayRout
 private class CameraAwayException(val socket: ServiceSocket) : IOException("The camera is not connected to the service")
 
 /** Waits on one connection, which costs nothing, in place of asking the service every few seconds. */
-private class AbsentCamera(val socket: ServiceSocket) {
+private class AbsentCamera(val socket: ServiceSocket, val generation: Long) {
     @Volatile var askedAt = SystemClock.elapsedRealtime()
 
     /** True when the camera is back. False when the connection ended or no screen asks for the camera any more. */
@@ -151,6 +181,7 @@ private class ViewerTunnel(
     private val scope: CoroutineScope,
     private val service: String,
     private val keys: AwayKeys,
+    val generation: Long,
     private val onClosed: (ViewerTunnel) -> Unit
 ) : PeerObserverAdapter() {
 

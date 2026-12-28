@@ -242,3 +242,11 @@ Lint reported 0 errors and 88 warnings. Thirteen new tests exercise upload cance
 storage pressure, receipt failures, queue retries and settings changes.
 They use test files, an in-memory recording index and simulated Drive responses.
 A physical device, real account changes and Google Drive transfers remain unverified.
+
+## Perch 2.0 beta 9
+
+Android passed 317 JVM tests and 79 tests on the Android 15 PerchTest emulator.
+Lint reported 0 errors and 88 warnings. New loopback tests simulate changes to the default network.
+They cover silent status, proof, history, snapshot and event requests, route reset and missed event delivery.
+The Android test checks that the server observes the old event connection closing.
+Physical Wi-Fi to mobile transitions, live relay traffic and Android battery restrictions need field tests.
