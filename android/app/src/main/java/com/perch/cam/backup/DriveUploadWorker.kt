@@ -11,7 +11,8 @@ import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.UploadStatus
 import com.perch.cam.storage.RetentionManager
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -48,7 +49,7 @@ class DriveUploadWorker(
         }
 
         // A kill mid-upload leaves rows in UPLOADING forever; nothing else is uploading now.
-        recordingDao.resetStuckUploads()
+        RetentionManager.withUploadLock { recordingDao.resetStuckUploads() }
 
         val drive = DriveApiHelper(applicationContext)
         drive.initializeWithAccount(settings.googleDriveAccount)
@@ -61,6 +62,7 @@ class DriveUploadWorker(
             val latest = prefs.settingsFlow.value
             return latest.autoUpload && latest.googleDriveConnected &&
                 latest.googleDriveAccount == settings.googleDriveAccount &&
+                latest.cameraId == settings.cameraId && latest.cameraName == settings.cameraName &&
                 latest.driveKeepDays == settings.driveKeepDays && latest.driveMaxGb == settings.driveMaxGb
         }
 
@@ -69,53 +71,45 @@ class DriveUploadWorker(
         for (item in pending) {
             if (!current()) return Result.success()
             val file = JavaFile(item.filePath)
-            if (!item.localAvailable || !file.exists()) {
-                Log.w(tag, "Local file gone for ${item.fileName}; marking failed")
-                recordingDao.updateUploadStatus(item.id, UploadStatus.FAILED, null)
-                continue
-            }
-
-            recordingDao.updateUploadStatus(item.id, UploadStatus.UPLOADING, null)
             suspend fun send() = drive.uploadVideoFile(file, settings.cameraId, settings.cameraName,
                 item.fileSizeBytes, settings.driveMaxGb)
-            val outcome = try {
-                val first = send()
-                if (first is DriveResult.QuotaExceeded && first.payloadBytes != null &&
-                    clean(drive, settings, ::current, first.payloadBytes) && current()) send() else first
-            } catch (e: Exception) {
-                withContext(NonCancellable) {
-                    recordingDao.updateUploadStatus(item.id, UploadStatus.PENDING, null)
-                }
-                throw e
-            }
-            when (val result = outcome) {
+            val result = runUploadAttempt(
+                recordingDao, item, ::current,
+                send = {
+                    val first = send()
+                    if (first is DriveResult.QuotaExceeded && first.payloadBytes != null &&
+                        current() && clean(drive, settings, ::current, first.payloadBytes) && current()
+                    ) {
+                        currentCoroutineContext().ensureActive()
+                        send()
+                    } else first
+                },
+                acknowledge = { drive.acknowledge(file) }
+            )
+            if (!current()) return Result.success()
+            when (result) {
+                null -> continue
                 is DriveResult.Success -> {
-                    // The file is already in Drive: record that even if WorkManager cancels this
-                    // run right now, otherwise the same file would be uploaded again.
-                    withContext(NonCancellable) {
-                        recordingDao.updateUploadStatus(item.id, UploadStatus.UPLOADED, result.value)
-                        drive.acknowledge(file)
-                    }
-                    if (!current()) return Result.success()
                     status.recordHealthy()
+                    if (!current()) return Result.success()
                     BackupNotifier.cancel(applicationContext)
+                    if (!current()) return Result.success()
                     retention.enforce()
                 }
                 is DriveResult.AuthRequired -> {
                     // Retrying cannot succeed until the user signs in, so stop instead of looping.
-                    recordingDao.updateUploadStatus(item.id, UploadStatus.PENDING, null)
                     status.recordNeedsAuth()
+                    if (!current()) return Result.success()
                     BackupNotifier.notifySignInRequired(applicationContext)
                     return Result.success()
                 }
                 is DriveResult.QuotaExceeded -> {
-                    recordingDao.updateUploadStatus(item.id, UploadStatus.PENDING, null)
                     status.recordDriveFull()
+                    if (!current()) return Result.success()
                     BackupNotifier.notifyDriveFull(applicationContext)
                     return Result.success()
                 }
                 is DriveResult.Failed -> {
-                    recordingDao.updateUploadStatus(item.id, UploadStatus.PENDING, null)
                     status.recordError(result.message)
                     failure = result.message
                 }
@@ -126,8 +120,12 @@ class DriveUploadWorker(
         if (failure == null) {
             if (!clean(drive, settings, ::current)) failure = "Drive cleanup could not finish."
         }
+        if (!current()) return Result.success()
         failure?.let { status.recordError(it) }
-        (drive.fetchQuota() as? DriveResult.Success)?.let { status.recordQuota(it.value) }
+        if (!current()) return Result.success()
+        val quota = drive.fetchQuota()
+        if (!current()) return Result.success()
+        if (quota is DriveResult.Success) status.recordQuota(quota.value)
 
         return when {
             failure == null -> Result.success()
@@ -143,14 +141,18 @@ class DriveUploadWorker(
         current: () -> Boolean,
         payload: Long? = null
     ): Boolean {
+        currentCoroutineContext().ensureActive()
+        if (!current()) return false
         val days = settings.driveKeepDays
         val gb = settings.driveMaxGb
         val quota = if (payload == null) null else {
             val value = (drive.fetchQuota() as? DriveResult.Success)?.value
+            if (!current()) return false
             BackupStatusStore.get(applicationContext).recordQuota(value)
             value ?: return false
         }
         if (days == 0 && gb == 0) return payload == null
+        if (!current()) return false
         val clips = (drive.listClips() as? DriveResult.Success)?.value ?: return false
         val now = System.currentTimeMillis()
         val doomed = if (payload != null && quota != null) {

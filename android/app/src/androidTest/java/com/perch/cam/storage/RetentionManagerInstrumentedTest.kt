@@ -24,7 +24,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.util.concurrent.TimeUnit
 
-private class InMemoryRecordingDao : RecordingDao {
+internal class InMemoryRecordingDao : RecordingDao {
     val rows = MutableStateFlow<List<RecordingItem>>(emptyList())
     private var nextId = 1L
 

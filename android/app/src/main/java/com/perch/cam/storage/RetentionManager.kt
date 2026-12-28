@@ -6,6 +6,7 @@ import com.perch.cam.data.RecordingDao
 import com.perch.cam.data.RecordingItem
 import com.perch.cam.data.UploadStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -27,6 +28,10 @@ class RetentionManager(
         // One lock for every instance: the service, each finished segment and the upload worker
         // all create their own RetentionManager and must not act on stale snapshots in parallel.
         private val mutex = Mutex()
+
+        /** Serialize upload state changes with eviction. Keep Drive calls outside this block. */
+        internal suspend fun <T> withUploadLock(change: suspend () -> T): T =
+            withContext(NonCancellable) { mutex.withLock { change() } }
 
         /** Persist this before the Drive request. A killed worker cannot leave a stale
          * UPLOADED flag authorizing local delete-after-upload. Never hold the lock over I/O to Drive. */

@@ -234,3 +234,11 @@ against a reference scan. API tests simulate 20,001 clips, equal start times and
 They verify that the same event opens the same clip on both short and long pages.
 The database still limits a single timestamp to 20,000 simultaneous matches.
 No real camera or large physical database was used.
+
+## Perch 2.0 beta 8
+
+Android passed 306 JVM tests and 78 tests on the Android 15 PerchTest emulator.
+Lint reported 0 errors and 88 warnings. Thirteen new tests exercise upload cancellation,
+storage pressure, receipt failures, queue retries and settings changes.
+They use test files, an in-memory recording index and simulated Drive responses.
+A physical device, real account changes and Google Drive transfers remain unverified.
