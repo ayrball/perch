@@ -1,8 +1,28 @@
-# Perch 2.0 beta 11
+# Perch 2.0 beta 12
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Camera recovery and remote control
+
+Use the owner pairing code on your viewer. Open the live picture, then choose **More**.
+Select **Camera > Restart** to reopen the camera. This can interrupt the picture for a few seconds.
+The restart does not reboot the phone. The camera app must still be running and reachable.
+Perch cannot unlock the phone, grant Android permissions or operate other apps.
+
+Open **Camera health** in the viewer settings to check automatic restart attempts.
+The count starts over when the camera service starts. Manual restarts do not count.
+Check the live picture and the next clip to confirm recovery.
+
+Every 5 seconds, Perch checks whether frame timestamps and recording time advance.
+After more than 15 seconds without progress, it tries to reopen the camera.
+It allows 120 seconds when Android reports a busy camera.
+Repeated recording or camera failures delay attempts by 30, 60, then 120 seconds.
+If only live frames stall, the delay increases from 1 minute to 15 minutes.
+Pausing recording keeps live recovery active. Perch respects the pause after reopening.
+A static scene with advancing timestamps does not trigger recovery.
+Android must keep the camera service running for these checks to work.
 
 ## Private alerts
 

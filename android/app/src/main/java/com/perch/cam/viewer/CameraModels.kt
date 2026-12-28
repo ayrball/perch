@@ -39,7 +39,9 @@ data class CameraStatus(
     val backupState: String = "",
     val backupQueue: Int = 0,
     val lastClip: Long? = null,
-    val service: String? = null
+    val service: String? = null,
+    val autoRestarts: Int = 0,
+    val lastAutoRestart: String? = null
 ) {
     companion object {
         fun from(m: Map<String, Any?>): CameraStatus? {
@@ -82,6 +84,8 @@ data class CameraStatus(
                 backupState = backup?.get("issue") as? String ?: if (backup?.get("state") == "connected" && backup["autoUpload"] == false) "off" else (backup?.get("state") as? String).orEmpty(),
                 backupQueue = (backup?.get("pending") as? Number)?.toInt() ?: 0,
                 lastClip = (m["lastClipAt"] as? Number)?.toLong(),
+                autoRestarts = (m["autoRestarts"] as? Number)?.toInt() ?: 0,
+                lastAutoRestart = m["lastAutoRestart"] as? String,
                 service = ServiceAddress.clean(m["service"] as? String)
             )
         }

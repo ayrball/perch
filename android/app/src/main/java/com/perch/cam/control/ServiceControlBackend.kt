@@ -111,6 +111,8 @@ class ServiceControlBackend(
             inCall = whep.callCount.value > 0,
             speaking = greeter.speaking.value,
             throttled = engine.isThermalThrottled,
+            autoRestarts = engine.autoRestarts,
+            lastAutoRestart = engine.lastAutoRestart,
             sirenActive = siren.active.value,
             battery = BatteryInfo(bat.levelPercentage, bat.isPluggedIn, bat.temperatureCelsius),
             storage = StorageInfo(

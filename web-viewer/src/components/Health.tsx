@@ -2,6 +2,12 @@ import type { ReactNode } from 'react'
 import { accessOf, type LinkedCamera } from '../hooks/useCameraLinks'
 import { formatBytes, formatTime } from '../lib/format'
 
+const restartReasons = {
+  camera_closed: 'camera closed',
+  frames_stalled: 'video frames stopped',
+  recording_stalled: 'recording stalled',
+}
+
 const connectionText = {
   connecting: 'Connecting',
   offline: 'Offline · retrying',
@@ -59,6 +65,14 @@ export function Health({ links, bar, onOpen, onManage }: Props) {
                   <dl>
                     <dt>Recording</dt>
                     <dd>{status.paused ? 'Paused' : status.recording ? 'Recording' : 'Standby'} · {status.videoQuality}</dd>
+                    {status.autoRestarts != null && status.autoRestarts > 0 && (
+                      <>
+                        <dt title="Attempts since the camera service started">Auto restarts</dt>
+                        <dd>{status.autoRestarts} {status.autoRestarts === 1 ? 'attempt' : 'attempts'}
+                          {status.lastAutoRestart && ' · Last: ' + restartReasons[status.lastAutoRestart]}
+                        </dd>
+                      </>
+                    )}
                     <dt>Battery</dt>
                     <dd>{battery?.percent == null ? 'Unknown' : battery.percent + '%'}
                       {battery?.charging && ' · charging'}

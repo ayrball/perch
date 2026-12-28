@@ -267,3 +267,10 @@ Two local video connections received frames. After revocation, only the other vi
 A separate owner call kept receiving audio packets when the camera removed all family permissions.
 The emulator used silent audio. These tests do not measure sound quality or delivery over mobile networks.
 Server tests cover revoked and retained alert streams, pending handoffs, clip permissions and shutdown.
+
+## Perch 2.0 beta 12
+
+Android passed 342 JVM tests and 93 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 89 warnings and 4 hints. The web viewer passed 288 tests and built successfully.
+Thirteen unit tests simulate camera progress, repeated timestamps, paused recording, storage waits and retry limits.
+Owner and family status tests cover restart visibility. Real camera freezes and Android retry cancellation need field tests.

@@ -83,6 +83,9 @@ export interface Status {
   timestamp: number
   recording: boolean
   recordingSeconds: number
+  /** Automatic restart attempts since the camera service started. */
+  autoRestarts?: number
+  lastAutoRestart?: 'camera_closed' | 'frames_stalled' | 'recording_stalled' | null
   segmentMinutes: number
   motion: boolean
   people: number
@@ -307,6 +310,7 @@ function normalizeBackup(value: unknown): BackupInfo | null {
 export function normalizeStatus(raw: unknown): Status {
   if (!isRecord(raw)) throw new TypeError('Status is not an object.')
   const objects = normalizeObjects(raw.objects)
+  const { autoRestarts, lastAutoRestart } = raw
   return {
     ...(raw.access === 'live' || raw.access === 'clips' ? { access: raw.access } : {}),
     deviceName: stringOr(raw.deviceName, 'Phone'),
@@ -320,6 +324,13 @@ export function normalizeStatus(raw: unknown): Status {
     timestamp: numberOr(raw.timestamp, 0),
     recording: raw.recording === true,
     recordingSeconds: numberOr(raw.recordingSeconds, 0),
+    ...(typeof autoRestarts === 'number' && Number.isSafeInteger(autoRestarts) && autoRestarts >= 0
+      ? { autoRestarts }
+      : {}),
+    ...(lastAutoRestart === undefined ? {} : {
+      lastAutoRestart: lastAutoRestart === 'camera_closed' || lastAutoRestart === 'frames_stalled'
+        || lastAutoRestart === 'recording_stalled' ? lastAutoRestart : null,
+    }),
     segmentMinutes: numberOr(raw.segmentMinutes, 0),
     motion: raw.motion === true,
     people: numberOr(raw.people, objects.filter(({ kind }) => kind === 'person').length),

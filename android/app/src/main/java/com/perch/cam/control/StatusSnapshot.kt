@@ -63,7 +63,9 @@ data class StatusSnapshot(
     val storage: StorageInfo,
     val backup: BackupInfo,
     /** Where viewers on other networks find this phone; null when it is only for home. */
-    val service: String?
+    val service: String?,
+    val autoRestarts: Int = 0,
+    val lastAutoRestart: String? = null
 ) {
     fun toJsonMap(): Map<String, Any?> = linkedMapOf(
         "deviceName" to deviceName,
@@ -124,6 +126,8 @@ data class StatusSnapshot(
             "issue" to backup.issue,
             "quotaTotalBytes" to backup.quotaTotalBytes
         ),
+        "autoRestarts" to autoRestarts,
+        "lastAutoRestart" to lastAutoRestart,
         "service" to service
     )
 }

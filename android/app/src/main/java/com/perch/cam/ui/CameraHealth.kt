@@ -25,6 +25,18 @@ import java.text.DateFormat
 import java.util.Date
 import kotlin.math.roundToInt
 
+internal fun CameraStatus.restartNote(): String? {
+    if (access != "owner" || autoRestarts <= 0) return null
+    val reason = when (lastAutoRestart) {
+        "camera_closed" -> "the camera closed"
+        "frames_stalled" -> "video frames stopped arriving"
+        "recording_stalled" -> "recording stopped progressing"
+        else -> "unknown"
+    }
+    val attempts = if (autoRestarts == 1) "attempt" else "attempts"
+    return "$autoRestarts automatic restart $attempts since the service started. Last trigger: $reason."
+}
+
 @Composable
 internal fun CameraHealth(s: CameraStatus, remote: Boolean) {
     GroupTitle("Camera health")
@@ -34,6 +46,7 @@ internal fun CameraHealth(s: CameraStatus, remote: Boolean) {
         !s.recording -> "Waiting for video"
         else -> s.quality
     })
+    s.restartNote()?.let { Note(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
     s.lastClip?.takeIf { it > 0 }?.let {
         ValueRow("Last clip", DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it)))
     }

@@ -335,6 +335,20 @@ describe('event stream', () => {
 })
 
 describe('normalizeStatus', () => {
+  it.each([-1, 1.5, '2', true, null, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1])(
+    'ignores an invalid automatic restart count of %s',
+    autoRestarts => {
+      expect(normalizeStatus({ autoRestarts }).autoRestarts).toBeUndefined()
+    }
+  )
+
+  it('keeps zero and null and drops unknown restart reasons', () => {
+    expect(normalizeStatus({ autoRestarts: 0, lastAutoRestart: null }))
+      .toMatchObject({ autoRestarts: 0, lastAutoRestart: null })
+    expect(normalizeStatus({ autoRestarts: 2, lastAutoRestart: 'future_code' }))
+      .toMatchObject({ autoRestarts: 2, lastAutoRestart: null })
+  })
+
   it('passes a complete status through unchanged', () => {
     const status = makeStatus()
 

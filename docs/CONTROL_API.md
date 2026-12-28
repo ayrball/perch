@@ -89,6 +89,8 @@ The only request without a token. The answer `{"cameraId": "…", "proof": "<64 
 - `people`: how many people are in view now. `objects`: everything recognised now; `kind` is `person`, `pet` or `vehicle`, with the top-left corner and size as fractions (0–1) of the upright video frame.
 - `videoQuality`: what is recorded now. It is lower than the setting when the phone cannot do that quality together with the live view, or is hot. `supportedQualities`: what the camera says it can do.
 - `paused`: somebody paused recording. The live view goes on.
+- Owner status includes `autoRestarts`, the number of automatic camera restart attempts since service start.
+- `lastAutoRestart` is `null`, `camera_closed`, `frames_stalled` or `recording_stalled`. Older cameras and family responses omit both fields. An attempt does not confirm recovery.
 - `night`: it is dark and the camera works with its night settings.
 - `limits`: the range for `zoom` and `exposure` (`POST /api/camera`), and whether this camera has a `light`. `minExposure` = `maxExposure` means exposure cannot be changed.
 - `canHear`: live sound is available. `inCall`: a viewer listens or talks now. `speaking`: the phone says a message now.
