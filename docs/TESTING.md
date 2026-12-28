@@ -43,7 +43,7 @@ Note: Gradle's own `connectedDebugAndroidTest` **uninstalls the app from the dev
 | Viewer alerts | What each choice shows, one alert per visit, what is caught up after a pause |
 | Detection scheduling | An empty room gets ~8 motion checks/s and one scan every 2 s; motion or a person restores full-rate scanning for 5 s; a hot phone does less |
 | Boot and downtime | Every combination of boot action, settings, camera permission and Android version; when a gap counts as downtime |
-| Storage budget | The free-space margin scales with quality and segment length (a 30-minute 4K segment needs > 5 GB) |
+| Storage budget | The free-space margin scales with quality and segment length (4K has a 60-second cap, while 30 minutes of 1440p needs over 3 GiB with headroom) |
 | Misc | Thermal hysteresis, JSON reader/writer, byte formatting, token generation, Basic/Bearer stream credentials |
 
 ### Android on-device tests
@@ -209,3 +209,11 @@ database resets, empty history, repeated events and clock differences.
 A loopback test uses the real HTTP server and viewer client with a simulated camera clock.
 It checks the first connection and a reconnect, with one status request per stream.
 Lint reported 0 errors and 88 warnings. Physical notification delivery under Android battery restrictions remains unverified.
+
+## Perch 2.0 beta 5
+
+Android passed 281 JVM tests and 65 tests on the Android 15 PerchTest emulator.
+Lint reported 0 errors and 88 warnings. The storage tests cover 96 quality and duration combinations,
+10,000 indexed clips, incorrect file sizes, insufficient space and camera fallback.
+The emulator used simulated free space and real files, including sparse files for size limits.
+Tests check the duration limit passed to CameraX. Real 4K rollover under load remains unverified.

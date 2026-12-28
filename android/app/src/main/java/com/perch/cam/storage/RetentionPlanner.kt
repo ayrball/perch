@@ -30,20 +30,19 @@ object RetentionPlanner {
             candidates.filterTo(toDelete) { it.uploadStatus == UploadStatus.UPLOADED }
         }
 
-        fun bytesToFree(): Long {
-            val used = candidates.filter { it !in toDelete }.sumOf { it.fileSizeBytes }
-            val freedSoFar = toDelete.sumOf { it.fileSizeBytes }
-            val overLimit = used - policy.limitBytes
-            val underFree = policy.minFreeBytes - (freeBytes + freedSoFar)
-            return maxOf(overLimit, underFree, 0L)
-        }
+        // Every removed byte counts toward both targets. Avoid rescanning all clips per eviction.
+        val target = maxOf(
+            candidates.sumOf { it.fileSizeBytes } - policy.limitBytes,
+            policy.minFreeBytes - freeBytes
+        )
+        var freed = toDelete.sumOf { it.fileSizeBytes }
 
         val evictionOrder = candidates.filter { it.uploadStatus == UploadStatus.UPLOADED } +
             candidates.filter { it.uploadStatus == UploadStatus.FAILED || it.uploadStatus == UploadStatus.PENDING }
 
         for (item in evictionOrder) {
-            if (bytesToFree() <= 0L) break
-            toDelete.add(item)
+            if (freed >= target) break
+            if (toDelete.add(item)) freed += item.fileSizeBytes
         }
         return toDelete.toList()
     }

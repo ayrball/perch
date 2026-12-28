@@ -8,7 +8,6 @@ import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.RecordingItem
 import com.perch.cam.data.UploadStatus
 import com.perch.cam.storage.RetentionManager
-import com.perch.cam.storage.StorageBudget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -107,12 +106,7 @@ class SegmentedRecorder(
 
     fun freeBytes(): Long = recordingDir.usableSpace
 
-    /** Space a new segment needs before it may start, for the current quality and length. */
-    fun requiredFreeBytes(): Long {
-        val s = PerchPreferences(context).settingsFlow.value
-        return StorageBudget.requiredFreeBytes(s.videoQuality, s.segmentDurationMinutes)
-    }
-
     /** Runs retention now and reports whether there is room for the next segment. */
-    suspend fun makeRoomForNextSegment(): Boolean = retention.ensureFreeSpace(requiredFreeBytes())
+    suspend fun makeRoomForNextSegment(requiredBytes: Long): Boolean =
+        retention.ensureFreeSpace(requiredBytes)
 }

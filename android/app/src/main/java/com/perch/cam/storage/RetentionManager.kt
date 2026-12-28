@@ -43,19 +43,31 @@ class RetentionManager(
 
     data class Result(val deletedFiles: Int, val freedBytes: Long)
 
-    suspend fun enforce(): Result = mutex.withLock {
+    suspend fun enforce(requiredBytes: Long = StorageBudget.FLOOR_BYTES): Result = mutex.withLock {
         withContext(Dispatchers.IO) {
             val settings = preferences.settingsFlow.value
             val policy = RetentionPolicy(
                 limitBytes = settings.maxStorageGb.coerceAtLeast(1) * BYTES_PER_GB,
-                minFreeBytes = StorageBudget.requiredFreeBytes(settings.videoQuality, settings.segmentDurationMinutes),
+                minFreeBytes = maxOf(StorageBudget.FLOOR_BYTES, requiredBytes),
                 deleteAfterUpload = settings.deleteAfterUpload && settings.googleDriveConnected
             )
 
             reconcileMissingFiles()
 
-            val local = recordingDao.getLocalRecordings()
-            val victims = RetentionPlanner.plan(local, recordingDir.usableSpace, policy)
+            val free = recordingDir.usableSpace
+            val indexed = recordingDao.getLocalRecordings()
+            // Under pressure plan with real lengths, including later candidates if an early
+            // file was truncated. Ordinary background passes can use the cheaper index.
+            val underPressure = free < policy.minFreeBytes || indexed.sumOf { it.fileSizeBytes } > policy.limitBytes
+            val local = if (!underPressure) indexed else indexed.map {
+                it.copy(fileSizeBytes = File(it.filePath).length())
+            }
+            val planned = RetentionPlanner.plan(local, free, policy)
+            // Do not sacrifice the only copies for a reservation that cannot succeed.
+            val victims = if (planned.sumOf { it.fileSizeBytes } < policy.minFreeBytes - free) {
+                // The owner's size cap and delete-after-upload rule still apply.
+                RetentionPlanner.plan(local, free, policy.copy(minFreeBytes = 0))
+            } else planned
 
             var deleted = 0
             var freed = 0L
@@ -91,7 +103,7 @@ class RetentionManager(
 
     /** Frees space if needed and reports whether [requiredBytes] are now free. */
     suspend fun ensureFreeSpace(requiredBytes: Long): Boolean {
-        enforce()
+        enforce(requiredBytes)
         return recordingDir.usableSpace >= requiredBytes
     }
 

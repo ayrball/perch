@@ -62,6 +62,7 @@ import com.perch.cam.detection.ObjectTracker
 import com.perch.cam.detection.PowerProfile
 import com.perch.cam.detection.RegionPicker
 import com.perch.cam.detection.Zones
+import com.perch.cam.storage.StorageBudget
 import com.perch.cam.streaming.FrameSink
 import com.perch.cam.streaming.StreamState
 import com.perch.cam.util.PermissionHelper
@@ -81,6 +82,12 @@ import java.time.LocalTime
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+
+// CameraX must enforce the limit even if Status events stall.
+internal fun recordingOptions(file: File, seconds: Long): FileOutputOptions =
+    FileOutputOptions.Builder(file)
+        .setDurationLimitMillis(seconds * 1000L)
+        .build()
 
 data class CameraEngineState(
     val isInitialized: Boolean = false,
@@ -801,21 +808,24 @@ class CameraEngine(
         lastRecordingEventMs = SystemClock.elapsedRealtime()
 
         // Never start a segment that cannot fit: free space first, and wait if that is impossible.
-        val required = segmentedRecorder.requiredFreeBytes()
-        if (segmentedRecorder.freeBytes() < required) {
-            makeRoomThenRecord(required)
+        val settings = preferences.settingsFlow.value
+        val plan = StorageBudget.segmentPlan(
+            requested = settings.videoQuality,
+            bound = _engineState.value.actualQuality ?: return,
+            minutes = settings.segmentDurationMinutes
+        )
+        if (segmentedRecorder.freeBytes() < plan.requiredFreeBytes) {
+            makeRoomThenRecord(plan.requiredFreeBytes)
             return
         }
-        val settings = preferences.settingsFlow.value
         val enableAudio = settings.recordAudio && PermissionHelper.hasAudioPermission(context)
-        val segmentMaxSeconds = effectiveQuality().maxSegmentSeconds(settings.segmentDurationMinutes)
 
         val nextFile = segmentedRecorder.createNextRecordingFile()
         val segment = Segment(nextFile, System.currentTimeMillis())
         currentSegment = segment
         _engineState.update { it.copy(isSavingClip = ClipPolicy.effectiveMode(settings) == RecordMode.CONTINUOUS) }
 
-        val outputOptions = FileOutputOptions.Builder(nextFile).build()
+        val outputOptions = recordingOptions(nextFile, plan.durationSeconds)
         var pendingRecording = capture.output.prepareRecording(context, outputOptions)
         if (enableAudio) {
             pendingRecording = pendingRecording.withAudioEnabled()
@@ -837,7 +847,7 @@ class CameraEngine(
                     val mode = ClipPolicy.effectiveMode(preferences.settingsFlow.value)
                     val now = System.currentTimeMillis()
                     if (isContinuousRecordingActive &&
-                        ClipPolicy.shouldRollOver(mode, segment, durationSeconds, segmentMaxSeconds, now)
+                        ClipPolicy.shouldRollOver(mode, segment, durationSeconds, plan.durationSeconds, now)
                     ) {
                         Log.d(tag, "Segment ends after $durationSeconds s (activity=${segment.hadActivity})")
                         try {
@@ -850,16 +860,17 @@ class CameraEngine(
                 is VideoRecordEvent.Finalize -> {
                     val durationSec = (System.currentTimeMillis() - segment.startedAtMs) / 1000L
                     segment.durationSeconds = durationSec
-                    if (event.hasError()) Log.e(tag, "Video recording ended with error ${event.error}")
+                    val failed = event.hasError() && event.error != VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED
+                    if (failed) Log.e(tag, "Video recording ended with error ${event.error}")
                     if (event.error == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE) {
                         // The next start checks space and frees it, or waits and raises an alert.
                         Log.w(tag, "Segment ${nextFile.name} stopped: storage full")
                     }
                     // Errors such as SOURCE_INACTIVE (camera re-bound or taken by another app)
                     // still leave a playable file; onSegmentCompleted skips empty/missing ones.
-                    Log.d(tag, "Recording segment finalized: ${nextFile.name} ($durationSec s, error=${event.hasError()})")
+                    Log.d(tag, "Recording segment finalized: ${nextFile.name} ($durationSec s, error=$failed)")
                     keepOrDiscard(segment)
-                    val failedFast = event.hasError() && durationSec < MIN_HEALTHY_SEGMENT_SECONDS
+                    val failedFast = failed && durationSec < MIN_HEALTHY_SEGMENT_SECONDS
 
                     // Only clear activeRecording if it hasn't been superseded
                     if (activeRecording == recordingHandle) {
@@ -924,7 +935,7 @@ class CameraEngine(
         makingRoom = true
         coroutineScope.launch {
             val ok = try {
-                segmentedRecorder.makeRoomForNextSegment()
+                segmentedRecorder.makeRoomForNextSegment(required)
             } catch (e: Exception) {
                 Log.e(tag, "Freeing space failed", e)
                 false

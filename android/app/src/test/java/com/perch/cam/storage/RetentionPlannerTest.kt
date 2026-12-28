@@ -27,6 +27,17 @@ class RetentionPlannerTest {
     private fun ids(items: List<RecordingItem>) = items.map { it.id }
 
     @Test
+    fun largeHistoryCountsEachUploadedFileOnceAcrossBothLimits() {
+        val items = (1L..10_000L).map {
+            rec(it, 1, if (it % 2L == 0L) UploadStatus.UPLOADED else UploadStatus.PENDING)
+        }
+        val plan = RetentionPlanner.plan(items, 0L, policy(4_500, deleteAfterUpload = true, minFreeMb = 6_000))
+        assertEquals(6_000, plan.size)
+        assertEquals((2L..10_000L step 2).toList(), ids(plan.take(5_000)))
+        assertEquals((1L..1_999L step 2).toList(), ids(plan.drop(5_000)))
+    }
+
+    @Test
     fun underLimitDeletesNothing() {
         val items = listOf(rec(1, 100, UploadStatus.PENDING), rec(2, 100, UploadStatus.UPLOADED))
         assertTrue(RetentionPlanner.plan(items, freeBytes = 10_000 * mb, policy = policy(500)).isEmpty())

@@ -2,11 +2,13 @@ package com.perch.cam.storage
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.perch.cam.camera.recordingOptions
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.RecordingDao
 import com.perch.cam.data.RecordingItem
 import com.perch.cam.data.UploadStatus
+import com.perch.cam.data.VideoQuality
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
@@ -19,6 +21,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.concurrent.TimeUnit
 
 private class InMemoryRecordingDao : RecordingDao {
@@ -120,6 +123,81 @@ class RetentionManagerInstrumentedTest {
     }
 
     @Test
+    fun cameraXHasItsOwnTimeLimitEvenWithoutStatusCallbacks() {
+        val file = File(dir, "next.mp4")
+        val fallback = StorageBudget.segmentPlan(VideoQuality.UHD, VideoQuality.FHD, 30)
+        assertEquals(60_000L, recordingOptions(file, fallback.durationSeconds).durationLimitMillis)
+        val regular = StorageBudget.segmentPlan(VideoQuality.QHD, VideoQuality.QHD, 30)
+        assertEquals(1_800_000L, recordingOptions(file, regular.durationSeconds).durationLimitMillis)
+    }
+
+    @Test
+    fun capped4KFileFitsWithoutDeletingTheLastUnbackedClip() = runBlocking {
+        settings { it.copy(videoQuality = VideoQuality.UHD, segmentDurationMinutes = 30,
+            maxStorageGb = 8, deleteAfterUpload = false) }
+        val pending = recording("not-yet-backed-up.mp4", UploadStatus.PENDING)
+        val volume = object : File(dir.absolutePath) {
+            override fun getUsableSpace() = gb
+        }
+        val limited = RetentionManager(dao, prefs, volume)
+        assertTrue(limited.ensureFreeSpace(StorageBudget.requiredFreeBytes(VideoQuality.UHD, 30)))
+        assertTrue(File(pending.filePath).exists())
+        assertTrue(dao.get(pending.id).localAvailable)
+    }
+
+    @Test
+    fun impossibleReservationPreservesFootageEvenWithStaleIndexedSizes() = runBlocking {
+        settings { it.copy(maxStorageGb = 8, deleteAfterUpload = false) }
+        val pending = recording("only-local.mp4", UploadStatus.PENDING, sizeMb = 600)
+        val volume = object : File(dir.absolutePath) {
+            override fun getUsableSpace() = 2 * gb
+        }
+        val limited = RetentionManager(dao, prefs, volume)
+        assertFalse(limited.ensureFreeSpace(StorageBudget.requiredFreeBytes(VideoQuality.QHD, 30)))
+        assertTrue(File(pending.filePath).exists())
+        // Index suggests 600 MiB can be reclaimed, but the fixture contains just five bytes.
+        assertFalse(limited.ensureFreeSpace(2 * gb + mb))
+        assertTrue(dao.get(pending.id).localAvailable)
+        assertTrue(File(pending.filePath).exists())
+    }
+
+    @Test
+    fun countsLaterUploadedFilesWhenTheFirstWasTruncated() = runBlocking {
+        settings { it.copy(maxStorageGb = 8, deleteAfterUpload = false) }
+        val first = recording("truncated.mp4", UploadStatus.UPLOADED, createdAt = now - 100)
+        val second = recording("later.mp4", UploadStatus.UPLOADED)
+        val pending = recording("pending.mp4", UploadStatus.PENDING, createdAt = now - 200)
+        val volume = object : File(dir.absolutePath) {
+            override fun getUsableSpace() = 2 * gb - File(first.filePath).length() - File(second.filePath).length()
+        }
+        assertTrue(RetentionManager(dao, prefs, volume).ensureFreeSpace(2 * gb))
+        assertFalse(File(first.filePath).exists())
+        assertFalse(File(second.filePath).exists())
+        assertTrue(File(pending.filePath).exists())
+    }
+
+    @Test
+    fun cleanupWaitsForTheRecorderToChooseItsActualFileSize() = runBlocking {
+        settings { it.copy(videoQuality = VideoQuality.QHD, segmentDurationMinutes = 30,
+            maxStorageGb = 8, deleteAfterUpload = false) }
+        val pending = recording("only-copy.mp4", UploadStatus.PENDING, sizeMb = 600)
+        val uploaded = recording("backed-up.mp4", UploadStatus.UPLOADED, sizeMb = 600)
+        val target = StorageBudget.requiredFreeBytes(VideoQuality.QHD, 30)
+        // Model available space without filling the emulator disk. Files and deletions are real.
+        val volume = object : File(dir.absolutePath) {
+            override fun getUsableSpace() = target - File(uploaded.filePath).length()
+        }
+        val limited = RetentionManager(dao, prefs, volume)
+        assertEquals(0, limited.enforce().deletedFiles)
+        assertTrue(limited.ensureFreeSpace(StorageBudget.requiredFreeBytes(VideoQuality.HD, 30)))
+        assertTrue(File(uploaded.filePath).exists())
+        settings { it.copy(videoQuality = VideoQuality.HD) }
+        assertTrue(limited.ensureFreeSpace(StorageBudget.requiredFreeBytes(VideoQuality.QHD, 30)))
+        assertFalse(File(uploaded.filePath).exists())
+        assertTrue(File(pending.filePath).exists())
+    }
+
+    @Test
     fun deletesUploadedCopiesOnlyWhenDriveIsConnectedAndTheOptionIsOn() = runBlocking {
         settings { it.copy(googleDriveConnected = true, googleDriveAccount = "a@b.c", deleteAfterUpload = true, maxStorageGb = 8) }
         val uploaded = recording("up.mp4", UploadStatus.UPLOADED)
@@ -143,12 +221,29 @@ class RetentionManagerInstrumentedTest {
         assertTrue(File(uploaded.filePath).exists())
     }
 
+    // Give cap tests their declared logical lengths without writing gigabytes of data.
+    private fun RecordingItem.withSparseLength() = apply {
+        RandomAccessFile(filePath, "rw").use { it.setLength(fileSizeBytes) }
+    }
+
+    @Test
+    fun staleSizeAloneCannotEvictTheOnlyCopyUnderTheLocalCap() = runBlocking {
+        settings { it.copy(maxStorageGb = 1, deleteAfterUpload = false) }
+        val pending = recording("short.mp4", UploadStatus.PENDING, sizeMb = 2_000)
+        val volume = object : File(dir.absolutePath) {
+            override fun getUsableSpace() = 4 * gb
+        }
+        assertEquals(0, RetentionManager(dao, prefs, volume).enforce().deletedFiles)
+        assertTrue(File(pending.filePath).exists())
+        assertTrue(dao.get(pending.id).localAvailable)
+    }
+
     @Test
     fun overTheCapTheOldestFootageGoesFirstAndTheNewestSurvives() = runBlocking {
         settings { it.copy(googleDriveConnected = false, googleDriveAccount = "", maxStorageGb = 1) }
-        val a = recording("a.mp4", UploadStatus.PENDING, sizeMb = 600, createdAt = now - 3000)
-        val b = recording("b.mp4", UploadStatus.PENDING, sizeMb = 600, createdAt = now - 2000)
-        val c = recording("c.mp4", UploadStatus.PENDING, sizeMb = 600, createdAt = now - 1000)
+        val a = recording("a.mp4", UploadStatus.PENDING, sizeMb = 600, createdAt = now - 3000).withSparseLength()
+        val b = recording("b.mp4", UploadStatus.PENDING, sizeMb = 600, createdAt = now - 2000).withSparseLength()
+        val c = recording("c.mp4", UploadStatus.PENDING, sizeMb = 600, createdAt = now - 1000).withSparseLength()
 
         val result = manager.enforce()
 
@@ -162,7 +257,7 @@ class RetentionManagerInstrumentedTest {
     @Test
     fun neverDeletesARecordingThatIsUploadingRightNow() = runBlocking {
         settings { it.copy(googleDriveConnected = false, googleDriveAccount = "", maxStorageGb = 1) }
-        val uploading = recording("u.mp4", UploadStatus.UPLOADING, sizeMb = 2000)
+        val uploading = recording("u.mp4", UploadStatus.UPLOADING, sizeMb = 2000).withSparseLength()
 
         manager.enforce()
 
@@ -251,8 +346,8 @@ class RetentionManagerInstrumentedTest {
     @Test
     fun runningTwiceIsHarmless() = runBlocking {
         settings { it.copy(googleDriveConnected = false, googleDriveAccount = "", maxStorageGb = 1) }
-        recording("a.mp4", UploadStatus.PENDING, sizeMb = 900, createdAt = now - 2)
-        recording("b.mp4", UploadStatus.PENDING, sizeMb = 900, createdAt = now - 1)
+        recording("a.mp4", UploadStatus.PENDING, sizeMb = 900, createdAt = now - 2).withSparseLength()
+        recording("b.mp4", UploadStatus.PENDING, sizeMb = 900, createdAt = now - 1).withSparseLength()
 
         val first = manager.enforce()
         val second = manager.enforce()

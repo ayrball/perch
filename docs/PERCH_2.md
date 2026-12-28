@@ -1,12 +1,19 @@
-# Perch 2.0 beta 4
+# Perch 2.0 beta 5
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
 
+## Space for recordings
+
+The camera checks the space for the next file using the selected encoder and the clip length limit.
+A 4K recording rolls over every 60 seconds or sooner. Selecting 30 minutes no longer reserves space for 30 minutes of 4K.
+Keep at least 1 GiB free. Longer 1440p or 1080p recordings can need more.
+Perch can still remove older local clips when space runs low or the storage limit applies.
+
 ## Alerts after reconnecting
 
-Install beta 4 on the viewer phone. After reconnecting, Perch checks the last six hours using the camera's clock.
+Install beta 5 on the viewer phone. After reconnecting, Perch checks the last six hours using the camera's clock.
 It shows the latest matching event and a count of other missed alerts. It skips old history on first pairing.
 If the first history request fails, the viewer retains the start time while that camera watcher keeps running.
 A cancelled or failed notification can be retried on the next connection. Android notification settings still control delivery.
