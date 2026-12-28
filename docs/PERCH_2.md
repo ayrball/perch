@@ -1,4 +1,4 @@
-# Perch 2.0 beta 15
+# Perch 2.0 beta 16
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
@@ -6,7 +6,7 @@ Android can refuse an older APK after an upgrade. Uninstalling removes local rec
 
 ## Browse saved recordings
 
-Install beta 15 on the camera phone. Use your owner code on the Android viewer or the bundled web viewer.
+Install beta 16 on the camera phone. Use your owner code on the Android viewer or the bundled web viewer.
 For the web viewer, open the camera phone's local page on your trusted network.
 The browser holds a video in memory. Use the Android viewer for clips over 300 MiB.
 Updating the phone does not update a separately hosted viewer.
@@ -55,6 +55,11 @@ Tap the alert and unlock the viewer to check your cameras.
 The setting applies to this viewer phone. It cannot recall prior alerts from Android notification history or another device.
 
 ## Interrupted backups
+
+**Only on Wi-Fi** uses Android's unmetered network setting. A metered Wi-Fi connection also pauses backup.
+Perch checks the current setting even for jobs queued before you changed it.
+A request already in progress may finish. Perch checks again before sending the next part.
+An interrupted clip stays pending for a later backup run. The next attempt may restart the file.
 
 Install this update on the camera phone. Local cleanup now checks whether an upload has claimed each clip.
 If Android cancels an upload, Perch returns the clip to the queue for a later attempt.

@@ -302,3 +302,13 @@ clip expiry, Drive links, navigation, settings and the 300 MiB video limit.
 The test environment simulates video playback and does not implement window focus.
 All six bundled viewer files match the web build byte for byte.
 This change updates the bundled viewer and Android version only. No device or real browser checks ran for beta 15.
+
+## 2.0.0-beta16 - Interrupted Drive transfers
+
+Android passed 375 JVM tests and 96 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 89 warnings and 4 hints.
+Tests use the Google upload client with an in-memory transport. They compare the actual bytes sent.
+They cover changed settings, coroutine cancellation, interrupted transfers and successful responses.
+The emulator test simulates enabling Only on Wi-Fi during an upload on a metered connection.
+It checks the pending state, local file and a successful later retry.
+Real Android network changes and transfers to a Google account still need field tests.

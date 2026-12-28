@@ -38,6 +38,8 @@ On the camera phone: **Settings → Connect Google Drive**
 3. Perch makes a real Drive call to confirm it works. Only then does it show your account and real storage usage. If anything fails you get the reason right on the screen and nothing is marked as connected.
 
 Backups then run automatically: right after each clip is saved, and every 15/30/60 minutes as a safety net. **Only on Wi-Fi** (default) holds uploads until you're on an unmetered network.
+Android decides which connections count as unmetered. Perch checks again when queued work starts and between upload parts.
+If you change networks, a part already in transit can still finish. A later backup can restart an interrupted file.
 
 ## 6. What happens to the files
 

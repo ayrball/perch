@@ -7,7 +7,6 @@ import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAccoun
 import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAuthIOException
 import com.google.api.client.googleapis.extensions.android.gms.auth.UserRecoverableAuthIOException
 import com.google.api.client.googleapis.json.GoogleJsonResponseException
-import com.google.api.client.http.FileContent
 import com.google.api.client.http.javanet.NetHttpTransport
 import com.google.api.client.json.gson.GsonFactory
 import com.google.api.services.drive.Drive
@@ -15,6 +14,7 @@ import com.google.api.services.drive.DriveScopes
 import com.google.api.services.drive.model.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.File as JavaFile
@@ -96,9 +96,9 @@ class DriveApiHelper(private val context: Context) {
 
     /** The only success path compares the exact uploaded payload with Drive's checksum. */
     suspend fun uploadVideoFile(localFile: JavaFile, cameraId: String, cameraName: String,
-                                expectedBytes: Long, maxGb: Int): DriveResult<String> {
+                                expectedBytes: Long, maxGb: Int, current: () -> Boolean): DriveResult<String> {
         var payloadBytes: Long? = null
-        val result = call {
+        val result = transfer(current) { guard ->
             val service = requireService()
             check(cameraId.isNotBlank() && expectedBytes > 0 && localFile.length() == expectedBytes) {
                 "Recording size differs from the index."
@@ -110,16 +110,18 @@ class DriveApiHelper(private val context: Context) {
             }
             val temp = JavaFile(context.cacheDir, "drive-upload.perch")
             try {
+                guard.checkpoint()
                 val payload = if (key == null) localFile else temp
                 val (source, proof) = if (key == null) UploadProof.measure(localFile).let { it to it }
                     else UploadProof.encrypt(localFile, temp, expectedBytes, key)
                 check(source.size == expectedBytes)
                 check(DriveJanitor.fits(proof.size, maxGb)) { "Recording exceeds the Drive space limit." }
-                val folder = getOrCreatePerchFolder(service)
+                val folder = getOrCreatePerchFolder(service, guard)
                 val slot = receiptFor(localFile)
                 val previous = receipts.getString(slot, null)?.let(UploadReceipt::decode)
                 if (previous != null) {
                     check(previous.source == source) { "Recording changed before the upload retry." }
+                    guard.checkpoint()
                     val existing = try {
                         service.files().get(previous.id).setFields("id,size,sha256Checksum,trashed").execute()
                     } catch (e: GoogleJsonResponseException) {
@@ -128,11 +130,13 @@ class DriveApiHelper(private val context: Context) {
                     }
                     if (existing != null) {
                         check(existing.trashed == false)
-                        return@call previous.verify(existing.id, existing.getSize(), existing.sha256Checksum)
+                        return@transfer previous.verify(existing.id, existing.getSize(), existing.sha256Checksum)
                     }
                 }
+                guard.checkpoint()
                 val reservedId = previous?.id ?: service.files().generateIds().setCount(1).setSpace("drive")
                     .execute().ids.single()
+                guard.checkpoint()
                 val receipt = UploadReceipt(reservedId, source, proof)
                 check(receipts.edit().putString(slot, receipt.encode()).commit())
                 val metadata = File().apply {
@@ -146,14 +150,20 @@ class DriveApiHelper(private val context: Context) {
                         appProperties = mapOf(CAMERA_ID to cameraId, FORMAT to ENCRYPTED)
                     }
                 }
-                val content = FileContent(if (key == null) "video/mp4" else BINARY, payload)
-                payloadBytes = proof.size
-                val uploaded = service.files().create(metadata, content)
-                    .setFields("id,size,sha256Checksum").execute()
+                val mime = if (key == null) "video/mp4" else BINARY
+                check(payload.length() == proof.size) { "Upload payload size changed." }
+                val uploaded = withUploadContent(payload.inputStream(), mime, proof.size) { content ->
+                    val request = service.files().create(metadata, content).setFields("id,size,sha256Checksum")
+                    guard.watch(request.mediaHttpUploader)
+                    guard.checkpoint()
+                    payloadBytes = proof.size
+                    request.execute()
+                }
                 payloadBytes = null
                 val id = uploaded.id
                 check(!id.isNullOrBlank() && id == reservedId) { "Drive returned an unexpected file ID." }
                 val remote = if (uploaded.getSize() == null || uploaded.sha256Checksum.isNullOrBlank()) {
+                    guard.checkpoint()
                     service.files().get(id).setFields("id,size,sha256Checksum").execute()
                 } else uploaded
                 check(id == proof.verify(remote.id, remote.getSize(), remote.sha256Checksum))
@@ -181,14 +191,15 @@ class DriveApiHelper(private val context: Context) {
 
     private val clipFields = "id,size,createdTime,appProperties,mimeType,parents,ownedByMe,trashed,starred,shared,version"
 
-    suspend fun listClips(): DriveResult<List<DriveClip>> = call {
+    suspend fun listClips(current: () -> Boolean): DriveResult<List<DriveClip>> = transfer(current) { guard ->
         val service = requireService()
-        val folder = findFolder(service) ?: return@call emptyList<DriveClip>()
+        val folder = findFolder(service, guard) ?: return@transfer emptyList<DriveClip>()
         val clips = mutableListOf<DriveClip>()
         val pages = mutableSetOf<String?>()
         var page: String? = null
         do {
             check(pages.add(page))
+            guard.checkpoint()
             val result = service.files().list()
                 .setQ("'$folder' in parents and trashed = false and 'me' in owners and " +
                     "(mimeType = 'video/mp4' or mimeType = '$BINARY')")
@@ -203,18 +214,21 @@ class DriveApiHelper(private val context: Context) {
         clips
     }
 
-    suspend fun deleteClip(candidate: DriveClip): DriveResult<Unit> = call {
+    suspend fun deleteClip(candidate: DriveClip, current: () -> Boolean): DriveResult<Unit> = transfer(current) { guard ->
         val service = requireService()
         val folder = checkNotNull(perchFolderId)
         check(candidate.mayDelete && candidate.version != null)
-        val current = service.files().get(candidate.id).setFields(clipFields).execute()
-        check(clip(current, folder) == candidate) { "Drive clip changed during cleanup." }
+        guard.checkpoint()
+        val metadata = service.files().get(candidate.id).setFields(clipFields).execute()
+        check(clip(metadata, folder) == candidate) { "Drive clip changed during cleanup." }
+        guard.checkpoint()
         service.files().delete(candidate.id).execute()
         Unit
     }
 
-    private fun findFolder(service: Drive): String? {
+    private fun findFolder(service: Drive, guard: DriveTransferGuard): String? {
         val query = "mimeType = '$FOLDER_MIME' and name = '$FOLDER_NAME' and trashed = false and 'me' in owners"
+        guard.checkpoint()
         val result = service.files().list().setQ(query).setSpaces("drive")
             .setFields("nextPageToken,incompleteSearch,files(id,shared)").execute()
         check(result.incompleteSearch != true && result.nextPageToken == null && result.files.orEmpty().size <= 1) {
@@ -225,12 +239,13 @@ class DriveApiHelper(private val context: Context) {
         return checkNotNull(folder.id).also { perchFolderId = it }
     }
 
-    private fun getOrCreatePerchFolder(service: Drive): String {
-        findFolder(service)?.let { return it }
+    private fun getOrCreatePerchFolder(service: Drive, guard: DriveTransferGuard): String {
+        findFolder(service, guard)?.let { return it }
         val folderMetadata = File().apply {
             name = FOLDER_NAME
             mimeType = FOLDER_MIME
         }
+        guard.checkpoint()
         val created = service.files().create(folderMetadata).setFields("id").execute()
         perchFolderId = created.id
         Log.d(tag, "Created Google Drive folder '$FOLDER_NAME' with ID ${created.id}")
@@ -240,11 +255,21 @@ class DriveApiHelper(private val context: Context) {
     private fun requireService(): Drive =
         driveService ?: throw IllegalStateException("DriveApiHelper not initialized with an account")
 
+    private suspend fun <T> transfer(current: () -> Boolean, block: (DriveTransferGuard) -> T): DriveResult<T> {
+        val guard = DriveTransferGuard(currentCoroutineContext(), current)
+        return call {
+            guard.checkpoint()
+            block(guard)
+        }
+    }
+
     private suspend fun <T> call(block: () -> T): DriveResult<T> = withContext(Dispatchers.IO) {
         try {
             DriveResult.Success(block())
         } catch (e: CancellationException) {
             throw e
+        } catch (e: StaleDriveTransferException) {
+            DriveResult.Failed(e.message.orEmpty())
         } catch (e: Exception) {
             classify(e)
         }

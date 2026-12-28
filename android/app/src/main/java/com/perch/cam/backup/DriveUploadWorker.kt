@@ -1,6 +1,8 @@
 package com.perch.cam.backup
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
@@ -16,6 +18,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import java.io.File as JavaFile
 
 class DriveUploadWorker(
@@ -43,14 +46,22 @@ class DriveUploadWorker(
         val settings = prefs.settingsFlow.value
         val status = BackupStatusStore.get(applicationContext)
 
-        if (!settings.autoUpload || !settings.googleDriveConnected || settings.googleDriveAccount.isBlank()) {
-            Log.d(tag, "Cloud backup is off or no account is connected; skipping")
-            return Result.success()
+        // A brief interruption must also stop the quota retry and the rest of this run.
+        val interrupted = AtomicBoolean(false)
+        fun current(): Boolean {
+            if (interrupted.get()) return false
+            // Read settings again after Android returns in case the account changed.
+            val unmetered = if (prefs.settingsFlow.value.wifiOnly) activeNetworkUnmetered() else null
+            if (!BackupRunPolicy.allows(settings, prefs.settingsFlow.value, unmetered)) interrupted.set(true)
+            return !interrupted.get()
         }
+
+        if (!current()) return Result.success()
 
         // A kill mid-upload leaves rows in UPLOADING forever; nothing else is uploading now.
         RetentionManager.withUploadLock { recordingDao.resetStuckUploads() }
 
+        if (!current()) return Result.success()
         val drive = DriveApiHelper(applicationContext)
         drive.initializeWithAccount(settings.googleDriveAccount)
 
@@ -58,24 +69,22 @@ class DriveUploadWorker(
         val pending = recordingDao.getRecordingsByStatus(UploadStatus.PENDING)
         Log.d(tag, "Found ${pending.size} pending recordings to upload")
 
-        fun current(): Boolean {
-            val latest = prefs.settingsFlow.value
-            return latest.autoUpload && latest.googleDriveConnected &&
-                latest.googleDriveAccount == settings.googleDriveAccount &&
-                latest.cameraId == settings.cameraId && latest.cameraName == settings.cameraName &&
-                latest.driveKeepDays == settings.driveKeepDays && latest.driveMaxGb == settings.driveMaxGb
-        }
-
         var failure: String? = null
 
         for (item in pending) {
             if (!current()) return Result.success()
             val file = JavaFile(item.filePath)
             suspend fun send() = drive.uploadVideoFile(file, settings.cameraId, settings.cameraName,
-                item.fileSizeBytes, settings.driveMaxGb)
+                item.fileSizeBytes, settings.driveMaxGb, current = ::current)
             val result = runUploadAttempt(
-                recordingDao, item, ::current,
+                recordingDao, item,
+                // The row claim holds the storage lock. Check the network outside it in send.
+                current = {
+                    if (!BackupRunPolicy.matches(settings, prefs.settingsFlow.value)) interrupted.set(true)
+                    !interrupted.get()
+                },
                 send = {
+                    if (!current()) return@runUploadAttempt DriveResult.Failed("Backup interrupted")
                     val first = send()
                     if (first is DriveResult.QuotaExceeded && first.payloadBytes != null &&
                         current() && clean(drive, settings, ::current, first.payloadBytes) && current()
@@ -134,6 +143,17 @@ class DriveUploadWorker(
         }
     }
 
+    private fun activeNetworkUnmetered(): Boolean? {
+        return try {
+            val manager = applicationContext.getSystemService(ConnectivityManager::class.java) ?: return null
+            val network = manager.activeNetwork ?: return null
+            val caps = manager.getNetworkCapabilities(network) ?: return null
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) && manager.activeNetwork == network
+        } catch (_: RuntimeException) {
+            null
+        }
+    }
+
     /** In quota mode only delete a sufficient subset of clips already due under the limits. */
     private suspend fun clean(
         drive: DriveApiHelper,
@@ -153,7 +173,7 @@ class DriveUploadWorker(
         }
         if (days == 0 && gb == 0) return payload == null
         if (!current()) return false
-        val clips = (drive.listClips() as? DriveResult.Success)?.value ?: return false
+        val clips = (drive.listClips(current = current) as? DriveResult.Success)?.value ?: return false
         val now = System.currentTimeMillis()
         val doomed = if (payload != null && quota != null) {
             DriveJanitor.quotaPlan(clips, now, days, gb, payload, quota.usedBytes, quota.totalBytes ?: return false)
@@ -165,7 +185,7 @@ class DriveUploadWorker(
         for (clip in doomed) {
             if (!current()) return false
             RetentionManager.retireDriveCopy(dao, clip.id)
-            if (!current() || drive.deleteClip(clip) !is DriveResult.Success) return false
+            if (!current() || drive.deleteClip(clip, current = current) !is DriveResult.Success) return false
         }
         return true
     }

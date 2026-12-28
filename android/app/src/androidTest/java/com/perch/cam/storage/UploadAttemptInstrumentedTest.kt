@@ -2,7 +2,11 @@ package com.perch.cam.storage
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.perch.cam.backup.BackupRunPolicy
 import com.perch.cam.backup.DriveResult
+import com.perch.cam.backup.DriveTransferGuard
+import com.perch.cam.backup.StaleDriveTransferException
+import com.perch.cam.data.PerchSettings
 import com.perch.cam.backup.runUploadAttempt
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.RecordingDao
@@ -48,6 +52,35 @@ class UploadAttemptInstrumentedTest {
     private fun assertPending() {
         assertEquals(UploadStatus.PENDING, dao.get(clip.id).uploadStatus)
         assertNull(dao.get(clip.id).driveFileId)
+    }
+
+    @Test fun switchingToWifiOnlyOnMeteredDataLeavesTheClipForTheNextRun() = runBlocking {
+        val start = PerchSettings(autoUpload = true, googleDriveConnected = true,
+            googleDriveAccount = "test@example.invalid", cameraId = "test-camera", wifiOnly = false)
+        var latest = start
+        var unmetered = false
+        val current = { BackupRunPolicy.allows(start, latest, unmetered) }
+        var sentParts = 0
+        val result = runUploadAttempt(dao, clip, current, {
+            val guard = DriveTransferGuard(currentCoroutineContext(), current)
+            try {
+                guard.checkpoint()
+                sentParts++
+                latest = start.copy(wifiOnly = true)
+                guard.checkpoint()
+                error("The second part must wait for an unmetered connection")
+            } catch (_: StaleDriveTransferException) {
+                DriveResult.Failed("Paused")
+            }
+        }, { error("unexpected receipt") })
+        assertNull(result)
+        assertEquals(1, sentParts)
+        assertPending()
+        assertTrue(file.isFile)
+        assertNull(runUploadAttempt(dao, clip, current, { error("Metered retry") }, {}))
+        unmetered = true
+        runUploadAttempt(dao, clip, current, { DriveResult.Success("retry") }, {})
+        assertEquals("retry", dao.get(clip.id).driveFileId)
     }
 
     @Test fun cancellationDuringClaimCannotStrandTheClip() = runBlocking {
