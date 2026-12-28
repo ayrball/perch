@@ -200,10 +200,10 @@ internal class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : Reco
 
     override suspend fun resetStuckUploads(): Unit = withContext(Dispatchers.IO) {
         val values = ContentValues().apply { put("uploadStatus", UploadStatus.PENDING.name) }
-        dbHelper.writableDatabase.update(
+        val changed = dbHelper.writableDatabase.update(
             "recordings", values, "uploadStatus = ?", arrayOf(UploadStatus.UPLOADING.name)
         )
-        refreshFlow()
+        if (changed > 0) refreshFlow()
     }
 
     override suspend fun markLocalDeleted(id: Long): Unit = withContext(Dispatchers.IO) {

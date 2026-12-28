@@ -312,3 +312,11 @@ They cover changed settings, coroutine cancellation, interrupted transfers and s
 The emulator test simulates enabling Only on Wi-Fi during an upload on a metered connection.
 It checks the pending state, local file and a successful later retry.
 Real Android network changes and transfers to a Google account still need field tests.
+
+## 2.0.0-beta17 - Drive jobs after an outage
+
+Android passed 380 JVM tests and 97 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 89 warnings and 4 hints.
+An in-memory Android database test marks 30 clips uploaded and checks 29 later queue decisions.
+It also checks that a new clip, a stuck upload and a cleanup retry still require work.
+The test simulates the queue. It does not measure live Drive traffic or concurrent WorkManager jobs.

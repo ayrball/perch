@@ -42,6 +42,11 @@ class DriveUploadWorker(
 
     private suspend fun upload(): Result {
         val recordingDao = PerchApp.instance.database.recordingDao()
+        // A previous run may have drained every queued clip while this job waited for runLock.
+        if (shouldSkipImmediateBackup(tags, runAttemptCount, recordingDao::countByStatus)) {
+            return Result.success()
+        }
+
         val prefs = PerchPreferences(applicationContext)
         val settings = prefs.settingsFlow.value
         val status = BackupStatusStore.get(applicationContext)
