@@ -36,7 +36,7 @@ interface ControlBackend {
 
     /** [away]: the viewer is on another network. */
     suspend fun openLive(offerSdp: String, away: Boolean): WhepAnswer
-    suspend fun familyLive(offerSdp: String, token: String): WhepAnswer = openLive(offerSdp, true)
+    suspend fun familyLive(offerSdp: String, token: String, away: Boolean): WhepAnswer = openLive(offerSdp, away)
     suspend fun closeLive(sessionId: String): Boolean
 
     /** Sets the torch (toggles when [on] is null). Returns false if the active camera has no flash. */
@@ -116,6 +116,11 @@ class ControlApi(
     }
 
     fun isAuthorized(headers: Map<String, String>) = authorizedCode(headers) != null
+
+    internal fun canStreamEvents(authorization: String): Boolean {
+        val code = authorizedCode(mapOf("authorization" to authorization)) ?: return false
+        return code.isEmpty() || guests().any { it.token == code && it.clips }
+    }
 
     private fun authorizedCode(headers: Map<String, String>): String? {
         val expected = tokenProvider()
@@ -324,7 +329,7 @@ class ControlApi(
     private suspend fun openLive(offer: String, away: Boolean, code: String): Response {
         if (!offer.startsWith("v=0")) return error(400, "Body must be an SDP offer")
         return try {
-            val answer = if (away && code.isNotBlank()) backend.familyLive(offer, code) else backend.openLive(offer, away)
+            val answer = if (code.isNotEmpty()) backend.familyLive(offer, code, away) else backend.openLive(offer, away)
             Response(201, answer.sdp, SDP, listOf("Location: $LIVE_PATH/${answer.sessionId}"))
         } catch (e: TooManyViewersException) {
             error(503, "Too many people are watching this camera")

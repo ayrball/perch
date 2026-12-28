@@ -1,4 +1,4 @@
-# Perch 2.0 beta 10
+# Perch 2.0 beta 11
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
@@ -58,6 +58,10 @@ Perch checks the complete backup before asking where to save the MP4. Wait for *
 Check the video before removing any original files.
 
 ## Family sharing update
+
+Install beta 11 on the camera phone to keep other viewers connected during a family code change.
+Removing a code ends its live video, alert streams and downloads. Other family viewers and owner calls can continue.
+This change does not give family members permission to call.
 
 Install beta 2 or later on the camera phone. Removing a family code now stops ongoing downloads for that code.
 The camera cannot remove data that reached a viewer before revocation.

@@ -33,6 +33,35 @@ class FamilyTest {
         assertEquals(200, request(playback, "/api/status").status)
     }
 
+    @Test fun bothHomeAndAwayPassFamilyIdentityAndRecheckAfterNegotiation() = runBlocking {
+        val viewer = FamilyCode.create("Guest", false)
+        var grants = listOf(viewer)
+        val fake = FakeBackend()
+        val routes = mutableListOf<Boolean>()
+        val backend = object : ControlBackend by fake {
+            override suspend fun familyLive(offerSdp: String, token: String, away: Boolean): com.perch.cam.streaming.WhepAnswer {
+                assertTrue(token == viewer.token)
+                routes.add(away)
+                return fake.openLive(offerSdp, away)
+            }
+        }
+        val api = ControlApi(backend, guests = { grants }) { "owner" }
+        suspend fun connect(away: Boolean, media: String = "video") = api.handle(
+            ControlApi.Request("POST", "/api/whep", headers = mapOf(
+                "authorization" to "Bearer " + viewer.token, "x-perch-away" to if (away) "1" else "0"
+            ), body = "v=0\nm=$media")
+        ).status
+        assertEquals(403, connect(false, "audio"))
+        assertEquals(201, connect(false))
+        fake.openLiveResult = {
+            grants = emptyList()
+            com.perch.cam.streaming.WhepAnswer("s1", "v=0 answer")
+        }
+        assertEquals(401, connect(true))
+        assertEquals(listOf(false, true), routes)
+        assertEquals(listOf("s1"), fake.closedSessions)
+    }
+
     @Test fun guestsCloseOnlyTheirOwnSessions() = runBlocking {
         val a = FamilyCode.create("A", false)
         val b = FamilyCode.create("B", false)

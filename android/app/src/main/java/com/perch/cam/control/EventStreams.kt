@@ -14,21 +14,48 @@ import kotlin.concurrent.thread
  */
 class EventStreams(private val maxClients: Int = 8, private val heartbeatMs: Long = 50_000) {
 
-    private inner class Client(val socket: Socket) {
+    internal inner class Client(val socket: Socket, val authorization: String) {
+        @Volatile private var closing = false
         val waiting = LinkedBlockingQueue<String>(100)
 
+        fun open(head: ByteArray) {
+            val oldest = synchronized(registered) {
+                // A cancelled handoff must not evict another viewer.
+                if (closing || this !in registered) return
+                if (socket.isClosed) {
+                    registered.remove(this)
+                    return
+                }
+                val evicted = if (clients.size >= maxClients) clients.removeAt(0) else null
+                clients.add(this)
+                evicted
+            }
+            // Closing a stale connection can block. Never hold either lock here.
+            oldest?.close()
+            if (!closing && !socket.isClosed) thread(name = "perch-events", isDaemon = true) { run(head) }
+        }
+
+        // Keep the socket visible to stop() until close completes, but release its slot now.
+        fun cancel() = synchronized(registered) {
+            closing = true
+            clients.remove(this)
+        }
+
         fun close() {
+            cancel()
             runCatching { socket.close() }
+            synchronized(registered) { registered.remove(this) }
             waiting.offer("{}") // wakes the thread up, which then sees the closed socket
         }
 
-        fun run(head: ByteArray) {
+        private fun run(head: ByteArray) {
             try {
                 val out = socket.getOutputStream()
                 out.write(head)
                 out.flush()
-                while (!socket.isClosed) {
+                while (!closing && !socket.isClosed) {
                     val next = waiting.poll(heartbeatMs, TimeUnit.MILLISECONDS)
+                    if (closing) break
                     // The empty line in between shows both sides that the connection still works.
                     out.write((if (next == null) ":\n\n" else "data: $next\n\n").toByteArray(Charsets.UTF_8))
                     out.flush()
@@ -36,32 +63,31 @@ class EventStreams(private val maxClients: Int = 8, private val heartbeatMs: Lon
             } catch (_: IOException) {
             } catch (_: InterruptedException) {
             } finally {
-                clients.remove(this)
-                runCatching { socket.close() }
+                close()
             }
         }
     }
 
+    // Includes pending handoffs so revocation and shutdown cannot miss a stream.
+    private val registered = mutableSetOf<Client>()
     private val clients = CopyOnWriteArrayList<Client>()
     val count: Int get() = clients.size
 
-    /**
-     * Takes over the socket. A phone that lost its Wi-Fi leaves a dead connection behind for many
-     * minutes, so when all places are taken the oldest one goes, never the new one.
-     */
-    @Synchronized
-    fun open(socket: Socket, head: ByteArray) {
-        // Shutdown or a code change can cancel a pending stream before registration.
-        if (socket.isClosed) return
-        while (clients.size >= maxClients) clients.removeAt(0).close()
-        val client = Client(socket)
-        clients.add(client)
-        thread(name = "perch-events", isDaemon = true) { client.run(head) }
+    /** Register under the server admission lock, then open outside it. */
+    internal fun prepare(socket: Socket, authorization: String): Client =
+        Client(socket, authorization).also { synchronized(registered) { registered.add(it) } }
+
+    internal fun cancelUnauthorized(isAuthorized: (String) -> Boolean): List<Client> = synchronized(registered) {
+        registered.filterNot { isAuthorized(it.authorization) }.onEach { it.cancel() }
     }
 
     fun send(json: String) = clients.forEach {
         if (!it.waiting.offer(json)) Log.w("Perch:EventStreams", "A viewer does not keep up")
     }
 
-    fun closeAll() = clients.forEach { it.close() }
+    internal fun cancelAll(): List<Client> = synchronized(registered) {
+        registered.toList().onEach { it.cancel() }
+    }
+
+    fun closeAll() = cancelAll().forEach { it.close() }
 }

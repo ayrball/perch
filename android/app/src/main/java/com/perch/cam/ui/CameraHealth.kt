@@ -108,7 +108,7 @@ internal fun FamilyManagement(client: CameraClient) {
         data.history.forEach { Note(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
     }
     confirm?.let { code ->
-        Confirm("Remove ${code.name}?", "This code stops working. Other viewers reconnect.", "Revoke", { confirm = null }) {
+        Confirm("Remove ${code.name}?", "This code stops working. Only viewers using this code disconnect.", "Revoke", { confirm = null }) {
             confirm = null
             refresh(code.id)
         }

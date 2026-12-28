@@ -258,3 +258,12 @@ Lint reported 0 errors, 89 warnings and 4 hints.
 Tests inspect notification content, picture suppression, cancellation targets, upgrade cleanup and tap intents.
 Calendar tests cover local midnight across a daylight saving change and missing cameras.
 These tests use isolated settings. They do not verify actual notification dismissal, device unlock or filter reset on a physical phone.
+
+## Perch 2.0 beta 11
+
+Android passed 326 JVM tests and 93 tests on the Android 15 PerchTest emulator.
+Lint reported 0 errors, 89 warnings and 4 hints.
+Two local video connections received frames. After revocation, only the other viewer kept its session and received new frames.
+A separate owner call kept receiving audio packets when the camera removed all family permissions.
+The emulator used silent audio. These tests do not measure sound quality or delivery over mobile networks.
+Server tests cover revoked and retained alert streams, pending handoffs, clip permissions and shutdown.

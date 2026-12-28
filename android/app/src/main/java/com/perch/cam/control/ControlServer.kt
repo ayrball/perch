@@ -42,18 +42,18 @@ class ControlServer(
     private val transfers = FileTransfers()
     private val streams = EventStreams()
     private val admission = Any()
-    private val openingStreams = mutableSetOf<Socket>()
 
     /** Sends a new event to every viewer that is connected. */
     fun announce(json: String) = streams.send(json)
 
-    /** Keep downloads whose owner or family code still works. Streams reconnect as before. */
+    /** Keep each download and alert stream that still has access. */
     fun dropViewers() {
-        val closing = synchronized(admission) {
-            transfers.unauthorizedSockets(::isAuthorized) + openingStreams
+        val (downloads, alerts) = synchronized(admission) {
+            transfers.unauthorizedSockets(::isAuthorized) to streams.cancelUnauthorized(api::canStreamEvents)
         }
-        closing.forEach { runCatching { it.close() } }
-        streams.closeAll()
+        // Preserve download cancellation priority even if an alert socket blocks on close.
+        downloads.forEach { runCatching { it.close() } }
+        alerts.forEach { it.close() }
     }
 
     private fun isAuthorized(authorization: String): Boolean =
@@ -91,20 +91,19 @@ class ControlServer(
 
     @Synchronized
     fun stop() {
-        val (server, pending) = synchronized(admission) {
+        val (server, alerts) = synchronized(admission) {
             val current = serverSocket
             serverSocket = null
-            current to openingStreams.toList()
+            current to streams.cancelAll()
         }
         try {
             server?.close()
         } catch (_: IOException) {
         }
-        pending.forEach { runCatching { it.close() } }
         workers?.shutdownNow()
         workers = null
         transfers.stop()
-        streams.closeAll()
+        alerts.forEach { it.close() }
         acceptThread = null
         Log.i(tag, "Control API stopped")
     }
@@ -154,7 +153,7 @@ class ControlServer(
     /** Return null once the transfer or stream owns the socket. */
     private fun handoff(server: ServerSocket, socket: Socket, reply: Reply): Reply? {
         if (reply.file != null) transfers.dropStalled()
-        synchronized(admission) {
+        val stream = synchronized(admission) {
             // A worker can outlive stop() and a subsequent start() on this same instance.
             if (serverSocket !== server || server.isClosed) {
                 return http(503, """{"error":"Server stopped"}""")
@@ -168,14 +167,13 @@ class ControlServer(
                 if (transfers.send(socket, reply.head, reply.file, reply.range!!, authorization)) return null
                 return http(503, """{"error":"Too many downloads"}""")
             }
-            // open() can close an older socket. Keep this one visible to dropViewers until registered.
-            openingStreams.add(socket)
+            if (!api.canStreamEvents(authorization)) {
+                return http(403, """{"error":"This family code does not allow that"}""")
+            }
+            streams.prepare(socket, authorization)
         }
-        try {
-            streams.open(socket, reply.head)
-        } finally {
-            synchronized(admission) { openingStreams.remove(socket) }
-        }
+        // Opening can close an older socket. Never do that under the admission lock.
+        stream.open(reply.head)
         return null
     }
 

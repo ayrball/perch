@@ -117,7 +117,7 @@ fun ShowCodeScreen(prefs: PerchPreferences, onBack: () -> Unit) = Screen {
         }
         if (guest != null) {
             QuietButton("Revoke this code", danger = true) { revoke = true }
-            if (revoke) Confirm("Revoke access?", "All live viewers reconnect. This code stops working.", "Revoke", { revoke = false }) {
+            if (revoke) Confirm("Revoke access?", "This code stops working. Only viewers using this code disconnect.", "Revoke", { revoke = false }) {
                 prefs.updateSettings { it.copy(familyCodes = FamilyCode.encode(FamilyCode.decode(it.familyCodes).filterNot { item -> item.id == guest.id })) }
                 selected = "removed"
                 revoke = false

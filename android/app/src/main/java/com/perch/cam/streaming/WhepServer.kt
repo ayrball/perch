@@ -61,7 +61,7 @@ class WhepServer(
     private val converter = I420Converter()
     private val limiter = FrameRateLimiter(StreamConfig.DEFAULT_FPS)
 
-    private class Viewer(val pc: PeerConnection, val isCall: Boolean) {
+    private class Viewer(val pc: PeerConnection, val isCall: Boolean, val familyToken: String?) {
         @Volatile var connected = false
         /** While the offer is being answered nothing else may dispose the connection. */
         var negotiating = true
@@ -120,7 +120,11 @@ class WhepServer(
      * Answers a viewer's offer. The session ends by [close], or by itself when the viewer is gone.
      * [awayServers] help to reach a viewer on another network; null for one on this network.
      */
-    suspend fun open(offerSdp: String, awayServers: List<PeerConnection.IceServer>? = null): WhepAnswer {
+    suspend fun open(
+        offerSdp: String,
+        awayServers: List<PeerConnection.IceServer>? = null,
+        familyToken: String? = null,
+    ): WhepAnswer {
         val id = UUID.randomUUID().toString()
         val gathering = IceGathering(away = awayServers != null)
         val isCall = "m=audio" in offerSdp && "m=video" !in offerSdp
@@ -131,7 +135,7 @@ class WhepServer(
             val factory = PeerFactory.get(appContext)
             val pc = factory.createPeerConnection(peerConfig(awayServers.orEmpty()), observerFor(id, gathering))
                 ?: throw IOException("Could not create peer connection")
-            Viewer(pc, isCall).also {
+            Viewer(pc, isCall, familyToken).also {
                 viewers[id] = it
                 count()
             }
@@ -193,6 +197,13 @@ class WhepServer(
     /** Ends every session, e.g. when the access token changes. */
     suspend fun closeAll() {
         mutex.withLock { viewers.keys.toList() }.forEach { close(it) }
+    }
+
+    /** Owner sessions have no family token and stay connected. */
+    suspend fun closeRevokedFamily(validTokens: Set<String>) {
+        mutex.withLock {
+            viewers.filterValues { it.familyToken != null && it.familyToken !in validTokens }.keys.toList()
+        }.forEach { close(it) }
     }
 
     /** Ends live sound only. */

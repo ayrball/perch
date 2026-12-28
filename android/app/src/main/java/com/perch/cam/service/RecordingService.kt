@@ -219,8 +219,8 @@ class RecordingService : Service() {
                 }
         }
         serviceScope.launch {
-            preferences.settingsFlow.map { it.familyCodes }.distinctUntilChanged().drop(1).collect {
-                whep.closeAll()
+            preferences.settingsFlow.map { it.familyCodes }.distinctUntilChanged().drop(1).collect { codes ->
+                whep.closeRevokedFamily(FamilyCode.decode(codes).map { it.token }.toSet())
                 controlServer?.dropViewers()
             }
         }

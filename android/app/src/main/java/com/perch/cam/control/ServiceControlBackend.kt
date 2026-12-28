@@ -197,8 +197,8 @@ class ServiceControlBackend(
     override suspend fun openLive(offerSdp: String, away: Boolean): WhepAnswer =
         whep.open(offerSdp, if (away) awayServers("") else null)
 
-    override suspend fun familyLive(offerSdp: String, token: String): WhepAnswer =
-        whep.open(offerSdp, awayServers(token))
+    override suspend fun familyLive(offerSdp: String, token: String, away: Boolean): WhepAnswer =
+        whep.open(offerSdp, if (away) awayServers(token) else null, familyToken = token)
 
     override suspend fun closeLive(sessionId: String): Boolean = whep.close(sessionId)
 

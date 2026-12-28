@@ -84,6 +84,29 @@ class LiveSoundLoopbackTest {
     }
 
     @Test
+    fun removingTheLastFamilyCodePreservesTheOwnersAudio() = runBlocking {
+        val caller = Caller()
+        try {
+            val answer = caller.call()
+            val end = System.currentTimeMillis() + 20_000
+            while (caller.received() < 10) {
+                if (System.currentTimeMillis() > end) fail("owner call did not start")
+                Thread.sleep(100)
+            }
+            server.closeRevokedFamily(emptySet())
+            assertEquals(1, server.callCount.value)
+            val before = caller.received()
+            while (caller.received() < before + 10) {
+                if (System.currentTimeMillis() > end) fail("owner call interrupted")
+                Thread.sleep(100)
+            }
+            assertTrue(server.close(answer.sessionId))
+        } finally {
+            caller.pc.dispose()
+        }
+    }
+
+    @Test
     fun withoutTheMicrophoneAViewerCanStillTalk() = runBlocking {
         micAllowed = false
         val caller = Caller()

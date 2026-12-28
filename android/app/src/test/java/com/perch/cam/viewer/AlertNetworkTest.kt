@@ -181,7 +181,13 @@ class AlertNetworkTest {
         val now = fake.status().timestamp
         fake.eventList = emptyList()
         val port = ServerSocket(0).use { it.localPort }
-        val server = ControlServer(ControlApi(fake) { "viewer-test" }, port)
+        val connected = java.util.concurrent.atomic.AtomicBoolean(true)
+        val server = ControlServer(ControlApi(fake) { if (connected.get()) "viewer-test" else "rotated" }, port)
+        fun disconnectViewer() {
+            // A code update now drops only sessions that lost access.
+            connected.set(false)
+            try { server.dropViewers() } finally { connected.set(true) }
+        }
         assertTrue(server.start())
         val client = CameraClient { PairedCamera("cam-1", "Porch", port, "viewer-test", listOf("127.0.0.1")) }
         val notices = mutableListOf<Long>()
@@ -193,7 +199,7 @@ class AlertNetworkTest {
         // Bound failures even if a future reader fails to cancel its blocking read.
         val guard = launch(Dispatchers.IO) {
             delay(10_000)
-            server.dropViewers()
+            server.stop()
         }
         try {
             withTimeout(6_000) {
@@ -215,7 +221,7 @@ class AlertNetworkTest {
                     network.watch(network.generation) {
                         client.watchEvents(onOpen = {
                             delivery.catchUp(it, client::events)
-                            server.dropViewers()
+                            disconnectViewer()
                         }, onEvent = { delivery.live(it) })
                     }
                 }

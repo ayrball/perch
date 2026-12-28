@@ -118,7 +118,13 @@ class AlertDeliveryTest {
             override suspend fun status() = fake.status().also { calls++ }
         }
         val port = ServerSocket(0).use { it.localPort }
-        val server = ControlServer(ControlApi(backend) { "viewer-test" }, port)
+        val connected = java.util.concurrent.atomic.AtomicBoolean(true)
+        val server = ControlServer(ControlApi(backend) { if (connected.get()) "viewer-test" else "rotated" }, port)
+        fun disconnectViewer() {
+            // A code update now drops only sessions that lost access.
+            connected.set(false)
+            try { server.dropViewers() } finally { connected.set(true) }
+        }
         assertTrue(server.start())
         try {
             val client = CameraClient { PairedCamera("cam-1", "Porch", port, "viewer-test", listOf("127.0.0.1")) }
@@ -130,7 +136,7 @@ class AlertDeliveryTest {
                     client.watchEvents(onOpen = { timestamp ->
                         assertEquals(cameraTime, timestamp)
                         alerts.catchUp(timestamp, client::events)
-                        server.dropViewers()
+                        disconnectViewer()
                     }, onEvent = { alerts.live(it) })
                 }
                 assertEquals(id, seen)
