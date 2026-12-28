@@ -1,6 +1,7 @@
 package com.perch.cam.control
 
 import com.perch.cam.data.AlertEvent
+import com.perch.cam.data.CLIP_RANGE_LIMIT
 import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.RecordingItem
 import com.perch.cam.away.AwayKeys
@@ -335,9 +336,30 @@ class ControlApi(
     private suspend fun eventsWithClips(limit: Int, from: Long, to: Long): List<Map<String, Any?>> {
         val events = backend.events(limit, from, to)
         if (events.isEmpty()) return emptyList()
-        val clips = backend.clips(events.minOf { it.timestamp }, events.maxOf { it.timestamp } + 1)
-        val matcher = ClipMatcher(clips, backend.currentClipStart(), clock())
-        return events.map { it.toJsonMap() + matcher.match(it).toJsonMap() }
+        val current = backend.currentClipStart()
+        val now = clock()
+        // A full result can omit an older, overlapping file even for an event after
+        // the last returned start. Split by event times until each window fits.
+        suspend fun window(start: Long, end: Long): ClipMatcher? {
+            val clips = backend.clips(start, end + 1)
+            if (start != end && clips.size >= CLIP_RANGE_LIMIT) return null
+            return ClipMatcher(clips, current, now)
+        }
+        val ordered = events.sortedBy { it.timestamp }
+        val matches = mutableMapOf<AlertEvent, ClipMatcher.Match>()
+        suspend fun collect(page: List<AlertEvent>) {
+            val start = page.first().timestamp
+            val matcher = window(start, page.last().timestamp)
+            if (matcher != null) {
+                for (event in page) matches[event] = matcher.match(event)
+                return
+            }
+            val middle = page.size / 2
+            collect(page.subList(0, middle))
+            collect(page.subList(middle, page.size))
+        }
+        collect(ordered)
+        return events.map { it.toJsonMap() + matches.getValue(it).toJsonMap() }
     }
 
     private inline fun allow(method: String, expected: String, block: () -> Response): Response =

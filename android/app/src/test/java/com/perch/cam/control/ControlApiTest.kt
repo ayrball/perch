@@ -91,7 +91,9 @@ class FakeBackend : ControlBackend {
         return eventList.filter { it.timestamp in from until to }
     }
     override suspend fun event(id: Long) = eventList.firstOrNull { it.id == id }
-    override suspend fun clips(from: Long, to: Long) = clipList
+    override suspend fun clips(from: Long, to: Long) = clipList.filter {
+        it.startedAt < to && it.endedAt + 1_000 >= from
+    }.sortedWith(compareByDescending<RecordingItem> { it.startedAt }.thenByDescending { it.id }).take(20_000)
     override suspend fun clip(id: Long) = clipList.firstOrNull { it.id == id }
     override fun currentClipStart(): Long? = null
     override fun settings() = RemoteSettings(perchSettings, micAllowed = true, driveConnected = false)
@@ -144,6 +146,51 @@ class ControlApiTest {
     }
 
     private fun json(response: ControlApi.Response) = MiniJson.parseObject(response.body)!!
+
+    @Test
+    fun sparsePageFindsTheOldestClipBeyondTheDatabaseRowLimit() {
+        val first = AlertEvent(id = 1, type = AlertType.MOTION, title = "", description = "", timestamp = 31_000)
+        backend.eventList = listOf(first.copy(id = 2, timestamp = 600_031_000), first)
+        backend.clipList = (1L..20_001L).map { id ->
+            RecordingItem(id = id, filePath = "", fileName = "clip", durationSeconds = 30,
+                fileSizeBytes = 5, startedAtTimestamp = id * 30_000L)
+        }
+        val body = call("GET", "/api/events").body
+        val events = MiniJson.parseObject("""{"page":$body}""")!!["page"] as List<*>
+        assertEquals(listOf(20_001L, 1L), events.map { (it as Map<*, *>)["clipId"] })
+    }
+
+    @Test
+    fun truncatedWindowDoesNotHideAnExactMatchBehindARoundedTail() {
+        val early = AlertEvent(id = 1, type = AlertType.MOTION, title = "", description = "", timestamp = 40_500)
+        backend.eventList = listOf(early.copy(id = 2, timestamp = 600_031_000), early)
+        val exact = RecordingItem(id = 1, filePath = "", fileName = "clip", durationSeconds = 60,
+            fileSizeBytes = 5, startedAtTimestamp = 10_000)
+        backend.clipList = listOf(exact, exact.copy(id = 2, durationSeconds = 30)) +
+            (3L..20_001L).map { id -> exact.copy(id = id, startedAtTimestamp = id * 30_000L) }
+        val body = call("GET", "/api/events").body
+        val events = MiniJson.parseObject("""{"page":$body}""")!!["page"] as List<*>
+        assertEquals(listOf(20_001L, 1L), events.map { (it as Map<*, *>)["clipId"] })
+    }
+
+    @Test
+    fun adjacentRecordingsMatchTheSameWayInASingleEventAndAFullPage() {
+        val earlier = AlertEvent(id = 1, type = AlertType.MOTION, title = "", description = "", timestamp = 39_999)
+        backend.eventList = listOf(earlier.copy(id = 2, timestamp = 40_200), earlier)
+        val previous = RecordingItem(id = 7, filePath = "", fileName = "a", durationSeconds = 30,
+            fileSizeBytes = 5, startedAtTimestamp = 10_000)
+        backend.clipList = listOf(previous, previous.copy(id = 8, startedAtTimestamp = 40_000, localAvailable = false))
+        fun page(to: Long): List<*> {
+            val response = call("GET", "/api/events", query = mapOf("to" to to.toString()))
+            assertEquals(200, response.status)
+            return MiniJson.parseObject("""{"page":${response.body}}""")!!["page"] as List<*>
+        }
+        val single = page(40_000).single() as Map<*, *>
+        val full = page(50_000)
+        assertEquals(7L, single["clipId"])
+        assertEquals(single, full.last())
+        assertEquals("deleted", (full.first() as Map<*, *>)["clipState"])
+    }
 
     @Test
     fun rejectsMissingWrongAndMalformedCredentials() {

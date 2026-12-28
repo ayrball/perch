@@ -1,8 +1,14 @@
-# Perch 2.0 beta 6
+# Perch 2.0 beta 7
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Finding the right clip
+
+Update the camera phone to improve clip selection for both viewers.
+When recordings change files, Day keeps the event with the file that covers its time.
+If the new file is still open, Day shows that recording is in progress.
 
 ## Recording time
 
@@ -19,7 +25,7 @@ Perch can still remove older local clips when space runs low or the storage limi
 
 ## Alerts after reconnecting
 
-Install beta 6 on the viewer phone. After reconnecting, Perch checks the last six hours using the camera's clock.
+Install beta 7 on the viewer phone. After reconnecting, Perch checks the last six hours using the camera's clock.
 It shows the latest matching event and a count of other missed alerts. It skips old history on first pairing.
 If the first history request fails, the viewer retains the start time while that camera watcher keeps running.
 A cancelled or failed notification can be retried on the next connection. Android notification settings still control delivery.

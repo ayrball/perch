@@ -126,6 +126,12 @@ Newest first, `limit` 1–500 (default 50). `from` (inclusive) and `to` (exclusi
 | `deleted` | Removed from the phone and from Drive |
 | `none` | There is no clip (for example a `SYSTEM` event) |
 
+The camera matches an event to a file that started at or before the event.
+It prefers exact coverage over the extra second allowed for rounded durations.
+Within each group the latest start wins, then the highest clip ID.
+If a newer file is still recording, events from its start through the camera's current time show `recording`.
+Unmatched events show `recording` for up to 20 seconds while indexing finishes. Unmatched events ahead of the camera clock and system events show `none`.
+
 The event happens `timestamp - clipStart` ms into the clip. The other clip fields are `null` when there is no clip.
 
 ### `GET /api/events/stream`

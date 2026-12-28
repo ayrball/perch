@@ -225,3 +225,12 @@ Lint reported 0 errors and 88 warnings. The new JVM tests simulate clock changes
 repeated file timestamps, empty or late recording statistics, late finishes after restart
 and the 10,001 millisecond gap boundary. They do not change the emulator clock.
 A thrown CameraX stop during reconfiguration and physical phone recording remain unverified.
+
+## Perch 2.0 beta 7
+
+Android passed 306 JVM tests and 65 tests on the Android 15 PerchTest emulator.
+Lint reported 0 errors and 88 warnings. New tests compare 500 events across 20,000 clips
+against a reference scan. API tests simulate 20,001 clips, equal start times and overlapping files.
+They verify that the same event opens the same clip on both short and long pages.
+The database still limits a single timestamp to 20,000 simultaneous matches.
+No real camera or large physical database was used.
