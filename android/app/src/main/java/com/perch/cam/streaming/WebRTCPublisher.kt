@@ -8,6 +8,7 @@ import com.perch.cam.camera.Brightening
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -27,7 +28,97 @@ import org.webrtc.RtpTransceiver
 import org.webrtc.SessionDescription
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSource
+import org.webrtc.VideoTrack
 import java.io.IOException
+
+/**
+ * One camera analysis stream. The monitor only protects ownership changes.
+ * Conversion, native delivery, disposal and waiting all happen outside the monitor.
+ */
+internal class PublisherFrames<T : Any>(private val releaseConverter: () -> Unit) {
+    private var released = false
+    private var owner: Any? = null
+    private var source: T? = null
+    private var busy = false
+    private var delivering: T? = null
+    private var drained: CompletableDeferred<Unit>? = null
+
+    @Synchronized
+    fun start(): Any? {
+        if (released) return null
+        source = null
+        return Any().also { owner = it }
+    }
+
+    @Synchronized
+    fun owns(run: Any): Boolean = owner === run
+
+    @Synchronized
+    fun publish(run: Any, next: T): Boolean {
+        if (owner !== run) return false
+        source = next
+        return true
+    }
+
+    @Synchronized
+    fun stop() {
+        owner = null
+        source = null
+    }
+
+    fun release() {
+        val idle = synchronized(this) {
+            if (released) return
+            released = true
+            stop()
+            !busy
+        }
+        if (idle) releaseConverter()
+    }
+
+    fun withFrame(process: (T) -> Unit) {
+        val target = synchronized(this) {
+            if (busy) return
+            val active = source ?: return
+            busy = true
+            active
+        }
+        try {
+            process(target)
+        } finally {
+            val cleanup = synchronized(this) {
+                busy = false
+                released
+            }
+            if (cleanup) releaseConverter()
+        }
+    }
+
+    /** Conversion may have outlived stop, release or a replacement session. */
+    fun deliver(target: T, send: (T) -> Unit) {
+        synchronized(this) {
+            if (source !== target) return
+            delivering = target
+        }
+        try {
+            send(target)
+        } finally {
+            val waiter = synchronized(this) {
+                delivering = null
+                drained.also { drained = null }
+            }
+            waiter?.complete(Unit)
+        }
+    }
+
+    /** Only an already admitted native delivery needs to finish before disposal. */
+    @Synchronized
+    fun detach(target: T): Deferred<Unit>? {
+        if (source === target) source = null
+        if (delivering !== target) return null
+        return drained ?: CompletableDeferred<Unit>().also { drained = it }
+    }
+}
 
 enum class StreamState { IDLE, CONNECTING, LIVE, RECONNECTING }
 
@@ -55,8 +146,10 @@ class WebRTCPublisher(
     private var job: Job? = null
     private val converter = I420Converter()
 
-    @Volatile
-    private var videoSource: VideoSource? = null
+    private val frames = PublisherFrames<VideoSource> {
+        // The service scope can already be cancelled. Never free native buffers on main.
+        CoroutineScope(Dispatchers.IO).launch { converter.release() }
+    }
 
     private val limiter = FrameRateLimiter(StreamConfig.DEFAULT_FPS)
 
@@ -66,48 +159,57 @@ class WebRTCPublisher(
     @Synchronized
     fun start(config: StreamConfig) {
         stop()
+        val run = frames.start() ?: return
         setFrameRateLimit(config.fps)
         _status.value = StreamStatus(StreamState.CONNECTING)
-        job = scope.launch(Dispatchers.IO) { supervise(config) }
+        job = scope.launch(Dispatchers.IO) { supervise(config, run) }
     }
 
     @Synchronized
     fun stop() {
+        frames.stop()
         job?.cancel()
         job = null
         _status.value = StreamStatus(StreamState.IDLE)
     }
 
+    @Synchronized
     fun release() {
+        frames.release()
         stop()
-        converter.release()
+    }
+
+    @Synchronized
+    private fun report(run: Any, status: StreamStatus) {
+        if (frames.owns(run)) _status.value = status
     }
 
     override fun onFrame(image: ImageProxy, brighten: Brightening?) {
-        val source = videoSource ?: return
-        val now = SystemClock.elapsedRealtimeNanos()
-        if (!limiter.accept(now)) return
+        frames.withFrame { target ->
+            val now = SystemClock.elapsedRealtimeNanos()
+            if (!limiter.accept(now)) return@withFrame
 
-        val buffer = try {
-            converter.convert(image, brighten)
-        } catch (e: Exception) {
-            Log.w(tag, "Dropping frame: conversion failed", e)
-            return
-        }
-        val frame = VideoFrame(buffer, 0, now)
-        try {
-            source.capturerObserver.onFrameCaptured(frame)
-        } finally {
-            frame.release()
+            val buffer = try {
+                converter.convert(image, brighten)
+            } catch (e: Exception) {
+                Log.w(tag, "Dropping frame: conversion failed", e)
+                return@withFrame
+            }
+            val frame = VideoFrame(buffer, 0, now)
+            try {
+                frames.deliver(target) { it.capturerObserver.onFrameCaptured(frame) }
+            } finally {
+                frame.release()
+            }
         }
     }
 
-    private suspend fun supervise(config: StreamConfig) {
+    private suspend fun supervise(config: StreamConfig, run: Any) {
         var attempt = 0
         while (currentCoroutineContext().isActive) {
             val startedAt = SystemClock.elapsedRealtime()
             val reason = try {
-                runSession(config)
+                runSession(config, run)
                 "connection closed"
             } catch (e: CancellationException) {
                 throw e
@@ -123,20 +225,21 @@ class WebRTCPublisher(
             // A session that stayed up for a while resets the backoff.
             if (SystemClock.elapsedRealtime() - startedAt > STABLE_SESSION_MS) attempt = 0
             attempt++
-            _status.value = StreamStatus(StreamState.RECONNECTING, reason)
+            report(run, StreamStatus(StreamState.RECONNECTING, reason))
             delay(backoffMs(attempt))
-            _status.value = StreamStatus(StreamState.CONNECTING, reason)
+            report(run, StreamStatus(StreamState.CONNECTING, reason))
         }
     }
 
-    private suspend fun runSession(config: StreamConfig) {
+    private suspend fun runSession(config: StreamConfig, run: Any) {
         val factory = PeerFactory.get(appContext)
         val dropped = CompletableDeferred<String>()
         val gathered = CompletableDeferred<Unit>()
         var peer: PeerConnection? = null
         // Timers started by native callbacks belong to this session, so they cannot outlive
         // (and touch) a peer connection that has already been disposed.
-        val sessionScope = CoroutineScope(currentCoroutineContext().minusKey(Job) + SupervisorJob())
+        val timers = SupervisorJob()
+        val sessionScope = CoroutineScope(currentCoroutineContext().minusKey(Job) + timers)
 
         val observer = object : PeerObserverAdapter() {
             override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {
@@ -147,7 +250,7 @@ class WebRTCPublisher(
                 Log.d(tag, "Peer connection state: $state")
                 when (state) {
                     PeerConnection.PeerConnectionState.CONNECTED ->
-                        _status.value = StreamStatus(StreamState.LIVE)
+                        if (sessionScope.isActive) report(run, StreamStatus(StreamState.LIVE))
                     PeerConnection.PeerConnectionState.FAILED,
                     PeerConnection.PeerConnectionState.CLOSED ->
                         dropped.complete("peer connection $state")
@@ -167,22 +270,23 @@ class WebRTCPublisher(
         }
 
         val source = factory.createVideoSource(false)
-        source.adaptOutputFormat(config.maxWidth, config.maxHeight, config.fps)
-        source.capturerObserver.onCapturerStarted(true)
-        val track = factory.createVideoTrack("perch-video", source)
-
-        val rtcConfig = PeerConnection.RTCConfiguration(emptyList()).apply {
-            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
-        }
-        val pc = factory.createPeerConnection(rtcConfig, observer)
-            ?: throw IOException("Could not create peer connection")
-        peer = pc
-
+        var track: VideoTrack? = null
         var resourceUrl: String? = null
         try {
+            source.adaptOutputFormat(config.maxWidth, config.maxHeight, config.fps)
+            source.capturerObserver.onCapturerStarted(true)
+            val video = factory.createVideoTrack("perch-video", source)
+            track = video
+
+            val rtcConfig = PeerConnection.RTCConfiguration(emptyList()).apply {
+                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+                continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
+            }
+            val pc = factory.createPeerConnection(rtcConfig, observer)
+                ?: throw IOException("Could not create peer connection")
+            peer = pc
             pc.addTransceiver(
-                track,
+                video,
                 RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)
             )
 
@@ -198,17 +302,18 @@ class WebRTCPublisher(
             pc.setRemoteDescriptionSuspend(SessionDescription(SessionDescription.Type.ANSWER, session.answerSdp))
             applyEncoderLimits(pc, config)
 
-            videoSource = source // start feeding frames
+            if (!currentCoroutineContext().isActive || !frames.publish(run, source)) return
             throw IOException(dropped.await())
         } finally {
-            // A slow-to-cancel old session must not clear the source a newer session installed.
-            if (videoSource === source) videoSource = null
+            val delivery = frames.detach(source)
             sessionScope.cancel()
             withContext(NonCancellable) {
                 resourceUrl?.let { runCatching { whip.terminate(it, config.credential) } }
-                runCatching { pc.close() }
-                runCatching { pc.dispose() }
-                runCatching { track.dispose() }
+                timers.join()
+                delivery?.await()
+                runCatching { peer?.close() }
+                runCatching { peer?.dispose() }
+                runCatching { track?.dispose() }
                 runCatching { source.dispose() }
             }
         }

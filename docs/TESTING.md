@@ -274,3 +274,12 @@ Android passed 342 JVM tests and 93 Android 15 PerchTest emulator tests.
 Lint reported 0 errors, 89 warnings and 4 hints. The web viewer passed 288 tests and built successfully.
 Thirteen unit tests simulate camera progress, repeated timestamps, paused recording, storage waits and retry limits.
 Owner and family status tests cover restart visibility. Real camera freezes and Android retry cancellation need field tests.
+
+## Perch 2.0 beta 13
+
+Android passed 354 JVM tests and 94 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 89 warnings and 4 hints.
+The emulator test shuts down CameraX before the camera provider callback runs.
+Unit tests simulate late file completion, storage retries, pause and resume, and video delivery during shutdown.
+The ARM build contains the same application bytecode as the emulator build.
+A physical camera failure during shutdown and external streaming servers remain unverified.

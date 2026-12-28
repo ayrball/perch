@@ -1,8 +1,16 @@
-# Perch 2.0 beta 12
+# Perch 2.0 beta 13
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Stopping and restarting
+
+Stopping the camera cancels pending recording retries.
+A delayed camera startup cannot reopen a stopped session or interrupt the next session.
+Perch still processes the final clip when Android finishes writing it.
+If detection cannot finish during shutdown, Perch keeps the last clip even without confirmed motion.
+Pausing cancels the scheduled retry for low storage. Resuming checks available space again.
 
 ## Camera recovery and remote control
 
