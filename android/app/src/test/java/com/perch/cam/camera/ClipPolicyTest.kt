@@ -16,7 +16,7 @@ class ClipPolicyTest {
 
     @Test
     fun aQuietFileEndsAfterHalfAMinute() {
-        val s = Segment("a", 0)
+        val s = Segment("a", 0, 0)
         assertFalse(roll(s, 29, 29_000))
         assertTrue(roll(s, 30, 30_000))
         assertFalse(roll(s, 30, 30_000, RecordMode.CONTINUOUS))
@@ -24,10 +24,37 @@ class ClipPolicyTest {
 
     @Test
     fun aClipGoesOnUntilItIsQuiet() {
-        val s = Segment("a", 0).apply { onMotion(28_000); onPerson(60_000) }
+        val s = Segment("a", 0, 0).apply { onMotion(28_000); onPerson(60_000) }
         assertFalse(roll(s, 69, 69_000))
         assertTrue(roll(s, 70, 70_000))
         assertTrue("the longest clip still ends", roll(s.apply { onMotion(300_000) }, 300, 300_000))
+    }
+
+    @Test
+    fun recordedTimeDoesNotGoBackwardsOnLateOrEmptyCameraStats() {
+        val segment = Segment("clip", 1_700_000_000_000L, 20_000L)
+        assertEquals(0L, segment.noteDuration(-1L))
+        assertEquals(13L, segment.noteDuration(13_999_999_999L))
+        assertEquals(13L, segment.noteDuration(7_000_000_000L))
+        assertEquals(13L, segment.noteDuration(0L))
+        assertEquals(14L, segment.noteDuration(14_000_000_000L))
+        assertEquals(14L, segment.durationSeconds)
+        assertEquals(1_700_000_000_000L, segment.startedAtMs)
+    }
+
+    @Test
+    fun finalStatsWorkWithoutAnyProgressEvents() {
+        val segment = Segment("clip", 10_000L, 40_000L)
+        assertEquals(61L, segment.noteDuration(61_234_000_000L))
+        assertEquals(61L, segment.durationSeconds)
+    }
+
+    @Test
+    fun aRepeatedClockReadingCannotReuseTheRecordingPath() {
+        val names = List(100) { recordingFileName(1_700_000_000_000L) }
+        assertEquals(100, names.toSet().size)
+        assertTrue(names.all { it.startsWith("PERCH_") && it.endsWith(".mp4") })
+        assertEquals(1, names.map { it.substringBeforeLast('_') }.toSet().size)
     }
 
     @Test
@@ -41,7 +68,7 @@ class ClipPolicyTest {
 class IdleHoldTest {
     private val hold = IdleHold<String>()
     private fun finish(name: String, start: Long, motionAt: Long? = null, mode: RecordMode = RecordMode.MOTION) =
-        hold.onFinished(Segment(name, start).apply { durationSeconds = 30; motionAt?.let(::onMotion) }, mode)
+        hold.onFinished(Segment(name, start, start).apply { noteDuration(30_000_000_000L); motionAt?.let(::onMotion) }, mode)
             .let { d -> d.save.map { it.file } to d.discard.map { it.file } }
 
     @Test
@@ -76,9 +103,92 @@ class IdleHoldTest {
     }
 
     @Test
+    fun clockJumpForwardsDoesNotDropTheStartOfMotion() {
+        finish("a", 0)
+        val next = Segment("b", 3_630_000, 30_000).apply { onMotion(35_000) }
+        assertEquals(listOf("a", "b"), hold.onFinished(next, RecordMode.MOTION).save.map { it.file })
+    }
+
+    @Test
+    fun clockJumpBackDoesNotJoinTwoUnrelatedRecordings() {
+        finish("a", 0)
+        val next = Segment("b", 30_000, 3_630_000).apply { onMotion(3_632_000) }
+        val result = hold.onFinished(next, RecordMode.MOTION)
+        assertEquals(listOf("b"), result.save.map { it.file })
+        assertEquals(listOf("a"), result.discard.map { it.file })
+    }
+
+    @Test
+    fun aLateQuietFileCannotReplaceTheNextClipsPreroll() {
+        finish("new", 60_000)
+        assertEquals(emptyList<String>() to listOf("late"), finish("late", 0))
+        assertEquals(listOf("new", "motion") to emptyList<String>(), finish("motion", 90_000, 91_000))
+    }
+
+    @Test
+    fun lateActiveFootageIsSavedWithoutConsumingANewerHeldFile() {
+        finish("new", 60_000)
+        assertEquals(listOf("late") to emptyList<String>(), finish("late", 0, 1_000))
+        assertEquals("new", hold.flush()?.file)
+    }
+
+    @Test
+    fun lateContinuousFootageCannotRemoveTheNewerQuietFile() {
+        finish("new", 60_000)
+        assertEquals(listOf("late") to emptyList<String>(), finish("late", 0, mode = RecordMode.CONTINUOUS))
+        assertEquals("new", hold.flush()?.file)
+    }
+
+    @Test
+    fun aLateFileCannotBecomePrerollWhenTheNewerFileWasAlreadySaved() {
+        finish("new", 60_000, 61_000)
+        assertEquals(emptyList<String>() to listOf("late"), finish("late", 0))
+        assertNull(hold.flush())
+    }
+
+    @Test
+    fun aFractionalSecondDoesNotPushTheActualGapPastTheLimit() {
+        val quiet = Segment("quiet", 0, 0).apply { noteDuration(30_900_000_000L) }
+        hold.onFinished(quiet, RecordMode.MOTION)
+        assertEquals(listOf("quiet", "motion") to emptyList<String>(), finish("motion", 40_400, 41_000))
+    }
+
+    @Test
+    fun oneMillisecondBeyondTheGapLimitIsTooLate() {
+        val quiet = Segment("quiet", 0, 0).apply { noteDuration(30_900_000_000L) }
+        hold.onFinished(quiet, RecordMode.MOTION)
+        assertEquals(listOf("motion") to listOf("quiet"), finish("motion", 40_901, 41_000))
+    }
+
+    @Test
+    fun aLateQuietFileAfterStopCannotBecomePartOfTheRestartedSession() {
+        assertNull(hold.stop(awaitingFinalFile = true))
+        val restarted = IdleHold<String>()
+        val live = Segment("new", 30_500, 30_500).apply { onMotion(31_000) }
+        assertEquals(emptyList<String>() to listOf("old"), finish("old", 0))
+        assertNull(hold.flush())
+        assertEquals(listOf(live), restarted.onFinished(live, RecordMode.MOTION).save)
+    }
+
+    @Test
+    fun stoppingDoesNotLoseTheLastActiveFilesLeadIn() {
+        finish("quiet", 0)
+        assertNull(hold.stop(awaitingFinalFile = true))
+        assertEquals(listOf("quiet", "active") to emptyList<String>(), finish("active", 30_000, 31_000))
+        assertNull(hold.flush())
+    }
+
+    @Test
+    fun stoppingBetweenFilesReleasesTheHeldClipOnce() {
+        finish("quiet", 0)
+        assertEquals("quiet", hold.stop(awaitingFinalFile = false)?.file)
+        assertNull(hold.stop(awaitingFinalFile = false))
+    }
+
+    @Test
     fun lateMotionInAnOldFileStaysWithThatFile() {
-        val old = Segment("old", 0)
-        val new = Segment("new", 30_000)
+        val old = Segment("old", 0, 0)
+        val new = Segment("new", 30_000, 30_000)
         old.onMotion(31_000)
         assertTrue(old.hadActivity)
         assertFalse(new.hadActivity)

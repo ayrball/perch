@@ -217,3 +217,11 @@ Lint reported 0 errors and 88 warnings. The storage tests cover 96 quality and d
 10,000 indexed clips, incorrect file sizes, insufficient space and camera fallback.
 The emulator used simulated free space and real files, including sparse files for size limits.
 Tests check the duration limit passed to CameraX. Real 4K rollover under load remains unverified.
+
+## Perch 2.0 beta 6
+
+Android passed 295 JVM tests and 65 tests on the Android 15 PerchTest emulator.
+Lint reported 0 errors and 88 warnings. The new JVM tests simulate clock changes,
+repeated file timestamps, empty or late recording statistics, late finishes after restart
+and the 10,001 millisecond gap boundary. They do not change the emulator clock.
+A thrown CameraX stop during reconfiguration and physical phone recording remain unverified.

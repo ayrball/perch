@@ -4,16 +4,25 @@ import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.RecordMode
 
 /** One recording file and what happened in it. Each file has its own, so late events never mix. */
-class Segment<F>(val file: F, val startedAtMs: Long) {
+class Segment<F>(val file: F, val startedAtMs: Long, val startedElapsedMs: Long) {
     @Volatile var hadMotion = false
         private set
     @Volatile var hadPerson = false
         private set
+    // Activity times use elapsed realtime. Only startedAtMs uses wall time.
     @Volatile var firstActivityMs: Long? = null
         private set
     @Volatile var lastActivityMs: Long? = null
         private set
-    @Volatile var durationSeconds = 0L
+    @Volatile var durationMs = 0L
+        private set
+    val durationSeconds: Long get() = durationMs / 1000L
+
+    // CameraX can report zero at Finalize after reporting progress.
+    fun noteDuration(recordedNanos: Long): Long {
+        durationMs = maxOf(durationMs, recordedNanos / 1_000_000L)
+        return durationSeconds
+    }
 
     val hadActivity: Boolean get() = lastActivityMs != null
 
@@ -57,19 +66,38 @@ class IdleHold<F> {
     data class Decision<F>(val save: List<Segment<F>>, val discard: List<Segment<F>>)
 
     private var held: Segment<F>? = null
+    private var latestFinishedStartMs = -1L
+    private var stopped = false
+
+    /** Retire this session before a new start. Its last file can still need the held lead-in. */
+    fun stop(awaitingFinalFile: Boolean): Segment<F>? {
+        stopped = true
+        return if (awaitingFinalFile) null else flush()
+    }
 
     fun onFinished(segment: Segment<F>, mode: RecordMode): Decision<F> {
+        val keep = segment.hadActivity || mode == RecordMode.CONTINUOUS
+        if (segment.startedElapsedMs < latestFinishedStartMs) {
+            return if (keep) Decision(listOf(segment), emptyList())
+            else Decision(emptyList(), listOf(segment))
+        }
+        latestFinishedStartMs = segment.startedElapsedMs
         val previous = held
         held = null
         val save = mutableListOf<Segment<F>>()
         val discard = mutableListOf<Segment<F>>()
         if (previous != null) {
             val first = segment.firstActivityMs
-            val showsTheStart = first != null && first - segment.startedAtMs <= ClipPolicy.PREROLL_MS
-            val follows = segment.startedAtMs - (previous.startedAtMs + previous.durationSeconds * 1000) <= ClipPolicy.MAX_GAP_MS
+            val showsTheStart = first != null && first - segment.startedElapsedMs in 0L..ClipPolicy.PREROLL_MS
+            val gap = segment.startedElapsedMs - previous.startedElapsedMs - previous.durationMs
+            val follows = gap in 0L..ClipPolicy.MAX_GAP_MS
             (if (follows && (showsTheStart || mode == RecordMode.CONTINUOUS)) save else discard).add(previous)
         }
-        if (segment.hadActivity || mode == RecordMode.CONTINUOUS) save.add(segment) else held = segment
+        when {
+            keep -> save.add(segment)
+            stopped -> discard.add(segment)
+            else -> held = segment
+        }
         return Decision(save, discard)
     }
 

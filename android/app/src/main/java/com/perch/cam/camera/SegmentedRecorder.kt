@@ -16,6 +16,12 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
+
+internal fun recordingFileName(startedAtMs: Long): String {
+    val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date(startedAtMs))
+    return "PERCH_${timestamp}_${UUID.randomUUID()}.mp4"
+}
 
 class SegmentedRecorder(
     private val context: Context,
@@ -27,7 +33,6 @@ class SegmentedRecorder(
     private val retention by lazy {
         RetentionManager(PerchApp.instance.database.recordingDao(), PerchPreferences(context), recordingDir)
     }
-    private val dateFormat = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US) // ms: two segments can start within a second
 
     companion object {
         /** Where finished and in-progress mp4 segments live. */
@@ -41,11 +46,8 @@ class SegmentedRecorder(
         }
     }
 
-    fun createNextRecordingFile(): File {
-        val timestamp = dateFormat.format(Date())
-        val fileName = "PERCH_$timestamp.mp4"
-        return File(recordingDir, fileName)
-    }
+    fun createNextRecordingFile(startedAtMs: Long): File =
+        File(recordingDir, recordingFileName(startedAtMs))
 
     fun onSegmentCompleted(
         file: File,
