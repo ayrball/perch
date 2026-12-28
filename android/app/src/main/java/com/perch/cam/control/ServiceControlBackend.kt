@@ -40,7 +40,7 @@ class ServiceControlBackend(
     private val siren: SirenPlayer,
     private val battery: StateFlow<BatteryStatus>,
     private val whep: WhepServer,
-    private val awayServers: () -> List<PeerConnection.IceServer>,
+    private val awayServers: (String) -> List<PeerConnection.IceServer>,
     private val greeter: Greeter,
     private val messageStore: MessageStore,
     private val scope: CoroutineScope
@@ -54,6 +54,19 @@ class ServiceControlBackend(
 
     @Volatile
     private var cachedCounts: DbCounts? = null
+
+    override fun accessHistory() = AccessHistory(context).rows()
+
+    override fun revokeFamily(id: String): Boolean {
+        var removed = false
+        preferences.updateSettings { s ->
+            val old = FamilyCode.decode(s.familyCodes)
+            val keep = old.filterNot { it.id == id }
+            removed = old.size != keep.size
+            if (removed) s.copy(familyCodes = FamilyCode.encode(keep)) else s
+        }
+        return removed
+    }
 
     override suspend fun status(): StatusSnapshot {
         val engine = cameraEngine.engineState.value
@@ -113,7 +126,13 @@ class ServiceControlBackend(
                 pending = counts.pending,
                 uploaded = counts.uploaded,
                 quotaUsedBytes = backup.quotaUsedBytes,
-                quotaTotalBytes = backup.quotaTotalBytes
+                quotaTotalBytes = backup.quotaTotalBytes,
+                issue = when {
+                    backupState != "connected" || !settings.autoUpload -> null
+                    backup.driveFull -> "full"
+                    backup.lastError != null -> "failed"
+                    else -> null
+                }
             ),
             service = PerchService.of(settings)
         )
@@ -176,7 +195,10 @@ class ServiceControlBackend(
         event.takeIf { it.type == AlertType.MESSAGE }?.let { Greeter.visitorMessage(context, it.timestamp) }
 
     override suspend fun openLive(offerSdp: String, away: Boolean): WhepAnswer =
-        whep.open(offerSdp, if (away) awayServers() else null)
+        whep.open(offerSdp, if (away) awayServers("") else null)
+
+    override suspend fun familyLive(offerSdp: String, token: String): WhepAnswer =
+        whep.open(offerSdp, awayServers(token))
 
     override suspend fun closeLive(sessionId: String): Boolean = whep.close(sessionId)
 

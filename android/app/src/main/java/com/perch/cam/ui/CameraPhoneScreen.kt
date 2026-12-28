@@ -86,6 +86,7 @@ fun CameraPhoneScreen(
         .collectAsState(ClipSummary())
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     WhileVisible { while (true) { now = System.currentTimeMillis(); delay(15_000) } }
+    var dark by remember { mutableStateOf(false) }
     var askStop by remember { mutableStateOf(false) }
 
     TopBar(s.cameraName.ifBlank { "Camera" }, null) {
@@ -116,6 +117,10 @@ fun CameraPhoneScreen(
             )
         }
         Line()
+        if (service != null && hasCamera) {
+            ValueRow("Black screen", "Double tap to return") { dark = true }
+            Line()
+        }
         ValueRow("Clips", "See the day", icon = Icons.Outlined.VideoLibrary, onClick = onClips)
         Line()
         ValueRow(
@@ -125,6 +130,7 @@ fun CameraPhoneScreen(
                 backup.needsAuth -> "Sign in again"
                 backup.driveFull -> "Drive is full"
                 !s.autoUpload -> "Off"
+                backup.lastError != null -> "Check backup"
                 clips.waiting > 0 -> "${clips.waiting} to save"
                 else -> "All saved"
             },
@@ -166,6 +172,7 @@ fun CameraPhoneScreen(
         }
         button()
     }
+    if (dark && service != null && hasCamera) BlackScreen { dark = false }
     if (askStop) Confirm(
         "Stop recording?", "Nothing is recorded and nobody can watch until you start it again.", "Stop", { askStop = false }, onStop
     )

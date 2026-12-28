@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useDialog } from '../hooks/useDialog'
 import { useClip, useSnapshot, type ClipLoad } from '../hooks/useMedia'
 import type { PerchClient, PerchEvent } from '../lib/api'
 import { eventLabel, type DayEvent } from '../lib/day'
 import { clipFilename, formatBytes, formatClock } from '../lib/format'
+import { DisplayControls } from './DisplayControls'
+import { SyncTrack, tracksFor } from './SyncTrack'
 import { Icon } from './Icon'
 import { IconButton } from './IconButton'
 
@@ -18,6 +20,8 @@ const tooLarge = (event: PerchEvent) => (event.clipBytes ?? 0) > MAX_CLIP_BYTES
 interface ClipViewProps {
   /** Newest first. */
   events: DayEvent[]
+  allEvents: DayEvent[]
+  guest: (id: string) => boolean
   openKey: string
   clientFor: (cameraId: string) => PerchClient | null
   onOpen: (key: string) => void
@@ -79,7 +83,7 @@ function useEvent(events: DayEvent[], openKey: string, clientFor: ClipViewProps[
   return { event, client, refresh }
 }
 
-export function ClipView({ events, openKey, clientFor, onOpen, onClose }: ClipViewProps) {
+export function ClipView({ events, allEvents, guest, openKey, clientFor, onOpen, onClose }: ClipViewProps) {
   const dialog = useDialog<HTMLDivElement>(onClose)
   const { event, client, refresh } = useEvent(events, openKey, clientFor)
   const clipId = event?.clipState === 'ready' && !tooLarge(event) ? event.clipId : null
@@ -105,9 +109,9 @@ export function ClipView({ events, openKey, clientFor, onOpen, onClose }: ClipVi
 
       {load.state === 'ready' ? (
         // Several events can share one clip: each starts at its own place, without a new download.
-        <Player key={`${event.key} ${load.url}`} url={load.url} event={event} />
+        <Player key={`${event.key} ${load.url}`} url={load.url} event={event} allEvents={allEvents} clientFor={clientFor} />
       ) : (
-        <Placeholder event={event} client={client} load={load} onRetry={retry} />
+        <Placeholder event={guest(event.cameraId) ? { ...event, driveFileId: null } : event} client={client} load={load} onRetry={retry} />
       )}
 
       <footer className="clip-footer">
@@ -116,7 +120,7 @@ export function ClipView({ events, openKey, clientFor, onOpen, onClose }: ClipVi
           <IconButton icon="next" label="Next event" aria-disabled={!newer} onClick={() => newer && onOpen(newer.key)} />
         </div>
         <div className="button-row">
-          {event.clipBackedUp && event.clipState !== 'deleted' && <p className="muted">Saved to Drive</p>}
+          {!guest(event.cameraId) && event.clipBackedUp && event.clipState !== 'deleted' && <p className="muted">Saved to Drive</p>}
           {load.state === 'ready' && (
             <a className="button" href={load.url} download={clipFilename(event.cameraName, event.timestamp)}>
               <Icon name="download" size={20} />
@@ -129,12 +133,19 @@ export function ClipView({ events, openKey, clientFor, onOpen, onClose }: ClipVi
   )
 }
 
-function Player({ url, event }: { url: string; event: DayEvent }) {
+type PlayerProps = Pick<ClipViewProps, 'allEvents' | 'clientFor'> & { url: string; event: DayEvent }
+
+function Player({ url, event, allEvents, clientFor }: PlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState(0)
   const [duration, setDuration] = useState(event.clipSeconds ?? 0)
   const [broken, setBroken] = useState(false)
+  const [waiting, setWaiting] = useState(false)
+  const [selected, setSelected] = useState<string[]>([])
+  const tracks = useMemo(() => tracksFor(allEvents, event, duration, MAX_CLIP_BYTES), [allEvents, event, duration])
+  const angles = tracks.filter(track => selected.includes(track.id))
+  const instant = (event.clipStart ?? 0) + time * 1000
 
   const play = () => void videoRef.current?.play().catch(() => setPlaying(false))
 
@@ -169,19 +180,48 @@ function Player({ url, event }: { url: string; event: DayEvent }) {
 
   return (
     <>
-      <div className="clip-stage">
-        <video
-          ref={videoRef}
-          src={url}
-          playsInline
-          aria-label="Clip"
-          onLoadedMetadata={begin}
-          onTimeUpdate={syncTime}
-          onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
-          onError={() => setBroken(true)}
-        />
+      <div className={angles.length ? 'clip-stage synced' : 'clip-stage'}>
+        <div className="angle">
+          {angles.length > 0 && <span className="tile-label">{event.cameraName}</span>}
+          <video
+            ref={videoRef}
+            src={url}
+            playsInline
+            aria-label="Clip"
+            onLoadedMetadata={begin}
+            onTimeUpdate={syncTime}
+            onWaiting={() => setWaiting(true)}
+            onPlaying={() => setWaiting(false)}
+            onSeeking={syncTime}
+            onSeeked={syncTime}
+            onEnded={() => setPlaying(false)}
+            onPlay={() => setPlaying(true)}
+            onPause={() => {
+              syncTime()
+              setPlaying(false)
+            }}
+            onError={() => setBroken(true)}
+          />
+        </div>
+        {angles.map(track => (
+          <SyncTrack key={track.id} track={track} client={clientFor(track.id)}
+            instant={instant} playing={playing && !waiting} />
+        ))}
       </div>
+      {tracks.length > 0 && (
+        <div className="chips small sync-picker" role="group" aria-label="Synchronized cameras">
+          <span>Compare · {new Date(instant).toLocaleTimeString()}</span>
+          {tracks.map(track => {
+            const on = selected.includes(track.id)
+            return (
+              <button key={track.id} aria-pressed={on} disabled={!on && angles.length >= 3}
+                onClick={() => setSelected(on ? selected.filter(id => id !== track.id) : [...angles.map(t => t.id), track.id])}>
+                {track.name}
+              </button>
+            )
+          })}
+        </div>
+      )}
       <div className="player">
         <IconButton
           icon={playing ? 'pause' : 'play'}
@@ -201,6 +241,7 @@ function Player({ url, event }: { url: string; event: DayEvent }) {
         <span className="clock">
           {formatClock(time)} / {formatClock(duration)}
         </span>
+        <DisplayControls videoRef={videoRef} />
       </div>
     </>
   )

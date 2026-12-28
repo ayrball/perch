@@ -117,9 +117,11 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
     val state by link.state.whileVisible()
     val status = (state as? LinkState.Online)?.status
     val scope = rememberCoroutineScope()
-    val sound = rememberLiveSound(link)
+    val owner = status?.access == "owner"
+    val sound = if (owner) rememberLiveSound(link) else remember { LiveSound() }
     var message by remember(link) { mutableStateOf<String?>(null) }
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(owner) { if (!owner) sheet = null }
     var showBoxes by rememberSaveable { mutableStateOf(false) }
     val light = rememberAsked<Boolean>(link)
     val zoom = rememberAsked<Float>(link)
@@ -150,15 +152,33 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
         message = if (ok) "Now hold the button and talk." else "Allow the microphone for Perch in Android's settings to talk."
     }
 
+    val viewer = LocalViewer.current
+    val full = monitorFullscreen(true)
+    val pip = viewer.inPip
+    // A hands-free conversation must stop when rotation hides its stop button.
+    LaunchedEffect(full.active, pip, sound) {
+        if (full.active || pip) sound.talk(false)
+        if (pip) sound.listen(false)
+    }
     val picture: @Composable (Modifier) -> Unit = { m ->
         Box(m, contentAlignment = Alignment.Center) {
             LiveView(link, state, Modifier.matchParentSize(), fill = false) {
-                if (status != null) {
+                if (owner && status != null && !pip) {
                     if (showBoxes) ObjectBoxes(status)
                     PictureTouch(zoom.shown(status.zoom), setZoom) { x, y -> send({}) { link.client.focusAt(x, y) } }
                 }
             }
-            if (status != null && status.maxZoom > status.minZoom + 0.1f) {
+            if (!pip) {
+                val floatVideo: (() -> Unit)? = if (viewer.supportsPip && viewer.allowPip) {
+                    {
+                        sound.talk(false)
+                        sound.listen(false)
+                        viewer.enterPip()
+                    }
+                } else null
+                MonitorControls(full, floatVideo)
+            }
+            if (owner && !pip && !full.active && status != null && status.maxZoom > status.minZoom + 0.1f) {
                 ZoomChips(status, zoom.shown(status.zoom), Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp), setZoom)
             }
         }
@@ -209,28 +229,28 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
         { RoundButton(Icons.Outlined.Tune, "More", enabled = status != null) { sheet = "more" } }
     )
 
-    if (landscape) {
+    if (landscape || pip) {
         Row(Modifier.weight(1f)) {
             picture(Modifier.weight(1f).fillMaxHeight())
-            Column(Modifier.width(196.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
+            if (!full.active && !pip) Column(Modifier.width(196.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
                 TopBar(link.name, onBack)
                 line()
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) { buttons[0](); buttons[1]() }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { buttons[2]() }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) { buttons[3](); buttons[4]() }
+                if (owner) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) { buttons[0](); buttons[1]() }
+                if (owner) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { buttons[2]() }
+                if (owner) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) { buttons[3](); buttons[4]() }
             }
         }
     } else {
         TopBar(link.name, onBack)
         picture(Modifier.weight(1f).fillMaxWidth())
         line()
-        Row(
+        if (owner) Row(
             Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 16.dp),
             horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically
         ) { buttons.forEach { it() } }
     }
 
-    if (sheet != null) ModalBottomSheet(
+    if (owner && !pip && sheet != null) ModalBottomSheet(
         onDismissRequest = { sheet = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Color(0xFF181A19), contentColor = palette.ink
     ) {

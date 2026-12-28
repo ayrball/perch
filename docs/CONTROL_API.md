@@ -239,3 +239,15 @@ room      = hex(SHA-256(key(service)))
 ### In the tunnel
 
 One data channel labelled `http` for each HTTP connection; other labels only hold the tunnel open. Binary messages (at most 16 KB) are the bytes of the connection. Text messages steer it: `a<bytes>` confirms bytes that were used, and at most 1 MB may be unconfirmed; `e` is the end of the camera's answer.
+
+## Perch 2 family access
+
+The camera creates up to five individual family codes. Only the owner can list and revoke them.
+`GET /api/family` returns public selectors, names, clip permissions and recent access history.
+`DELETE /api/family/{id}` revokes one selector. Existing connections can reconnect during a change.
+For a family proof, include the public selector as `guest` in the hello request.
+Use the full family code as the bearer credential. Never put it in the URL.
+
+A family viewer can read reduced status and open video-only live sessions.
+It can close only its own live sessions. Clip access also permits event lists, streams, snapshots and recorded videos.
+Videos can contain audio. Family codes do not permit controls, calls or separate voice messages.

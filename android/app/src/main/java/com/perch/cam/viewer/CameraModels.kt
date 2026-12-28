@@ -32,10 +32,18 @@ data class CameraStatus(
     val hasLight: Boolean = false,
     val canHear: Boolean = false,
     val speaking: Boolean = false,
+    val access: String = "owner",
+    val charging: Boolean = false,
+    val freeBytes: Long? = null,
+    val throttled: Boolean = false,
+    val backupState: String = "",
+    val backupQueue: Int = 0,
+    val lastClip: Long? = null,
     val service: String? = null
 ) {
     companion object {
         fun from(m: Map<String, Any?>): CameraStatus? {
+            val backup = m["backup"] as? Map<*, *>
             val battery = m["battery"] as? Map<*, *>
             val storage = m["storage"] as? Map<*, *>
             val limits = m["limits"] as? Map<*, *>
@@ -67,6 +75,13 @@ data class CameraStatus(
                 hasLight = limits?.get("light") == true,
                 canHear = m["canHear"] == true,
                 speaking = m["speaking"] == true,
+                access = m["access"] as? String ?: "owner",
+                charging = battery?.get("charging") == true,
+                freeBytes = (storage?.get("freeBytes") as? Number)?.toLong(),
+                throttled = m["throttled"] == true,
+                backupState = backup?.get("issue") as? String ?: if (backup?.get("state") == "connected" && backup["autoUpload"] == false) "off" else (backup?.get("state") as? String).orEmpty(),
+                backupQueue = (backup?.get("pending") as? Number)?.toInt() ?: 0,
+                lastClip = (m["lastClipAt"] as? Number)?.toLong(),
                 service = ServiceAddress.clean(m["service"] as? String)
             )
         }

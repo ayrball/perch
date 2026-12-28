@@ -59,6 +59,7 @@ class SettingsCodecTest {
         motionDetectionEnabled = false,
         motionSensitivity = 0.25f,
         objectDetectionEnabled = false,
+        remoteAlerts = true,
         viewerAlerts = ViewerAlerts.PEOPLE,
         zoom = 2.5f,
         exposure = -3,
@@ -78,6 +79,7 @@ class SettingsCodecTest {
         controlServerEnabled = true,
         controlPort = 9090,
         controlToken = "tok-123",
+        familyCodes = "private-family-code",
         awayEnabled = false,
         autoStartOnBoot = false
     )

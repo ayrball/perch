@@ -1,0 +1,151 @@
+package com.perch.cam.ui
+
+import android.app.Activity
+import android.app.KeyguardManager
+import android.app.PictureInPictureParams
+import android.content.Context
+import android.content.pm.PackageManager
+import android.hardware.biometrics.BiometricManager.Authenticators
+import android.hardware.biometrics.BiometricPrompt
+import android.os.Build
+import android.os.CancellationSignal
+import android.util.Rational
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import org.json.JSONArray
+
+internal val LocalViewer = staticCompositionLocalOf<ViewerSession> { error("Missing viewer session") }
+
+/** Only preferences survive process death. Each activity starts locked if protection is on. */
+internal class ViewerSession(private val activity: ComponentActivity) {
+    val window get() = activity.window
+    private val prefs = activity.getSharedPreferences("perch_viewer_options", Context.MODE_PRIVATE)
+    var lockEnabled by mutableStateOf(prefs.getBoolean("unlock", false))
+        private set
+    var unlocked by mutableStateOf(false)
+        private set
+    var layout by mutableStateOf(WallLayout.entries.firstOrNull { it.name == prefs.getString("layout", null) } ?: WallLayout.AUTO)
+        private set
+    var order by mutableStateOf(runCatching {
+        val array = JSONArray(prefs.getString("order", "[]") ?: "[]")
+        List(array.length()) { array.getString(it) }
+    }.getOrDefault(emptyList()))
+        private set
+    var fullscreen by mutableStateOf(prefs.getBoolean("fullscreen", true))
+        private set
+    val supportsPip = activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    var allowPip by mutableStateOf(prefs.getBoolean("pip", true))
+        private set
+    var inPip by mutableStateOf(activity.isInPictureInPictureMode)
+    var busy by mutableStateOf(false)
+        private set
+    private var signal: CancellationSignal? = null
+    private var enrolling = false
+    private val credential = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        finishPrompt(it.resultCode == Activity.RESULT_OK)
+    }
+
+    fun chooseLayout(value: WallLayout) {
+        layout = value
+        prefs.edit().putString("layout", value.name).apply()
+    }
+
+    fun reorder(ids: List<String>) {
+        order = ids
+        prefs.edit().putString("order", JSONArray(ids).toString()).apply()
+    }
+
+    fun useFullscreen(value: Boolean) {
+        fullscreen = value
+        prefs.edit().putBoolean("fullscreen", value).apply()
+    }
+
+    fun usePip(value: Boolean) {
+        allowPip = value
+        prefs.edit().putBoolean("pip", value).apply()
+    }
+
+    fun enterPip() {
+        if (!supportsPip || !allowPip || inPip || (lockEnabled && !unlocked)) return
+        val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()
+        if (!runCatching { activity.enterPictureInPictureMode(params) }.getOrDefault(false)) {
+            notifyUser("Allow picture-in-picture for Perch in Android settings.")
+        }
+    }
+
+    fun refreshLock() {
+        // Another activity can enable protection while this one is stopped.
+        lockEnabled = prefs.getBoolean("unlock", false)
+    }
+
+    fun lock() {
+        unlocked = false
+    }
+
+    fun disableLock() {
+        if (!unlocked) return
+        lockEnabled = false
+        prefs.edit().putBoolean("unlock", false).apply()
+    }
+
+    private fun notifyUser(message: CharSequence) = Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+
+    private fun finishPrompt(ok: Boolean) {
+        if (!busy) return
+        busy = false
+        signal = null
+        if (ok) {
+            unlocked = true
+            if (enrolling) {
+                lockEnabled = true
+                prefs.edit().putBoolean("unlock", true).apply()
+            }
+        }
+        enrolling = false
+    }
+
+    fun dispose() {
+        signal?.cancel()
+        finishPrompt(false)
+    }
+
+    @Suppress("DEPRECATION")
+    fun authenticate(enable: Boolean = false) {
+        if (busy) return
+        val keyguard = activity.getSystemService(KeyguardManager::class.java)
+        if (keyguard?.isDeviceSecure != true) {
+            notifyUser("Set a screen lock in Android settings first.")
+            return
+        }
+        busy = true
+        enrolling = enable
+        val title = if (enable) "Protect Perch viewer" else "Unlock Perch viewer"
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val builder = BiometricPrompt.Builder(activity).setTitle(title)
+                if (Build.VERSION.SDK_INT >= 30) {
+                    builder.setAllowedAuthenticators(Authenticators.BIOMETRIC_WEAK or Authenticators.DEVICE_CREDENTIAL)
+                } else builder.setDeviceCredentialAllowed(true)
+                val cancel = CancellationSignal()
+                signal = cancel
+                builder.build().authenticate(cancel, activity.mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = finishPrompt(true)
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        finishPrompt(false)
+                        notifyUser(errString)
+                    }
+                })
+            } else {
+                credential.launch(checkNotNull(keyguard.createConfirmDeviceCredentialIntent(title, null)))
+            }
+        } catch (_: RuntimeException) {
+            finishPrompt(false)
+            notifyUser("Android could not open the unlock screen. Try again.")
+        }
+    }
+}

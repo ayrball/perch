@@ -161,3 +161,18 @@ Recordings at twice the needed size; a recorder that reported "recording" while 
 - The hardened `docs/mediamtx.yml` against a real MediaMTX server.
 - The Google sign-in, upload and clean-up round trip (needs a Google Cloud OAuth client and account).
 - A reboot of a real phone, and long soak runs (hours/days).
+
+## Perch 2.0 beta 1
+
+Local runs cover 268 web tests and 36 service tests. The local room test completed 50 connections.
+The push simulation completed 120 requests across 40 accounts with 20 device transfers and zero stale sends.
+Providers were simulated. These counts do not establish real delivery rates or public capacity.
+Manual emulator checks include zone settings and exiting the black camera screen with a double tap.
+Check a physical phone for microphone contention, heat, lock screen, background alerts and Drive restore before release.
+
+Android passed 264 JVM tests and 46 instrumentation tests on the Android 15 PerchTest emulator.
+One cold start crashed in native sound inference with the optimized delegate active.
+After disabling that delegate, five fresh app processes each loaded and ran the model eight times on silence.
+The full device suite also passed. The emulator had no live microphone input.
+Lint reported zero errors and 88 warnings. The phone APK passed ZIP alignment and ARM64 library segment checks for 16 KB.
+The APK uses the same debug signing certificate as the local 1.3.0 installer.

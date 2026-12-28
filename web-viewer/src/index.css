@@ -1690,3 +1690,203 @@ progress {
     scroll-behavior: auto !important;
   }
 }
+
+/* Wall arrangement */
+.wall-tools, .scrub, .review, .health article header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.wall-tools {
+  justify-content: center;
+  flex-wrap: wrap;
+  padding: 0 0 10px;
+}
+
+.wall-tools > button {
+  min-height: 44px;
+  padding: 4px 14px;
+  border: 1px solid var(--control-line);
+  border-radius: 24px;
+}
+
+.wall-tools > button[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: currentColor;
+}
+
+.wall-tools p {
+  flex-basis: 100%;
+  text-align: center;
+  color: var(--muted);
+}
+
+.tile[draggable='true'] .tile-open { cursor: grab }
+.tile[data-moving='true'] { opacity: .58 }
+.tile[data-target='true'], .tile[data-moving='true'] {
+  outline: 3px solid var(--accent);
+  outline-offset: -4px;
+}
+
+/* Day review */
+.timeline, .health article {
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 16px;
+  min-width: 0;
+}
+
+.timeline .muted, .health article p { font-size: 14px }
+
+.film {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 6px;
+  margin: 14px 0 8px;
+}
+
+.film button {
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--blank);
+  color: var(--muted);
+  font-size: clamp(11px, 2.8vw, 13px);
+  font-weight: 600;
+  padding-bottom: 4px;
+}
+
+.film .photo { border-radius: 0; margin-bottom: 4px }
+.film button:hover { box-shadow: 0 0 0 2px var(--control-line) }
+.film [aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.scrub input, .player input { flex: 1; min-width: 0; width: 0 }
+.scrub button:disabled, .sync-picker button:disabled { opacity: .4; cursor: default }
+
+.review {
+  width: 100%;
+  justify-content: space-between;
+  padding: 10px 12px;
+  min-height: 44px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+  text-align: left;
+  overflow-wrap: anywhere;
+  border-radius: 12px;
+}
+
+.review svg { flex: none }
+.review:hover { box-shadow: inset 0 0 0 1px var(--accent) }
+
+/* Playback */
+.angle {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: #080908;
+  text-align: center;
+}
+
+.angle video { position: absolute; inset: 0 }
+.angle .tile-label, .resume-angle { z-index: 1 }
+.clip-stage.synced {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.synced .angle { border-radius: 12px }
+.synced .angle:first-child:nth-last-child(3) { grid-column: 1 / -1 }
+.sync-picker {
+  align-items: center;
+  justify-content: center;
+  padding: 8px 12px 0;
+  max-height: 22dvh;
+  overflow: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.display-error {
+  position: absolute;
+  top: 74px;
+  right: 12px;
+  padding: 10px;
+  background: var(--raised);
+  color: var(--error);
+  border-radius: 12px;
+}
+
+.live-title h2 { overflow-wrap: anywhere }
+
+/* Health */
+.health { width: min(100%, 1220px); margin: 0 auto; padding: 0 16px 40px }
+.health > h2 { margin-top: 24px }
+.health-grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+  margin-top: 24px;
+}
+
+.health article {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 22px;
+}
+
+.health article header { justify-content: space-between; flex-wrap: wrap }
+.health h3 { overflow-wrap: anywhere }
+.health header .dot { display: inline-block }
+.health dl {
+  margin: 0;
+  padding: 16px 0;
+  border-block: 1px solid var(--line);
+  display: grid;
+  gap: 10px;
+  grid-template-columns: auto 1fr;
+}
+
+.health dt { color: var(--muted) }
+.health dd { text-align: right; margin: 0; font-variant-numeric: tabular-nums }
+.health .chips { margin-top: auto }
+
+@media (orientation: portrait) {
+  .synced:has(> :last-child:nth-child(2)) { grid-template-columns: 1fr }
+}
+
+@media (max-width: 500px) {
+  .view-bar .segments button, .wall-tools .segments button {
+    min-width: 0;
+    padding-inline: 10px;
+    font-size: 14px;
+  }
+  .wall-tools, .player, .live-header { gap: 4px }
+  .player .clock { font-size: 13px }
+  .timeline { padding: 10px }
+  .angle .tile-label { font-size: 13px; padding: 20px 8px 6px }
+}
+
+@media (max-width: 370px) {
+  .view-bar h1 { font-size: 17px }
+  .view-bar .segments button, .wall-tools .segments button { padding-inline: 7px }
+  .player { flex-wrap: wrap }
+  .player .clock { order: 1; flex-basis: 100%; text-align: center }
+}
+
+@media (max-height: 520px) {
+  .player, .clip-header, .clip-footer { padding-block: 2px; min-height: 0 }
+}

@@ -55,7 +55,8 @@ fun WhileVisible(vararg keys: Any?, block: suspend CoroutineScope.() -> Unit) {
 @Composable
 fun <T> StateFlow<T>.whileVisible(): State<T> {
     val owner = LocalLifecycleOwner.current
-    return produceState(value, this, owner) {
+    val initial = remember(this) { value }
+    return produceState(initial, this, owner) {
         owner.repeatOnLifecycle(Lifecycle.State.STARTED) { collect { value = it } }
     }
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type Ref, type RefObject } from 'react'
 import { useAdjust } from '../hooks/useAdjust'
-import type { LinkedCamera } from '../hooks/useCameraLinks'
+import { accessOf, type LinkedCamera } from '../hooks/useCameraLinks'
 import { useCommands } from '../hooks/useCommands'
 import { useIdle } from '../hooks/useIdle'
 import { usePressToTalk } from '../hooks/usePressToTalk'
@@ -9,6 +9,7 @@ import { canTalk, useSound, type Talk } from '../hooks/useSound'
 import type { CameraSettings, NightMode } from '../lib/api'
 import { loadBoxes, saveBoxes } from '../lib/cameras'
 import type { Rect } from '../lib/videoRect'
+import { DisplayControls } from './DisplayControls'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Icon, type IconName } from './Icon'
 import { IconButton } from './IconButton'
@@ -25,6 +26,7 @@ type Panel = 'messages' | 'say' | 'picture'
 
 interface LiveViewProps {
   link: LinkedCamera
+  videoRef: RefObject<HTMLVideoElement | null>
   picture: Rect | null
   /** False while a dialog covers the page, so its Escape does not also leave the camera. */
   active: boolean
@@ -49,7 +51,30 @@ function whyNoSound(settings: CameraSettings | null): string {
 }
 
 /** Everything over the live picture of one camera. */
-export function LiveView({ link, picture, active, backRef, onBack, onSettings }: LiveViewProps) {
+export function LiveView(props: LiveViewProps) {
+  return accessOf(props.link) ? <FamilyView {...props} /> : <OwnerView {...props} />
+}
+
+function FamilyView({ link, active, backRef, onBack, videoRef }: LiveViewProps) {
+  useEffect(() => {
+    const back = (event: KeyboardEvent) => {
+      if (active && event.key === 'Escape' && !document.fullscreenElement) onBack()
+    }
+    window.addEventListener('keydown', back)
+    return () => window.removeEventListener('keydown', back)
+  }, [active, onBack])
+  return (
+    <div className="overlay">
+      <header className="live-header">
+        <IconButton ref={backRef} icon="back" label="Back" onClick={onBack} />
+        <div className="live-title"><h2>{link.camera.name}</h2><p>View only</p></div>
+        <DisplayControls videoRef={videoRef} />
+      </header>
+    </div>
+  )
+}
+
+function OwnerView({ link, videoRef, picture, active, backRef, onBack, onSettings }: LiveViewProps) {
   const { camera, client, status, whepUrl, tunnel } = link
   const { run, notice, say, fail } = useCommands(link)
   const { zoom, exposure, zooming, adjust } = useAdjust(link, fail)
@@ -75,7 +100,7 @@ export function LiveView({ link, picture, active, backRef, onBack, onSettings }:
   useEffect(() => {
     if (!active || confirming) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || document.fullscreenElement) return
       if (panel) setPanel(null)
       else onBack()
     }
@@ -123,6 +148,7 @@ export function LiveView({ link, picture, active, backRef, onBack, onSettings }:
               {[text, paused && 'recording paused', status?.night && 'night'].filter(Boolean).join(', ')}
             </p>
           </div>
+          <DisplayControls videoRef={videoRef} />
           <IconButton icon="settings" label="Settings" onClick={onSettings} />
         </header>
 

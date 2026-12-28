@@ -54,6 +54,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import com.perch.cam.control.FamilyCode
+import com.perch.cam.control.AccessHistory
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -85,11 +87,12 @@ class RecordingService : Service() {
     val viewerCount get() = whep.viewerCount
 
     private var controlServer: ControlServer? = null
+    private val familyHosts = java.util.concurrent.ConcurrentHashMap<String, AwayHost>()
     @Volatile private var awayHost: AwayHost? = null
     private var timerJob: Job? = null
     private var serviceStartTime = 0L
     private var shutDown = false
-    private var foregroundStarted = false
+    @Volatile private var foregroundStarted = false
     @Volatile private var reclaimCamera = false
     private lateinit var heartbeat: Heartbeat
 
@@ -152,6 +155,17 @@ class RecordingService : Service() {
 
         observeSettings()
         startRetentionLoop()
+        serviceScope.launch(Dispatchers.IO) {
+            com.perch.cam.detection.SoundMonitor(this@RecordingService).run({
+                val s = preferences.settingsFlow.value
+                foregroundStarted && s.continuousRecording && !s.recordAudio && !s.takeMessages &&
+                    !siren.active.value && !greeter.speaking.value && whep.callCount.value == 0 &&
+                    !batteryMonitor.status.value.isOverheating && PermissionHelper.hasAudioPermission(this@RecordingService)
+            }) { label ->
+                cameraEngine.keepEventClip()
+                alertManager.onSound(label)
+            }
+        }
     }
 
     private fun observeSettings() {
@@ -195,6 +209,24 @@ class RecordingService : Service() {
                 }
         }
 
+        serviceScope.launch {
+            preferences.settingsFlow.map { Triple(PerchService.of(it), it.controlPort, it.familyCodes) }
+                .distinctUntilChanged().collect { (address, port, codes) ->
+                    val tokens = FamilyCode.decode(codes).map { it.token }
+                    familyHosts.values.forEach { it.stop() }
+                    familyHosts.clear()
+                    if (address != null) for (token in tokens) {
+                        familyHosts[token] = AwayHost(this@RecordingService, address, token, port).also { it.start() }
+                    }
+                }
+        }
+        serviceScope.launch {
+            preferences.settingsFlow.map { it.familyCodes }.distinctUntilChanged().drop(1).collect {
+                whep.closeAll()
+                controlServer?.dropViewers()
+            }
+        }
+
         // A new access code signs everybody out, including those watching right now.
         serviceScope.launch {
             preferences.settingsFlow.map { it.controlToken }.distinctUntilChanged().drop(1).collect {
@@ -205,7 +237,16 @@ class RecordingService : Service() {
 
         // Every new event goes to the connected viewer phones at once.
         serviceScope.launch {
-            alertManager.newEvents.collect { controlServer?.announce(MiniJson.stringify(it.toJsonMap())) }
+            alertManager.newEvents.collect { event ->
+                controlServer?.announce(MiniJson.stringify(event.toJsonMap()))
+                if (!event.isOngoing && event.type != com.perch.cam.data.AlertType.GREETING && preferences.settingsFlow.value.awayEnabled) {
+                    serviceScope.launch(Dispatchers.IO) {
+                        try { com.perch.cam.push.PushAlerts.wake(this@RecordingService) }
+                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) { Log.w(tag, "Push alert could not be sent") }
+                    }
+                }
+            }
         }
 
         // Somebody listens or talks: they must be heard, and Perch itself keeps quiet.
@@ -272,12 +313,15 @@ class RecordingService : Service() {
             siren = siren,
             battery = batteryMonitor.status,
             whep = whep,
-            awayServers = { awayHost?.iceServers.orEmpty() },
+            awayServers = { code -> (if (code.isEmpty()) awayHost else familyHosts[code])?.iceServers.orEmpty() },
             greeter = greeter,
             messageStore = messages,
             scope = serviceScope
         )
-        val api = ControlApi(backend) { preferences.settingsFlow.value.controlToken }
+        val api = ControlApi(backend,
+            guests = { FamilyCode.decode(preferences.settingsFlow.value.familyCodes) },
+            audit = AccessHistory(this)::record
+        ) { preferences.settingsFlow.value.controlToken }
         controlServer = ControlServer(api, port, pages = AssetPages(assets)).also {
             if (!it.start()) Log.e(tag, "Control API could not bind to port $port")
         }
@@ -479,6 +523,8 @@ class RecordingService : Service() {
         timerJob?.cancel()
         awayHost?.stop()
         awayHost = null
+        familyHosts.values.forEach { it.stop() }
+        familyHosts.clear()
         controlServer?.stop()
         controlServer = null
         siren.stop()

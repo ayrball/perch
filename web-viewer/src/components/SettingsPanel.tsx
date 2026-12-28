@@ -3,6 +3,7 @@ import type { LinkedCamera } from '../hooks/useCameraLinks'
 import { useDialog } from '../hooks/useDialog'
 import { canNotify, type AlertSettings } from '../lib/alerts'
 import type { Camera } from '../lib/cameras'
+import { SignOut } from './AccountGate'
 import { CameraSettings } from './CameraSettings'
 import { Icon } from './Icon'
 import { IconButton } from './IconButton'
@@ -34,6 +35,7 @@ export function SettingsPanel({ links, initialId, alerts, onAlerts, onAdd, onRem
           <IconButton icon="close" label="Close" className="plain" onClick={onClose} />
         </header>
 
+        <SignOut />
         <section aria-labelledby="alerts-title">
           <h2 id="alerts-title">Alerts in this browser</h2>
           <div className="rows">

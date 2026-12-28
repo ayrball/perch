@@ -5,6 +5,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
+import com.perch.cam.viewer.LinkState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -121,15 +127,22 @@ fun ColumnScope.DayView(links: List<CameraLink>, live: Boolean, onLive: (CameraL
     var today by remember { mutableStateOf(LocalDate.now(zone)) }
     val day = remember(today, daysBack, zone) { Day(today.minusDays(daysBack.toLong()), zone) }
     var isLive by remember(selected) { mutableStateOf(false) }
-    var loaded by remember(day, links) { mutableStateOf<DayEvents?>(null) }
+    val access = links.associate { link ->
+        val state = if (live) key(link.id) { link.state.whileVisible().value } else null
+        link.id to if (live) (state as? LinkState.Online)?.status?.access else "owner"
+    }
+    val review = links.filter { canReview(access[it.id]) }
+    val unavailable = links.filter { access[it.id] == null }.map { it.name }
+    var loaded by remember(day, links, access) { mutableStateOf<DayEvents?>(null) }
 
-    WhileVisible(day, links) {
+    WhileVisible(day, links, access) {
         while (true) {
             val date = LocalDate.now(zone)
             // Today moves on at midnight, but an earlier day on screen stays that day.
             if (daysBack > 0) daysBack += ChronoUnit.DAYS.between(today, date).toInt()
             today = date
-            loaded = load(links, day)
+            val result = load(review, day)
+            loaded = result.copy(missing = result.missing + unavailable)
             delay(if (daysBack == 0 || loaded?.missing?.isNotEmpty() == true) 10_000L else 60_000L)
         }
     }
@@ -137,8 +150,9 @@ fun ColumnScope.DayView(links: List<CameraLink>, live: Boolean, onLive: (CameraL
     val events: @Composable (Modifier) -> Unit = { m ->
         Column(m) {
             DayHeader(dayName(day.date, today), canGoForward = daysBack > 0, onBack = { daysBack++ }, onForward = { daysBack-- })
-            HourBars(day.hours(loaded?.events.orEmpty()), Modifier.padding(horizontal = 16.dp))
-            EventList(links, loaded, daysBack == 0, onOpen)
+            key(day, access) {
+                EventList(links, access, loaded, day, daysBack == 0, onOpen)
+            }
         }
     }
 
@@ -198,60 +212,117 @@ private fun DayHeader(title: String, canGoForward: Boolean, onBack: () -> Unit, 
 }
 
 @Composable
-private fun HourBars(hours: List<Day.Hour>, modifier: Modifier) {
+private fun HourBars(timeline: Timeline, selected: Int?, onPick: (Int?) -> Unit) {
+    val hours = timeline.hours
     val person = palette.accent
     val other = palette.bar
     val line = palette.line
-    val total = hours.sumOf { it.events }
-    val busiest = hours.withIndex().maxByOrNull { it.value.events }
-    val summary = if (total == 0) "No events" else
-        "$total events. Most between ${busiest!!.index} and ${busiest.index + 1} o'clock, 24 hour clock."
-    Column(modifier.semantics(mergeDescendants = true) { contentDescription = summary }) {
-        Canvas(Modifier.fillMaxWidth().height(44.dp)) {
+    val ink = palette.ink
+    val pick by rememberUpdatedState(onPick)
+    val current by rememberUpdatedState(selected)
+    val count = selected?.let { hours[it].events } ?: hours.sumOf { it.events }
+    val total = if (count == 1) "1 event" else "$count events"
+    val label = if (selected != null) {
+        "%02d:00–%02d:59 · $total".format(selected, selected)
+    } else {
+        total + (timeline.peak?.let { " · Peak %02d:00".format(it) } ?: "")
+    }
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), fontSize = 14.sp)
+            IconButton({ onPick((selected ?: 24) - 1) }, enabled = selected != 0) {
+                Icon(Icons.Outlined.ChevronLeft, "Previous hour")
+            }
+            Chip("All day", selected == null) { onPick(null) }
+            IconButton({ onPick((selected ?: -1) + 1) }, enabled = selected != 23) {
+                Icon(Icons.Outlined.ChevronRight, "Next hour")
+            }
+        }
+        Canvas(
+            Modifier.fillMaxWidth().height(48.dp)
+                .semantics { contentDescription = "Hourly events. Tap or drag to filter by hour." }
+                .pointerInput(Unit) {
+                    detectTapGestures { at ->
+                        val hour = hourAt(at.x / size.width)
+                        pick(hour.takeUnless { it == current })
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures { change, _ -> pick(hourAt(change.position.x / size.width)) }
+                }
+        ) {
             val slot = size.width / 24
             val top = hours.maxOf { it.events }.coerceAtLeast(1)
             hours.forEachIndexed { i, h ->
-                // An hour with one event still shows next to an hour with a hundred.
                 val height = if (h.events == 0) 2.dp.toPx() else maxOf(6.dp.toPx(), size.height * h.events / top)
+                if (i == selected) drawRect(ink.copy(alpha = 0.18f), Offset(i * slot, 0f), Size(slot, size.height))
                 drawRoundRect(
-                    if (h.events == 0) line else if (h.withPerson) person else other,
-                    Offset(i * slot + 1.5.dp.toPx(), size.height - height), Size(slot - 3.dp.toPx(), height), CornerRadius(1.5.dp.toPx())
+                    when {
+                        i == selected -> ink
+                        h.events == 0 -> line
+                        h.withPerson -> person
+                        else -> other
+                    },
+                    Offset(i * slot + slot * 0.1f, size.height - height), Size(slot * 0.8f, height), CornerRadius(1.5.dp.toPx())
                 )
             }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            listOf("12 am", "Noon", "12 am").forEach { Text(it, fontSize = 12.sp, color = palette.muted) }
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            listOf("00:00", "12:00", "24:00").forEach { Text(it, fontSize = 12.sp, color = palette.muted) }
         }
     }
 }
 
 @Composable
-private fun EventList(links: List<CameraLink>, loaded: DayEvents?, isToday: Boolean, onOpen: (List<CameraEvent>, CameraEvent) -> Unit) {
+private fun EventList(
+    links: List<CameraLink>, access: Map<String, String?>, loaded: DayEvents?, day: Day,
+    isToday: Boolean, onOpen: (List<CameraEvent>, CameraEvent) -> Unit
+) {
     val names = links.associateBy { it.id }
     val player = rememberVoicePlayer()
     var filter by rememberSaveable { mutableStateOf<EventKind?>(null) }
-    val kinds = EventKind.entries.filter { k -> k != EventKind.SYSTEM && loaded?.events.orEmpty().any { it.kind == k } }
-    val shown = loaded?.events.orEmpty().filter { filter !in kinds || it.kind == filter }
-    if (kinds.size > 1) Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp).selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Chip("All", filter !in kinds) { filter = null }
-        kinds.forEach { k -> Chip(k.plural(), filter == k) { filter = k } }
-    }
+    var hour by rememberSaveable { mutableStateOf<Int?>(null) }
+    val timeline = remember(loaded, day, hour, filter) { Timeline(day, loaded?.events.orEmpty(), hour, filter) }
+    val shown = timeline.shown
+    val context = LocalContext.current
     LazyColumn(Modifier.fillMaxSize()) {
         if (loaded == null) {
             item { Note("Loading", Modifier.padding(16.dp)) }
             return@LazyColumn
         }
         if (loaded.missing.isNotEmpty()) item {
-            Note("Can't reach ${loaded.missing.joinToString()}. Its events are missing here.", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), danger = true)
+            Note("Waiting for events from ${loaded.missing.joinToString()}.", Modifier.padding(16.dp), danger = true)
         }
-        if (loaded.events.isEmpty() && loaded.missing.size < links.size) item {
-            Note(if (isToday) "Nothing has happened today." else "Nothing happened on this day.", Modifier.padding(16.dp))
+        if (access.values.any { it == "live" }) item {
+            Note("Live-only cameras have no event history here.", Modifier.padding(horizontal = 16.dp))
+        }
+        if (access.values.none { canReview(it) }) return@LazyColumn
+        item {
+            HourBars(timeline, hour) { hour = it }
+            val digest = remember(timeline, context) {
+                activityDigest(shown, { names[it]?.name ?: "Camera" }, { clockTime(context, it) })
+            }
+            if (digest.isNotEmpty()) Note(digest, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp).selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Chip("All", filter == null) { filter = null }
+                EventKind.entries.filter { it in timeline.counts || it == filter }.forEach { k ->
+                    Chip("${k.plural()} ${timeline.counts[k] ?: 0}", filter == k) { filter = k }
+                }
+            }
+        }
+        if (shown.isEmpty() && loaded.missing.size < access.values.count { it != "live" }) item {
+            val message = when {
+                hour != null || filter != null -> "No matching events."
+                isToday -> "Nothing has happened today."
+                else -> "Nothing happened on this day."
+            }
+            Note(message, Modifier.padding(16.dp))
         }
         items(shown, key = { it.key }) { e ->
-            EventRow(e, names[e.cameraId], showCamera = links.size > 1, player) { onOpen(shown, e) }
+            EventRow(e, names[e.cameraId], links.size > 1, player, access[e.cameraId] == "owner") { onOpen(shown, e) }
         }
     }
 }
@@ -283,14 +354,14 @@ private fun CameraEvent.icon(): ImageVector = when (kind) {
 
 fun CameraEvent.label(): String = when (kind) {
     EventKind.PERSON -> title.takeIf { it.endsWith("people") } ?: "Person"
-    EventKind.MOTION -> "Motion"
+    EventKind.MOTION -> title.takeIf { it.startsWith("Possible ") } ?: "Motion"
     else -> title.ifBlank { "Camera message" }
 }
 
 @Composable
-private fun EventRow(event: CameraEvent, link: CameraLink?, showCamera: Boolean, player: VoicePlayer, onClick: () -> Unit) {
+private fun EventRow(event: CameraEvent, link: CameraLink?, showCamera: Boolean, player: VoicePlayer, owner: Boolean, onClick: () -> Unit) {
     val context = LocalContext.current
-    val system = event.kind == EventKind.SYSTEM
+    val system = event.kind == EventKind.SYSTEM && !event.hasSnapshot
     val scope = rememberCoroutineScope()
     val strong = event.kind == EventKind.PERSON || event.kind == EventKind.MESSAGE
     Row(
@@ -308,7 +379,7 @@ private fun EventRow(event: CameraEvent, link: CameraLink?, showCamera: Boolean,
             Note(clockTime(context, event.timestamp) + if (showCamera && link != null) ", ${link.name}" else "")
             if (system && event.description.isNotBlank()) Note(event.description)
         }
-        if (event.kind == EventKind.MESSAGE && link != null) {
+        if (owner && event.kind == EventKind.MESSAGE && link != null) {
             val playing = player.playing == event.key
             IconButton({
                 if (playing) player.stop() else scope.launch {

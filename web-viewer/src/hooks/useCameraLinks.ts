@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Status } from '../lib/api'
+import { isGuestCode, type Status } from '../lib/api'
 import type { Camera } from '../lib/cameras'
 import { CameraLink, type LinkState } from '../lib/cameraLink'
 import { stopWaiting } from '../lib/tunnel'
@@ -7,6 +7,15 @@ import { stopWaiting } from '../lib/tunnel'
 export interface LinkedCamera extends LinkState {
   camera: Camera
   applyStatus: (status: Status) => void
+}
+
+/** Status is authoritative. Until a guest code connects, show only the live surface. */
+export function accessOf({ camera, status }: LinkedCamera) {
+  return status ? status.access : isGuestCode(camera.token) ? 'live' : undefined
+}
+
+export function canReadEvents(link: LinkedCamera) {
+  return accessOf(link) !== 'live'
 }
 
 const CONNECTING: LinkState = { connection: 'connecting', status: null, client: null, whepUrl: null, tunnel: null }

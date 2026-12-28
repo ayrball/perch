@@ -70,12 +70,24 @@ fun PerchUi(
     actions: PhoneActions
 ) {
     val context = LocalContext.current
-    val role by remember { prefs.settingsFlow.map { it.role } }.collectAsState(prefs.settingsFlow.value.role)
+    val currentSettings by prefs.settingsFlow.collectAsState()
+    val role = currentSettings.role
+    val pages = remember(role) { mutableStateListOf<Page>() }
+    val viewer = LocalViewer.current
+    if (role == PhoneRole.VIEWER && viewer.lockEnabled) {
+        SecureViewer()
+        if (!viewer.unlocked) {
+            ViewerLocked()
+            return
+        }
+    }
     val store = remember { CameraStore.get(context) }
     val cameras by store.cameras.collectAsState()
     // Names and addresses change; the links themselves stay while the set of cameras is the same.
-    val links = remember(cameras.map { it.id }) { CameraLinks.get(context).forCameras(cameras) }
-    val pages = remember(role) { mutableStateListOf<Page>() }
+    val links = remember(cameras.map { it.id }, viewer.order) {
+        val byId = CameraLinks.get(context).forCameras(cameras).associateBy { it.id }
+        cameraOrder(viewer.order, cameras.map { it.id }).map { byId.getValue(it) }
+    }
     val back: () -> Unit = { pages.removeLastOrNull() }
     BackHandler(pages.isNotEmpty()) { back() }
 
@@ -94,7 +106,7 @@ fun PerchUi(
         onCameraOpened()
     }
 
-    val alerts by remember { prefs.settingsFlow.map { it.viewerAlerts } }.collectAsState(prefs.settingsFlow.value.viewerAlerts)
+    val alerts = currentSettings.viewerAlerts
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(role, cameras.isEmpty(), alerts) {
         if (role != PhoneRole.VIEWER || cameras.isEmpty() || alerts == ViewerAlerts.OFF) return@LaunchedEffect
@@ -103,6 +115,7 @@ fun PerchUi(
     }
 
     val becomeCamera = {
+        viewer.lock()
         prefs.becomeCamera(Build.MODEL ?: "Camera")
         actions.startCamera()
     }
@@ -157,6 +170,7 @@ fun PerchUi(
             is Page.Live -> links.firstOrNull { it.id == page.id }?.let { LiveScreen(it, { pages.add(Page.CameraSettings(page.id)) }, back) } ?: LaunchedEffect(page) { back() }
             is Page.Clip -> ClipScreen(links, page.events, page.event, appScope, back)
             else -> if (links.isEmpty()) NoCameras({ pages.add(Page.AddCamera) }) {
+                viewer.lock()
                 prefs.updateSettings { it.copy(role = PhoneRole.UNSET) }
             } else ViewerHome(prefs, links, pages::add)
         }
@@ -175,12 +189,13 @@ private fun ownLink(prefs: PerchPreferences): CameraLink {
 @Composable
 private fun ViewerHome(prefs: PerchPreferences, links: List<CameraLink>, open: (Page) -> Unit) {
     val s by prefs.settingsFlow.collectAsState()
+    val full = monitorFullscreen(s.viewerMode == ViewerMode.WALL)
     Screen(video = s.viewerMode == ViewerMode.WALL) {
         when (s.viewerMode) {
-            ViewerMode.WALL -> Wall(links) { open(Page.Live(it.id)) }
+            ViewerMode.WALL -> MonitorBox(full) { Wall(links) { open(Page.Live(it.id)) } }
             ViewerMode.DAY -> DayView(links, live = true, onLive = { open(Page.Live(it.id)) }) { all, e -> open(Page.Clip(all, e)) }
         }
-        ModeBar(s.viewerMode, { m -> prefs.updateSettings { it.copy(viewerMode = m) } }, { open(Page.Settings) })
+        if (!full.active) ModeBar(s.viewerMode, { m -> prefs.updateSettings { it.copy(viewerMode = m) } }, { open(Page.Settings) })
     }
 }
 

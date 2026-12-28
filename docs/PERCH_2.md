@@ -1,0 +1,39 @@
+# Perch 2.0 beta 1
+
+This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
+Install the same APK on the camera and viewer. Install over version 1.3 to keep app data.
+Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Start here
+
+1. Choose **Be a camera**. On an existing camera, check the preview and recording status.
+2. Open **Add a viewer**. Use the owner code only for your own devices.
+3. Choose **Watch my cameras** on the viewer. Scan the code. Open the live picture.
+4. Walk through a selected zone. Open **Day** and play the clip. Check the backup queue.
+5. Disconnect the viewer from home Wi-Fi. Check live video and talk before relying on remote access.
+
+For a damaged screen use the [USB instructions](../README.md) and specify the APK with `-Apk`.
+The device must already trust the computer. A USB mouse can help with permission prompts and Google sign-in.
+
+## What changed
+
+| Where | What to try |
+| --- | --- |
+| Camera settings | Choose detection zones, set greeting hours and check power settings. A possible delivery means the scene changed after a visit. It cannot identify a package. |
+| Camera screen | Turn the screen black. Double-tap to return. This leaves the camera running. |
+| Sound detection | Enable local recognition for barks, alarms and breaking sounds. Audio capture can pause during calls, recording or high temperature. Expect missed and incorrect detections. |
+| Viewer | Check camera health and recent events. Try picture in picture, camera order and device unlock. Day summaries use event counts. |
+| Sharing | Make a separate code for each person. Choose silent live video or video with clip access. Clips may contain recorded audio. Revoke the code when access ends. |
+| Web viewer | Arrange cameras, scrub the timeline and compare up to four synchronized clips. Different phone clocks can affect alignment. |
+
+## Before leaving a camera unattended
+
+- Enable **Alerts away from home** for remote monitoring. This uses battery and data. Check a real notification with the viewer locked.
+- The private build uses the existing connection service. Some networks need a relay. Confirm a call from a different network.
+- If you use Drive, follow [Google sign-in](GOOGLE_DRIVE_SETUP.md) and try a download. [Encrypted backups](BACKUP_PROTECTION.md) require a separate recovery code. Test recovery before enabling automatic cleanup.
+- The public service, account login, Firebase alerts and test subscriptions require [separate configuration](../service/PUBLIC.md). They are off in the private APK.
+
+## Validation
+
+See [testing](TESTING.md). Local simulations measure behavior under test conditions. They do not predict capacity for a million users.
+Real phone cameras, overnight heat, audio quality, Google Drive and live providers still need field tests.

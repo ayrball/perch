@@ -1,6 +1,11 @@
 package com.perch.cam.viewer
 
 import android.app.Notification
+import com.perch.cam.away.ViewerTunnels
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.filter
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -58,7 +63,8 @@ class ViewerAlertService : Service() {
     private val seen by lazy { getSharedPreferences("perch_alerts_seen", Context.MODE_PRIVATE) }
     private lateinit var preferences: PerchPreferences
     private lateinit var wakeLock: PowerManager.WakeLock
-    private var total = 0
+    @Volatile private var total = 0
+    private val liveOnly = ConcurrentHashMap.newKeySet<String>()
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) { networkBack.tryEmit(Unit) }
@@ -75,10 +81,18 @@ class ViewerAlertService : Service() {
 
         val store = CameraStore.get(this)
         scope.launch {
-            combine(store.cameras, preferences.settingsFlow) { cameras, s -> if (isWanted(s.role, s.viewerAlerts)) cameras else emptyList() }
-                .map { list -> list.map { it.id } }
+            combine(store.cameras, preferences.settingsFlow) { cameras, s -> (if (isWanted(s.role, s.viewerAlerts)) cameras else emptyList()).map { Triple(it.id, it.token, it.service) } to s.remoteAlerts }
                 .distinctUntilChanged()
-                .collect(::watch)
+                .collect { (keys, remote) ->
+                    watchers.values.forEach { it.cancel() }
+                    watchers.values.forEach { it.join() }
+                    watchers.keys.forEach { getSystemService(NotificationManager::class.java).cancel(it, OFFLINE_ID) }
+                    liveOnly.clear()
+                    watchers.clear()
+                    connected.clear()
+                    outdated.clear()
+                    watch(keys.map { it.first }, remote)
+                }
         }
     }
 
@@ -96,7 +110,7 @@ class ViewerAlertService : Service() {
         return START_STICKY
     }
 
-    private fun watch(ids: List<String>) {
+    private fun watch(ids: List<String>, remote: Boolean) {
         if (ids.isEmpty()) {
             stopSelf()
             return
@@ -107,7 +121,7 @@ class ViewerAlertService : Service() {
         ids.forEach { id ->
             watchers.getOrPut(id) {
                 scope.launch {
-                    watchCamera(id, CameraClient { store.cameras.value.first { it.id == id } }) {
+                    watchCamera(id, CameraClient(away = if (remote) ViewerTunnels.get(this@ViewerAlertService) else null) { store.cameras.value.first { it.id == id } }) {
                         store.cameras.value.firstOrNull { it.id == id }?.name ?: "Camera"
                     }
                 }
@@ -116,13 +130,20 @@ class ViewerAlertService : Service() {
         showState()
     }
 
-    private suspend fun watchCamera(id: String, client: CameraClient, name: () -> String) {
+    private suspend fun watchCamera(id: String, client: CameraClient, name: () -> String): Unit = coroutineScope {
+        val manager = getSystemService(NotificationManager::class.java)
+        var warning: Job? = null
+        val changes = merge(networkBack, ViewerTunnels.get(this@ViewerAlertService).cameraBack.filter { it == id }.map { Unit })
         var failures = 0
         while (true) {
             var outdatedNow = false
             try {
                 client.watchEvents(
                     onOpen = {
+                        warning?.cancel()
+                        warning?.join()
+                        warning = null
+                        manager.cancel(id, OFFLINE_ID)
                         failures = 0
                         connected.add(id)
                         outdated.remove(id)
@@ -141,23 +162,49 @@ class ViewerAlertService : Service() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (e is CameraHttpException && e.status == 403) {
+                    warning?.cancel()
+                    manager.cancel(id, OFFLINE_ID)
+                    connected.remove(id)
+                    liveOnly.add(id)
+                    showState()
+                    return@coroutineScope
+                }
                 outdatedNow = e is CameraHttpException && e.status == 404
                 Log.d(tag, "Lost ${id.take(8)}: ${e.message}")
             }
             connected.remove(id)
             if (outdatedNow) outdated.add(id) else outdated.remove(id)
             showState()
+            if (warning == null) warning = launch {
+                delay(120_000)
+                val open = Intent(this@ViewerAlertService, MainActivity::class.java)
+                    .putExtra(MainActivity.EXTRA_CAMERA_ID, id)
+                    .setAction("perch.offline.$id")
+                val tap = PendingIntent.getActivity(this@ViewerAlertService, 0, open,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                manager.notify(id, OFFLINE_ID, NotificationCompat.Builder(this@ViewerAlertService, PerchApp.CHANNEL_ALERTS_ID)
+                    .setSmallIcon(R.drawable.ic_notification).setColor(PerchApp.COLOR)
+                    .setContentTitle("Cannot reach ${name()}")
+                    .setContentText("No connection for 2 minutes. Check both phones and their networks.")
+                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                    .setContentIntent(tap).setAutoCancel(true).build())
+            }
             failures++
             val wait = if (outdatedNow) LONGEST_WAIT_MS else minOf(5_000L shl (failures - 1).coerceIn(0, 6), LONGEST_WAIT_MS)
             // A phone that comes home gets its Wi-Fi back: do not wait for the timer then.
-            withTimeoutOrNull(wait) { networkBack.first() }
+            withTimeoutOrNull(wait) { changes.first() }
         }
     }
 
     private suspend fun catchUp(id: String, client: CameraClient, name: () -> String) {
         val now = System.currentTimeMillis()
         val events = client.events(now - AlertFilter.STILL_NEWS_MS, now + 60_000)
-        val newest = events.maxOfOrNull { it.id } ?: return
+        val newest = events.maxOfOrNull { it.id }
+        if (newest == null) {
+            remember(id, 0L) // No recent events. A rebuilt database may reuse lower IDs.
+            return
+        }
         val last = seen.getLong(id, -1L)
         // A camera that was erased starts counting from 1 again.
         if (last >= 0 && last <= newest) {
@@ -208,12 +255,14 @@ class ViewerAlertService : Service() {
 
     private fun ongoing(): Notification {
         val here = connected.size
+        val watching = (total - liveOnly.size).coerceAtLeast(0)
         val text = when {
             total == 0 -> "Connecting to your cameras"
-            here == total -> if (total == 1) "Connected to your camera" else "Connected to all $total cameras"
+            watching == 0 -> "Live-only codes have no alerts"
+            here == watching -> if (watching == 1) "Connected to your camera" else "Connected to all $watching cameras"
             outdated.isNotEmpty() -> "Update Perch on your camera phone to get its alerts"
-            here == 0 -> if (total == 1) "Your camera is not reachable now" else "Your cameras are not reachable now"
-            else -> "Connected to $here of $total cameras"
+            here == 0 -> if (watching == 1) "Your camera is not reachable now" else "Your cameras are not reachable now"
+            else -> "Connected to $here of $watching cameras"
         }
         val tap = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, PerchApp.CHANNEL_WATCHING_ID)
@@ -231,12 +280,16 @@ class ViewerAlertService : Service() {
         super.onDestroy()
         runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback) }
         scope.cancel()
+        getSystemService(NotificationManager::class.java).run {
+            activeNotifications.filter { it.id == OFFLINE_ID }.forEach { cancel(it.tag, OFFLINE_ID) }
+        }
         if (wakeLock.isHeld) wakeLock.release()
         getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
     }
 
     companion object {
         private const val NOTIFICATION_ID = 3001
+        private const val OFFLINE_ID = 3003
         private const val ALERT_ID = 3002
         private const val WAKE_MS = 15_000L
         private const val LONGEST_WAIT_MS = 5 * 60_000L

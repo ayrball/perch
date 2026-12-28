@@ -123,7 +123,7 @@ class CameraClient(
      */
     private suspend fun prove(host: String) = withContext(Dispatchers.IO) {
         val challenge = AwayKeys.newChallenge()
-        val conn = connection(host, "GET", "/api/hello?challenge=$challenge")
+        val conn = connection(host, "GET", "/api/hello?challenge=$challenge${com.perch.cam.control.FamilyCode.selector(token)}")
         try {
             val answer = if (conn.responseCode == 200) conn.inputStream.use { it.readNBytesCompat(1_000) } else ""
             val m = MiniJson.parseObject(answer)
@@ -167,6 +167,25 @@ class CameraClient(
         return all.values.toList()
     }
 
+    data class Grant(val id: String, val name: String, val clips: Boolean)
+    data class Family(val codes: List<Grant>, val history: List<String>)
+
+    suspend fun family(): Family {
+        val map = MiniJson.parseObject(request(currentHost(), "GET", "/api/family")) ?: throw IOException("Invalid family data")
+        val grants = (map["codes"] as? List<*>).orEmpty().mapNotNull { item ->
+            val row = item as? Map<*, *> ?: return@mapNotNull null
+            val id = row["id"] as? String ?: return@mapNotNull null
+            if (!id.matches(Regex("g[a-f0-9]{16}"))) return@mapNotNull null
+            Grant(id, row["name"] as? String ?: return@mapNotNull null, row["clips"] == true)
+        }
+        return Family(grants, (map["history"] as? List<*>).orEmpty().filterIsInstance<String>().take(50))
+    }
+
+    suspend fun revoke(id: String) {
+        require(id.matches(Regex("g[a-f0-9]{16}")))
+        request(currentHost(), "DELETE", "/api/family/$id")
+    }
+
     suspend fun settings(): RemoteSettings = parseSettings(request(currentHost(), "GET", "/api/settings"))
 
     /** [change] comes from [RemoteSettings.difference]. */
@@ -201,6 +220,7 @@ class CameraClient(
      * [onOpen] runs when the camera has accepted it.
      */
     suspend fun watchEvents(onOpen: suspend () -> Unit, onEvent: suspend (CameraEvent) -> Unit) = withContext(Dispatchers.IO) {
+        if (status().access == "live") throw CameraHttpException(403, "Live video only")
         val conn = open(currentHost(), "GET", "/api/events/stream")
         // Reading blocks its thread; only closing the connection ends it early.
         val closer = launch { try { awaitCancellation() } finally { conn.disconnect() } }

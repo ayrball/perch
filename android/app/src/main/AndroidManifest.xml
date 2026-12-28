@@ -14,6 +14,7 @@
         android:required="false" />
 
     <!-- Core Permissions -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -57,6 +58,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:supportsPictureInPicture="true"
             android:exported="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
             android:theme="@style/Theme.Perch">
@@ -66,11 +68,24 @@
             </intent-filter>
         </activity>
 
+        <!-- Auth0 supplies the HTTPS callback filter. Private builds disable its receiver. -->
+        <activity
+            android:name="com.auth0.android.provider.RedirectActivity"
+            android:enabled="${perchAccounts}" />
+
         <!-- 24/7 Foreground Recording Service -->
         <service
             android:name=".service.RecordingService"
             android:foregroundServiceType="camera|microphone"
             android:exported="false" />
+
+        <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />
+        <meta-data android:name="firebase_analytics_collection_enabled" android:value="false" />
+        <service android:name=".push.PushService" android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
 
         <!-- On a viewer phone: waits for alerts from the paired cameras -->
         <service

@@ -1,3 +1,4 @@
+import { publicMode } from './account'
 import { awayKeys, canSeal, newChallenge } from './awayKeys'
 import { PerchApiError, PerchClient, RateLimitedError, UnauthorizedError, type Status } from './api'
 import { mergeHosts, type Camera } from './cameras'
@@ -272,9 +273,10 @@ export class CameraLink {
   private learn(status: Status): void {
     const { camera, way } = this
     if (!way) return
-    const hosts = mergeHosts(camera.hosts, status.hosts, way.host)
+    // A hosted viewer always uses the paired origin, even if guest status omits the service.
+    const hosts = publicMode() ? camera.hosts : mergeHosts(camera.hosts, status.hosts, way.host)
     // Without any address, forgetting the service would lose the camera.
-    const service = status.service ?? (hosts.length === 0 ? camera.service : undefined)
+    const service = publicMode() ? camera.service : status.service ?? (hosts.length === 0 ? camera.service : undefined)
     const name = status.cameraName || camera.name
     if (name === camera.name && hosts.join() === camera.hosts.join() && service === camera.service) return
     const { service: _old, ...rest } = camera

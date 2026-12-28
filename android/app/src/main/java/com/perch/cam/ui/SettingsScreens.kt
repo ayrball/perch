@@ -99,7 +99,15 @@ fun ViewerSettingsScreen(
         ChoiceRow(
             "Tell me about", listOf(ViewerAlerts.ALL to "People and motion", ViewerAlerts.PEOPLE to "People only", ViewerAlerts.OFF to "Nothing"), s.viewerAlerts
         ) { choice -> prefs.updateSettings { it.copy(viewerAlerts = choice) } }
-        Note("Visitor messages and camera problems are always included. Away from home, this needs Tailscale on both phones.", Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp))
+        if (s.viewerAlerts != ViewerAlerts.OFF) {
+            SwitchRow("Alerts away from home", s.remoteAlerts, "Keep an encrypted connection to each remote camera. This uses more battery and data.") { on ->
+                prefs.updateSettings { it.copy(remoteAlerts = on) }
+            }
+            Note("Perch warns you after 2 minutes without a connection. Android battery saving can delay alerts.", Modifier.padding(16.dp))
+        }
+        CloudAccount()
+        PushOptions()
+        ViewerOptions()
         if (s.viewerAlerts != ViewerAlerts.OFF && !allowed) {
             Line()
             ValueRow("Notifications", "Blocked. Allow") {
@@ -129,6 +137,14 @@ fun RemoteSettingsScreen(link: CameraLink, onMessages: () -> Unit, onRemove: () 
     var askRemove by remember { mutableStateOf(false) }
     var messages by remember(link) { mutableStateOf<List<SavedMessage>>(emptyList()) }
 
+    val access = (state as? LinkState.Online)?.status?.access
+    if (access == "clips" || access == "live") {
+        TopBar(link.name, onBack)
+        Note(if (access == "clips") "Family access · Live video and clips" else "Family access · Live video only", Modifier.padding(16.dp))
+        QuietButton("Remove this camera", Modifier.padding(16.dp), danger = true) { askRemove = true }
+        if (askRemove) Confirm("Remove this camera?", "This phone stops showing it.", "Remove", { askRemove = false }, onRemove)
+        return@Screen
+    }
     WhileVisible(link) {
         while (true) {
             try {
@@ -148,11 +164,13 @@ fun RemoteSettingsScreen(link: CameraLink, onMessages: () -> Unit, onRemove: () 
 
     TopBar(link.name, onBack)
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        (state as? LinkState.Online)?.status?.let { CameraHealth(it, link.client.awayServers() != null) }
         problem?.let { Note(it, Modifier.padding(16.dp), danger = true) }
         val s = settings
         if (s == null) {
             if (problem == null) Note("Loading", Modifier.padding(16.dp))
         } else {
+            FamilyManagement(link.client)
             SharedSettings(s, (state as? LinkState.Online)?.status?.supportedQualities.orEmpty(), messages, onMessages) { wanted ->
                 scope.launch {
                     try {
@@ -182,10 +200,7 @@ fun RemoteSettingsScreen(link: CameraLink, onMessages: () -> Unit, onRemove: () 
                     }
                 }
             }
-            Line()
-            ValueRow("Battery", "${it.batteryPercent}%, ${it.batteryTemperature.roundToInt()} °C")
-            Line()
-            ValueRow("Clips on the phone", "${formatBytes(it.storageUsed)} of ${formatBytes(it.storageLimit)}")
+
         }
         QuietButton("Remove this camera", Modifier.padding(16.dp), danger = true) { askRemove = true }
     }
@@ -331,7 +346,29 @@ fun CameraSettingsScreen(
                 is RemoteSettings.Parsed.Invalid -> Unit
             }
         }
+        var expandDetection by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+        GroupTitle("Detection and power")
+        ValueRow("Zones, deliveries and schedules", if (expandDetection) "Hide" else "Edit") {
+            expandDetection = !expandDetection
+        }
+        if (expandDetection) DetectionOptions()
+        val soundStore = remember { context.getSharedPreferences("sound_options", Context.MODE_PRIVATE) }
+        var sounds by remember { mutableStateOf(soundStore.getBoolean("enabled", false)) }
+        SwitchRow("Sound alerts", sounds, "Listen on this phone for barking, breaking sounds and alarms. Sound samples stay in memory. This can miss sounds or give false alerts.") {
+            sounds = it
+            soundStore.edit().putBoolean("enabled", it).apply()
+        }
+        if (sounds) Note(when {
+            !micAllowed -> "Allow the microphone to start sound alerts."
+            s.recordAudio || s.takeMessages -> "Turn off clip audio and visitor recording to free the microphone."
+            else -> "Sound alerts pause during calls, greetings, overheating or paused recording. Keep dedicated alarms in use."
+        }, Modifier.padding(16.dp))
         DriveSection(prefs, s)
+        var showProtection by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+        ValueRow("Encryption and recovery", if (showProtection) "Hide" else "Open") { showProtection = !showProtection }
+        if (showProtection) BackupProtection()
+        CloudAccount()
+        PushOptions()
 
         GroupTitle("This phone")
         ValueRow("Clips on this phone", "${formatBytes(used ?: 0)} of ${s.maxStorageGb} GB")

@@ -56,6 +56,7 @@ export interface StorageInfo {
 }
 
 export interface BackupInfo {
+  issue?: 'full' | 'failed'
   state: BackupState
   account: string | null
   autoUpload: boolean
@@ -66,7 +67,10 @@ export interface BackupInfo {
   quotaTotalBytes: number | null
 }
 
+export const isGuestCode = (token: string) => /^g[a-f0-9]{16}\.[A-Za-z0-9]{32}$/.test(token)
+
 export interface Status {
+  access?: 'live' | 'clips'
   deviceName: string
   cameraId: string
   cameraName: string
@@ -293,6 +297,7 @@ function normalizeBackup(value: unknown): BackupInfo | null {
     intervalMinutes: numberOr(value.intervalMinutes, 0),
     pending: numberOr(value.pending, 0),
     uploaded: numberOr(value.uploaded, 0),
+    ...(value.issue === 'full' || value.issue === 'failed' ? { issue: value.issue } : {}),
     quotaUsedBytes: numberOrNull(value.quotaUsedBytes),
     quotaTotalBytes: numberOrNull(value.quotaTotalBytes),
   }
@@ -303,6 +308,7 @@ export function normalizeStatus(raw: unknown): Status {
   if (!isRecord(raw)) throw new TypeError('Status is not an object.')
   const objects = normalizeObjects(raw.objects)
   return {
+    ...(raw.access === 'live' || raw.access === 'clips' ? { access: raw.access } : {}),
     deviceName: stringOr(raw.deviceName, 'Phone'),
     cameraId: stringOr(raw.cameraId, ''),
     cameraName: stringOr(raw.cameraName, ''),
@@ -504,7 +510,8 @@ export class PerchClient {
   /** What the device at this address makes of `challenge`. The access code is not sent. */
   async getProof(challenge: string, { signal, timeoutMs }: RequestOptions = {}): Promise<Proof | null> {
     const open = new PerchClient({ controlUrl: this.baseUrl, token: '', fetch: this.fetch })
-    return open.request('GET', `/api/hello?challenge=${challenge}`, readProof, undefined, { signal, timeoutMs })
+    const guest = isGuestCode(this.token) ? '&guest=' + this.token.split('.')[0] : ''
+    return open.request('GET', `/api/hello?challenge=${challenge}${guest}`, readProof, undefined, { signal, timeoutMs })
   }
 
   /** The current version of one event, or null when the camera no longer has it. */

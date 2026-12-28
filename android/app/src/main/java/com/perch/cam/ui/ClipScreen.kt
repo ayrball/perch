@@ -138,7 +138,7 @@ fun ClipScreen(links: List<CameraLink>, events: List<CameraEvent>, first: Camera
                 if (event.clipBackedUp && event.driveFileId != null) "Saved to Drive" else if (event.clipState == ClipState.READY) "On the camera phone" else "",
                 Modifier.weight(1f), color = palette.muted, fontSize = 15.sp
             )
-            if (event.kind == EventKind.MESSAGE && link != null) {
+            if (event.kind == EventKind.MESSAGE && link != null && com.perch.cam.control.FamilyCode.selector(link.client.token).isEmpty()) {
                 val playing = voice.playing == event.key
                 QuietButton(if (playing) "Stop" else "Hear message") {
                     if (playing) voice.stop() else voiceScope.launch {

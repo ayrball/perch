@@ -5,12 +5,14 @@ import android.os.SystemClock
 import android.util.Log
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.detection.AlertManager
+import com.perch.cam.detection.DetectionPreferences
 import com.perch.cam.util.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+import java.time.LocalTime
 
 /** Decides when somebody has been in view long enough. Greets once per visit. */
 class LingerPolicy {
@@ -18,14 +20,18 @@ class LingerPolicy {
     private var lastSeenMs = -1L
     private var greeted = false
 
-    fun update(nowMs: Long, people: Int, delaySeconds: Int): Boolean {
+    fun update(nowMs: Long, people: Int, delaySeconds: Int, allowed: Boolean = true, busy: Boolean = false): Boolean {
+        if (!allowed) {
+            arrivedMs = -1L
+            return false
+        }
         val away = if (lastSeenMs < 0) Long.MAX_VALUE else nowMs - lastSeenMs
         if (away >= NEW_VISIT_MS) greeted = false
         if (people == 0) return false
         // Somebody who turns away for a moment is still here.
         if (arrivedMs < 0 || away > SHORT_GAP_MS) arrivedMs = nowMs
         lastSeenMs = nowMs
-        if (greeted || nowMs - arrivedMs < delaySeconds * 1000L) return false
+        if (greeted || busy || nowMs - arrivedMs < delaySeconds * 1000L) return false
         greeted = true
         return true
     }
@@ -47,7 +53,9 @@ class Greeter(
     /** Somebody is already talking to the visitor, or the siren sounds. */
     private val busy: () -> Boolean
 ) {
+    private val options = DetectionPreferences(context)
     private val policy = LingerPolicy()
+    private var previousZones = options.zones
     private var job: Job? = null
     val speaking get() = speaker.speaking
     @Volatile private var lastPersonMs = 0L
@@ -57,14 +65,23 @@ class Greeter(
         val now = SystemClock.elapsedRealtime()
         if (people > 0) lastPersonMs = now
         val s = preferences.settingsFlow.value
-        if (!s.greetingEnabled) return
-        if (policy.update(now, people, s.greetingDelaySeconds) && !busy()) scope.launch { greet() }
+        val zones = options.zones
+        if (previousZones != zones) {
+            previousZones = zones
+            policy.update(now, 0, 0, allowed = false)
+        }
+        val allowed = s.greetingEnabled && zones != 0 && options.read().canGreet(LocalTime.now().hour)
+        if (policy.update(now, people, s.greetingDelaySeconds, allowed, allowed && (busy() || speaking.value))) {
+            scope.launch { greet(zones) }
+        }
     }
 
-    private fun greet() {
+    private fun greet(zones: Int) {
         if (job?.isActive == true) return
         job = scope.launch {
             val s = preferences.settingsFlow.value
+            val local = options.read()
+            if (!s.greetingEnabled || busy() || zones != local.zones || !local.canGreet(LocalTime.now().hour)) return@launch
             val message = messages.find(s.greetingMessageId) ?: messages.all().firstOrNull() ?: return@launch
             if (!speak(message)) return@launch
             alerts.onGreeted(message.name)

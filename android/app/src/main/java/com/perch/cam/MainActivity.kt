@@ -3,6 +3,7 @@ package com.perch.cam
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.ServiceConnection
 import android.net.Uri
 import android.os.Build
@@ -12,21 +13,25 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.lifecycleScope
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.PhoneRole
 import com.perch.cam.receiver.HandsFree
 import com.perch.cam.service.RecordingService
+import com.perch.cam.ui.LocalViewer
 import com.perch.cam.ui.OpenCamera
 import com.perch.cam.ui.PerchUi
 import com.perch.cam.ui.PhoneActions
+import com.perch.cam.ui.ViewerSession
 import com.perch.cam.util.PermissionHelper
 
 class MainActivity : ComponentActivity() {
 
+    private val viewer by lazy { ViewerSession(this) }
     private lateinit var preferences: PerchPreferences
     private val recordingService = mutableStateOf<RecordingService?>(null)
     private var isBound = false
@@ -106,19 +111,22 @@ class MainActivity : ComponentActivity() {
                 } else startCamera()
             }
         )
+        val session = viewer
         setContent {
-            PerchUi(
-                prefs = preferences,
-                service = recordingService.value,
-                stopped = monitoringStopped.value,
-                hasCamera = hasCamera.value,
-                openSettings = openSettingsRequest.value,
-                onSettingsOpened = { openSettingsRequest.value = false },
-                openCamera = openCameraRequest.value,
-                onCameraOpened = { openCameraRequest.value = null },
-                appScope = lifecycleScope,
-                actions = actions
-            )
+            CompositionLocalProvider(LocalViewer provides session) {
+                PerchUi(
+                    prefs = preferences,
+                    service = recordingService.value,
+                    stopped = monitoringStopped.value,
+                    hasCamera = hasCamera.value,
+                    openSettings = openSettingsRequest.value,
+                    onSettingsOpened = { openSettingsRequest.value = false },
+                    openCamera = openCameraRequest.value,
+                    onCameraOpened = { openCameraRequest.value = null },
+                    appScope = lifecycleScope,
+                    actions = actions
+                )
+            }
         }
     }
 
@@ -178,6 +186,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        viewer.refreshLock()
         hasCamera.value = PermissionHelper.hasCameraPermission(this)
         // Only a phone that was set up as a camera records. Opening it again after Stop, or after
         // the service died, starts it again.
@@ -186,7 +195,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPictureInPictureModeChanged(inPip: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(inPip, newConfig)
+        viewer.inPip = inPip
+    }
+
+    override fun onStop() {
+        viewer.lock()
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        viewer.dispose()
         super.onDestroy()
         if (isBound) {
             unbindService(serviceConnection)

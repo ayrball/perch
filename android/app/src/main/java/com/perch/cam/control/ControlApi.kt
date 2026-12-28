@@ -16,6 +16,8 @@ import java.security.MessageDigest
 /** What the control API can do on the phone. Implemented by the recording service. */
 interface ControlBackend {
     suspend fun status(): StatusSnapshot
+    fun accessHistory(): List<String> = emptyList()
+    fun revokeFamily(id: String): Boolean = false
 
     /** Newest first; [from] is inclusive and [to] exclusive, in epoch milliseconds. */
     suspend fun events(limit: Int, from: Long, to: Long): List<AlertEvent>
@@ -33,6 +35,7 @@ interface ControlBackend {
 
     /** [away]: the viewer is on another network. */
     suspend fun openLive(offerSdp: String, away: Boolean): WhepAnswer
+    suspend fun familyLive(offerSdp: String, token: String): WhepAnswer = openLive(offerSdp, true)
     suspend fun closeLive(sessionId: String): Boolean
 
     /** Sets the torch (toggles when [on] is null). Returns false if the active camera has no flash. */
@@ -61,6 +64,8 @@ interface ControlBackend {
 class ControlApi(
     private val backend: ControlBackend,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val guests: () -> List<FamilyCode> = { emptyList() },
+    private val audit: (String, String) -> Unit = { _, _ -> },
     private val tokenProvider: () -> String
 ) {
     data class Request(
@@ -104,25 +109,43 @@ class ControlApi(
         }
     }
 
-    fun isAuthorized(headers: Map<String, String>): Boolean {
+    // Session IDs are opaque. Only the family code that opened one may close it.
+    private val familySessions = object : LinkedHashMap<String, String>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 128
+    }
+
+    fun isAuthorized(headers: Map<String, String>) = authorizedCode(headers) != null
+
+    private fun authorizedCode(headers: Map<String, String>): String? {
         val expected = tokenProvider()
-        if (expected.isBlank()) return false
-        val header = headers["authorization"] ?: return false
-        if (!header.startsWith("Bearer ", ignoreCase = true)) return false
+        if (expected.isBlank()) return null
+        val header = headers["authorization"] ?: return null
+        if (!header.startsWith("Bearer ", ignoreCase = true)) return null
         val presented = header.substring(7).trim()
         // Constant-time comparison so response timing does not leak the token.
-        return MessageDigest.isEqual(presented.toByteArray(Charsets.UTF_8), expected.toByteArray(Charsets.UTF_8))
+        fun matches(code: String) = MessageDigest.isEqual(presented.toByteArray(), code.toByteArray())
+        return if (matches(expected)) "" else guests().firstOrNull { matches(it.token) }?.token
     }
 
     suspend fun handle(request: Request): Response {
         if (request.path == HELLO_PATH) return hello(request)
-        if (!isAuthorized(request.headers)) return error(401, "Unauthorized")
+        val code = authorizedCode(request.headers) ?: return error(401, "Unauthorized")
+        val guest = if (code.isEmpty()) null else guests().firstOrNull { it.token == code } ?: return error(401, "Unauthorized")
 
         val route = request.path.trimEnd('/')
         val method = request.method.uppercase()
 
+        if (guest != null && !guest.allows(method, route, request.body)) return error(403, "This family code does not allow that")
         return when (route) {
-            "/api/status" -> allow(method, "GET") { ok(backend.status().toJsonMap()) }
+            "/api/status" -> allow(method, "GET") {
+                val status = backend.status().toJsonMap()
+                if (guest == null) ok(status) else ok((status - "backup" - "deviceName") +
+                    mapOf("canHear" to false, "access" to if (guest.clips) "clips" else "live"))
+            }
+            "/api/family" -> allow(method, "GET") {
+                ok(mapOf("codes" to guests().map { mapOf("id" to it.id, "name" to it.name, "clips" to it.clips) },
+                    "history" to backend.accessHistory()))
+            }
             "/api/events" -> allow(method, "GET") {
                 val limit = (request.query["limit"]?.toIntOrNull() ?: DEFAULT_EVENT_LIMIT)
                     .coerceIn(1, MAX_EVENT_LIMIT)
@@ -146,7 +169,20 @@ class ControlApi(
                 }
                 else -> error(405, "Use GET or POST for this endpoint")
             }
-            LIVE_PATH -> allow(method, "POST") { openLive(request.body, request.headers["x-perch-away"] == "1") }
+            LIVE_PATH -> allow(method, "POST") {
+                val response = openLive(request.body, request.headers["x-perch-away"] == "1", code)
+                if (response.status == 201) {
+                    if (authorizedCode(request.headers) != code) {
+                        response.headers.firstOrNull()?.substringAfterLast('/')?.let { backend.closeLive(it) }
+                        return@allow error(401, "Code changed")
+                    }
+                    if (guest != null) response.headers.firstOrNull()?.substringAfterLast('/')?.let { id ->
+                        synchronized(familySessions) { familySessions[id] = guest.id }
+                    }
+                    audit(guest?.name ?: "Owner", if ("m=video" in request.body) "Live view" else "Audio")
+                }
+                response
+            }
             "/api/flashlight" -> allow(method, "POST") {
                 val body = parseBody(request.body) ?: return@allow error(400, "Body must be a JSON object")
                 val on = body["on"]
@@ -196,24 +232,32 @@ class ControlApi(
                 "POST" -> addMessage(request.body)
                 else -> error(405, "Use GET or POST for this endpoint")
             }
-            else -> itemRoute(method, route)
+            else -> itemRoute(method, route, guest)
         }
     }
 
     /** Shows a viewer that this is its camera, before the viewer sends its code. */
     private suspend fun hello(request: Request): Response {
         val challenge = request.query["challenge"].orEmpty()
-        val token = tokenProvider()
+        val token = request.query["guest"]?.let { id -> guests().firstOrNull { it.id == id }?.token } ?: tokenProvider()
         if (token.isBlank()) return error(404, "Not found")
         if (!AwayKeys.isChallenge(challenge)) return error(400, "\"challenge\" must have 32 hexadecimal digits")
         return ok(mapOf("cameraId" to backend.status().cameraId, "proof" to AwayKeys(token).proof(challenge)))
     }
 
     /** Routes that carry an id. Files are only ever found by database id, never by a path. */
-    private suspend fun itemRoute(method: String, route: String): Response {
+    private suspend fun itemRoute(method: String, route: String, guest: FamilyCode?): Response {
         val parts = route.removePrefix("/api/").split('/')
         return when {
+            parts.size == 2 && parts[0] == "family" -> allow(method, "DELETE") {
+                if (backend.revokeFamily(parts[1])) ok(mapOf("revoked" to true)) else error(404, "Unknown code")
+            }
             parts.size == 2 && parts[0] == "whep" -> allow(method, "DELETE") {
+                val id = parts[1]
+                synchronized(familySessions) {
+                    if (guest != null && familySessions[id] != guest.id) return@allow error(403, "Not your live session")
+                    familySessions.remove(id)
+                }
                 if (backend.closeLive(parts[1])) ok(mapOf("closed" to true)) else error(404, "Not found")
             }
             parts.size == 3 && parts[0] == "events" && parts[2] == "snapshot" -> allow(method, "GET") {
@@ -276,10 +320,10 @@ class ControlApi(
         return Response(200, "", contentType, file = file)
     }
 
-    private suspend fun openLive(offer: String, away: Boolean): Response {
+    private suspend fun openLive(offer: String, away: Boolean, code: String): Response {
         if (!offer.startsWith("v=0")) return error(400, "Body must be an SDP offer")
         return try {
-            val answer = backend.openLive(offer, away)
+            val answer = if (away && code.isNotBlank()) backend.familyLive(offer, code) else backend.openLive(offer, away)
             Response(201, answer.sdp, SDP, listOf("Location: $LIVE_PATH/${answer.sessionId}"))
         } catch (e: TooManyViewersException) {
             error(503, "Too many people are watching this camera")

@@ -7,6 +7,8 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.util.Size
@@ -46,13 +48,20 @@ import com.perch.cam.data.VideoQuality
 import com.perch.cam.detection.AlertManager
 import com.perch.cam.detection.AnalysisScheduler
 import com.perch.cam.detection.Box
+import com.perch.cam.detection.DeliveryDetector
+import com.perch.cam.detection.DeliveryPreferences
+import com.perch.cam.detection.DeliveryScene
 import com.perch.cam.detection.DetectedObject
+import com.perch.cam.detection.DetectionPreferences
 import com.perch.cam.detection.FramePicture
+import com.perch.cam.detection.HeatPolicy
 import com.perch.cam.detection.MotionDetector
 import com.perch.cam.detection.ObjectDetector
 import com.perch.cam.detection.ObjectKind
 import com.perch.cam.detection.ObjectTracker
+import com.perch.cam.detection.PowerProfile
 import com.perch.cam.detection.RegionPicker
+import com.perch.cam.detection.Zones
 import com.perch.cam.streaming.FrameSink
 import com.perch.cam.streaming.StreamState
 import com.perch.cam.util.PermissionHelper
@@ -68,6 +77,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.time.LocalTime
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -89,7 +99,7 @@ data class CameraEngineState(
     val currentRecordingSeconds: Long = 0L,
     val isFlashlightOn: Boolean = false,
     val isFrontCamera: Boolean = false,
-    /** The phone is overheating: analysis is reduced and recording drops to 720p. */
+    /** Heat limits recording quality or analysis frequency. */
     val isThermalThrottled: Boolean = false,
     /** The current segment includes sound from the microphone. */
     val isRecordingAudio: Boolean = false,
@@ -163,8 +173,12 @@ class CameraEngine(
     private var quickFailures = 0
     private var appliedQualityPref: VideoQuality = preferences.settingsFlow.value.videoQuality
 
-    @Volatile
-    private var thermalThrottled = false
+    private val options = DetectionPreferences(context)
+    private val heatPolicy = HeatPolicy()
+    private val powerManager = context.getSystemService(PowerManager::class.java)
+    private var batteryHot = false
+    @Volatile private var profile = PowerProfile.NORMAL
+    private var analysisZones = options.zones
 
     @Volatile
     var frameSink: FrameSink? = null
@@ -187,6 +201,9 @@ class CameraEngine(
     private val detectionPicture = FramePicture()
     private val motionPicture = FramePicture()
     private val tracker = ObjectTracker()
+    private val deliveryOptions = DeliveryPreferences(context)
+    private val delivery = DeliveryDetector()
+    private var deliveryRotation = -1
     private val regionPicker = RegionPicker()
     @Volatile private var trackerStale = false
     @Volatile private var motionBox: Box? = null
@@ -199,7 +216,7 @@ class CameraEngine(
     @Volatile private var exposureMs: Float? = null
     @Volatile private var iso: Int? = null
 
-    /** Called after every look at the scene with the number of people, on the detection thread. */
+    /** Fresh confirmed sightings only, on the detection thread. */
     @Volatile var onPeople: ((Int) -> Unit)? = null
 
     private val exposureCallback = object : CameraCaptureSession.CaptureCallback() {
@@ -247,6 +264,7 @@ class CameraEngine(
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         cameraProviderFuture.addListener({
             try {
+                refreshPower()
                 cameraProvider = cameraProviderFuture.get()
                 bindCameraUseCases(lifecycleOwner, surfaceProvider)
                 _engineState.update { it.copy(isInitialized = true) }
@@ -270,9 +288,9 @@ class CameraEngine(
         previewUseCase?.setSurfaceProvider(surfaceProvider)
     }
 
-    /** The quality to record at right now: the user's choice, or 720p while the phone is hot. */
+    /** The user, power profile and camera failure limits all apply. */
     private fun effectiveQuality(): VideoQuality {
-        val wanted = if (thermalThrottled) VideoQuality.HD else preferences.settingsFlow.value.videoQuality
+        val wanted = minOf(profile.ceiling, preferences.settingsFlow.value.videoQuality)
         return qualityCeiling?.let { minOf(it, wanted) } ?: wanted
     }
 
@@ -417,6 +435,7 @@ class CameraEngine(
                 delay(WATCHDOG_INTERVAL_MS)
                 try {
                     watchdogTick()
+                    refreshPower()
                 } catch (e: Exception) {
                     Log.e(tag, "Watchdog error", e)
                 }
@@ -508,17 +527,34 @@ class CameraEngine(
 
     /** Called with the latest thermal state; changes take effect on a fresh recording segment. */
     fun setThermalThrottle(throttled: Boolean) {
-        if (thermalThrottled == throttled) return
-        thermalThrottled = throttled
-        _engineState.update { it.copy(isThermalThrottled = throttled) }
-        Log.w(tag, if (throttled) "Thermal throttle ON: reducing analysis and quality" else "Thermal throttle OFF")
-        if (_engineState.value.isInitialized) requestRebind()
+        coroutineScope.launch {
+            batteryHot = throttled
+            refreshPower()
+        }
+    }
+
+    // Main thread. Poll with the watchdog so clock and time zone changes need no receiver.
+    private fun refreshPower() {
+        val settings = options.read()
+        val status = if (settings.adaptive && Build.VERSION.SDK_INT >= 29) {
+            runCatching { powerManager?.currentThermalStatus }.getOrNull() ?: 0
+        } else 0
+        val reading = when {
+            batteryHot || status >= PowerManager.THERMAL_STATUS_SEVERE -> PowerProfile.SAVER
+            status >= PowerManager.THERMAL_STATUS_MODERATE -> PowerProfile.BALANCED
+            else -> PowerProfile.NORMAL
+        }
+        val heat = heatPolicy.update(SystemClock.elapsedRealtime(), reading)
+        val oldQuality = effectiveQuality()
+        profile = settings.profile(LocalTime.now().hour, heat)
+        _engineState.update { it.copy(isThermalThrottled = heat != PowerProfile.NORMAL) }
+        if (useCasesBound && effectiveQuality() != oldQuality) requestRebind()
     }
 
     private fun processFrame(image: ImageProxy) {
         try {
             val state = _engineState.value
-            val throttled = thermalThrottled
+            val throttled = profile == PowerProfile.SAVER
             val now = SystemClock.elapsedRealtime()
             rotation = image.imageInfo.rotationDegrees
 
@@ -526,11 +562,18 @@ class CameraEngine(
             frameSink?.onFrame(image, brightening)
 
             if (scheduler.shouldCheckMotion(now, throttled)) {
-                val result = motionDetector.processYPlane(image)
+                val zones = options.zones
+                if (analysisZones != zones) {
+                    analysisZones = zones
+                    motionBox = null
+                    trackerStale = true
+                    _engineState.update { it.copy(objects = emptyList(), motionDetected = false) }
+                }
+                val result = motionDetector.processYPlane(image, zones)
                 adaptToLight(now)
                 if (state.isMotionDetectionActive) onMotionResult(now, result, image)
             }
-            if (state.isObjectDetectionActive && !detecting.get() &&
+            if (analysisZones != 0 && state.isObjectDetectionActive && !detecting.get() &&
                 scheduler.shouldScan(now, throttled, state.isMotionDetectionActive)
             ) {
                 scanForObjects(now, image, state.isMotionDetectionActive)
@@ -563,11 +606,17 @@ class CameraEngine(
     private fun scanForObjects(now: Long, image: ImageProxy, motionOn: Boolean) {
         detecting.set(true)
         try {
+            val zones = analysisZones
+            val deliveryZone = deliveryOptions.zone and zones
             detectionPicture.copyFrom(image, brightening)
+            val scene = if (deliveryZone == 0) null else {
+                val y = image.planes[0]
+                DeliveryScene.sample(y.buffer, image.width, image.height, y.rowStride, y.pixelStride, detectionPicture.rotation)
+            }
             val motion = motionBox?.takeIf { now - motionAt < MOTION_BOX_MS }
             detectionExecutor.execute {
                 try {
-                    lookForObjects(now, motion, motionOn)
+                    lookForObjects(now, motion, motionOn, zones, deliveryZone, scene)
                     detectorFailures = 0
                 } catch (e: Exception) {
                     Log.e(tag, "Object detection failed", e)
@@ -587,23 +636,37 @@ class CameraEngine(
         }
     }
 
-    private fun lookForObjects(now: Long, motion: Box?, motionOn: Boolean) {
+    private fun lookForObjects(
+        now: Long, motion: Box?, motionOn: Boolean, zones: Int, deliveryZone: Int, scene: DeliveryScene?
+    ) {
         if (!detectorTried) {
             detectorTried = true
             objectDetector = ObjectDetector.createOrNull(context)
         }
         val detector = objectDetector ?: return
+        if (trackerStale || deliveryRotation != detectionPicture.rotation || scene == null) delivery.reset()
+        deliveryRotation = detectionPicture.rotation
         if (trackerStale) {
             trackerStale = false
             tracker.clear()
         }
         val region = regionPicker.next(motion, tracker.lastPerson(), detectionPicture.aspect)
-        val found = detector.detect(detectionPicture.crop(region)).map {
+        val measured = detector.detect(detectionPicture.crop(region)).map {
             it.copy(box = Box(region.x + it.box.x * region.w, region.y + it.box.y * region.h, it.box.w * region.w, it.box.h * region.h).clipped())
         }
+        val found = measured.filter { Zones.includes(zones, it.box.centerX, it.box.centerY) }
+        if (trackerStale || options.zones != zones || !_engineState.value.isObjectDetectionActive) return
         // Without motion detection there is nothing to compare with, so everything counts.
         tracker.onDetections(now, region, found, if (motionOn) motion else WHOLE)
         val objects = tracker.current()
+        // Only a watched, tracked person can start a visit. Even an unconfirmed person
+        // outside the mask can prevent a premature departure decision.
+        if (scene != null && deliveryZone == deliveryOptions.zone &&
+            delivery.observe(now, deliveryZone, scene, region, measured, objects)
+        ) {
+            keepEventClip()
+            alertManager.onPossibleDelivery { detectionPicture.snapshot() }
+        }
         val people = objects.count { it.kind == ObjectKind.PERSON }
         scheduler.onPeople(now, people)
         if (people > 0) {
@@ -617,7 +680,8 @@ class CameraEngine(
             }
         }
         if (_engineState.value.objects != objects) _engineState.update { it.copy(objects = objects) }
-        onPeople?.invoke(people)
+        // A retained track can outlive a visitor. Only a fresh sighting can trigger speech.
+        onPeople?.invoke(objects.count { it.kind == ObjectKind.PERSON && it in found })
     }
 
     /** Follows the light in the room: night settings, a brighter live view, and the lamp. */
@@ -717,6 +781,11 @@ class CameraEngine(
         if (!cam.cameraInfo.isFocusMeteringSupported(action)) return false
         cam.cameraControl.startFocusAndMetering(action)
         return true
+    }
+
+    fun keepEventClip() {
+        currentSegment?.onMotion(System.currentTimeMillis())
+        markSavingClip()
     }
 
     private fun markSavingClip() {

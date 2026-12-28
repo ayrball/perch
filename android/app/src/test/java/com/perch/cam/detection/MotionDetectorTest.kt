@@ -31,6 +31,19 @@ class MotionDetectorTest {
     private fun MotionDetector.settle(noise: Int = 0) = repeat(20) { assertFalse("frame $it", see(frame(noise = noise)).hasMotion) }
 
     @Test
+    fun motionMustBeInsideAnUprightZoneTwice() {
+        val d = MotionDetector().apply { settle() }
+        // Sensor top left rotates to upright top right.
+        fun sample(mask: Int) = d.processLuminanceBuffer(
+            frame(block = Triple(12, 12, 32)), w, h, w, 1, zones = mask, rotation = 90
+        )
+        repeat(3) { assertFalse(sample(1).hasMotion) }
+        assertFalse(sample(8).hasMotion)
+        assertTrue(sample(8).hasMotion)
+        assertFalse(sample(0).hasMotion)
+    }
+
+    @Test
     fun aStillSceneIsQuietEvenWithNoise() {
         MotionDetector().settle()
         MotionDetector(sensitivity = 0.9f).apply { settle(noise = 12); repeat(100) { assertFalse(see(frame(noise = 12)).hasMotion) } }

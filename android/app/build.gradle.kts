@@ -12,8 +12,8 @@ android {
         applicationId = "com.perch.cam"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3.0"
+        versionCode = 5
+        versionName = "2.0.0-beta1"
 
         // -Pphones leaves out the libraries that only emulators need, for a much smaller file.
         ndk {
@@ -25,6 +25,31 @@ android {
         // Without it, the app works at home and in private networks only.
         buildConfigField("String", "PERCH_SERVICE", "\"${(findProperty("perchService") as String?).orEmpty()}\"")
 
+        // These are public identifiers for an Auth0 Native application. Never embed a client secret.
+        val issuer = providers.gradleProperty("auth0Issuer").orNull.orEmpty().trim()
+        val audience = providers.gradleProperty("auth0Audience").orNull.orEmpty().trim()
+        val clientId = providers.gradleProperty("auth0ClientId").orNull.orEmpty().trim()
+        val service = providers.gradleProperty("perchService").orNull.orEmpty().trim().trimEnd('/')
+        val accounts = issuer.isNotEmpty() && audience.isNotEmpty() && clientId.isNotEmpty() &&
+            service.startsWith("https://")
+        if (accounts) {
+            require(issuer.matches(Regex("https://[a-z0-9.-]+/"))) { "Use https://your-auth0-domain/ for auth0Issuer" }
+            require(clientId.matches(Regex("[A-Za-z0-9_-]+")) && audience != clientId) { "Check auth0ClientId and auth0Audience" }
+            require(audience.all { it in '!'..'~' && it != '"' && it != '\\' }) { "Invalid auth0Audience" }
+        }
+        val domain = if (accounts) issuer.removePrefix("https://").removeSuffix("/") else ""
+        manifestPlaceholders["auth0Domain"] = domain.ifEmpty { "disabled.invalid" }
+        manifestPlaceholders["auth0Scheme"] = "https"
+        manifestPlaceholders["perchAccounts"] = accounts.toString()
+        buildConfigField("String", "AUTH0_DOMAIN", "\"$domain\"")
+        buildConfigField("String", "AUTH0_AUDIENCE", "\"${if (accounts) audience else ""}\"")
+        buildConfigField("String", "AUTH0_CLIENT_ID", "\"${if (accounts) clientId else ""}\"")
+
+        for (field in listOf("FCM_APP_ID", "FCM_PROJECT_ID", "FCM_SENDER_ID", "FCM_API_KEY")) {
+            val value = if (accounts) providers.gradleProperty(field).orNull.orEmpty().trim() else ""
+            require(value.matches(Regex("[a-zA-Z0-9:_.-]*"))) { "Invalid Firebase client field" }
+            buildConfigField("String", field, "\"$value\"")
+        }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // -Psecond installs next to the normal app, to try camera and viewer on one phone.
         if (project.hasProperty("second")) applicationIdSuffix = ".second"
@@ -115,6 +140,8 @@ dependencies {
 
     // Finds people, pets and vehicles on the phone
     implementation(libs.mediapipe.tasks.vision)
+    implementation("org.tensorflow:tensorflow-lite:2.17.0")
+    implementation("com.google.firebase:firebase-messaging:24.1.2")
 
     // WorkManager (Background Cloud Backup)
     implementation(libs.androidx.work.runtime.ktx)
@@ -133,6 +160,7 @@ dependencies {
 
     // Finding a camera on another network
     implementation(libs.okhttp)
+    implementation("com.auth0.android:auth0:4.3.2")
 
     // Coroutines
     implementation(libs.kotlinx.coroutines.android)

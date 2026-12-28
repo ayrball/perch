@@ -114,11 +114,11 @@ function storage(): Storage | null {
   }
 }
 
-export function loadCameras(): Camera[] {
+export function loadCameras(key = STORAGE_KEY): Camera[] {
   try {
     const store = storage()
-    store?.removeItem(OLD_STORAGE_KEY)
-    const parsed: unknown = JSON.parse(store?.getItem(STORAGE_KEY) ?? '[]')
+    if (key === STORAGE_KEY) store?.removeItem(OLD_STORAGE_KEY)
+    const parsed: unknown = JSON.parse(store?.getItem(key) ?? '[]')
     if (!Array.isArray(parsed)) return []
     return parsed
       .map(parseCamera)
@@ -130,22 +130,23 @@ export function loadCameras(): Camera[] {
 }
 
 /** Returns false when the browser refuses to keep it (private mode, blocked storage, quota). */
-export function saveCameras(cameras: Camera[]): boolean {
+export function saveCameras(cameras: Camera[], key = STORAGE_KEY): boolean {
   try {
     const store = storage()
     if (!store) return false
-    store.setItem(STORAGE_KEY, JSON.stringify(cameras))
+    store.setItem(key, JSON.stringify(cameras))
     return true
   } catch {
     return false
   }
 }
 
-export type Mode = 'wall' | 'day'
+export type Mode = 'wall' | 'day' | 'health'
 
 export function loadMode(): Mode {
   try {
-    return storage()?.getItem(MODE_KEY) === 'day' ? 'day' : 'wall'
+    const mode = storage()?.getItem(MODE_KEY)
+    return mode === 'day' || mode === 'health' ? mode : 'wall'
   } catch {
     return 'wall'
   }

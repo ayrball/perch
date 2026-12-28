@@ -1,0 +1,116 @@
+package com.perch.cam.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.perch.cam.util.formatBytes
+import com.perch.cam.viewer.CameraStatus
+import com.perch.cam.viewer.CameraClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import java.text.DateFormat
+import java.util.Date
+import kotlin.math.roundToInt
+
+@Composable
+internal fun CameraHealth(s: CameraStatus, remote: Boolean) {
+    GroupTitle("Camera health")
+    ValueRow("Connection", if (remote) "Remote" else "Local network")
+    ValueRow("Recording", when {
+        s.paused -> "Paused"
+        !s.recording -> "Waiting for video"
+        else -> s.quality
+    })
+    s.lastClip?.takeIf { it > 0 }?.let {
+        ValueRow("Last clip", DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it)))
+    }
+    ValueRow("Battery", "${s.batteryPercent}% · ${if (s.charging) "Charging" else "On battery"}")
+    ValueRow("Temperature", "${s.batteryTemperature.roundToInt()} °C")
+    if (s.throttled) Note("The phone has reduced performance. Move it out of sunlight and check ventilation.", Modifier.padding(16.dp), danger = true)
+    ValueRow("Clip storage", "${formatBytes(s.storageUsed)} of ${formatBytes(s.storageLimit)}")
+    s.freeBytes?.let { ValueRow("Free on phone", formatBytes(it)) }
+    ValueRow("Google Drive", when (s.backupState) {
+        "connected" -> if (s.backupQueue == 0) "Queue empty" else "${s.backupQueue} waiting"
+        "needs_auth" -> "Sign in again"
+        "full" -> "Drive is full"
+        "failed" -> "Check backup on camera"
+        "off" -> "Uploads off"
+        "disconnected" -> "Disconnected"
+        else -> "Unknown"
+    })
+}
+
+@Composable
+internal fun BlackScreen(exit: () -> Unit) {
+    Dialog(onDismissRequest = exit, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val view = LocalView.current
+        DisposableEffect(view) {
+            val window = (view.parent as? DialogWindowProvider)?.window
+            window?.let {
+                it.attributes = it.attributes.apply { screenBrightness = 0f }
+                WindowCompat.getInsetsController(it, view).hide(WindowInsetsCompat.Type.systemBars())
+            }
+            onDispose { }
+        }
+        Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) {
+            detectTapGestures(onDoubleTap = { exit() })
+        })
+    }
+}
+
+@Composable
+internal fun FamilyManagement(client: CameraClient) {
+    val scope = rememberCoroutineScope()
+    var open by remember(client) { mutableStateOf(false) }
+    var info by remember(client) { mutableStateOf<CameraClient.Family?>(null) }
+    var confirm by remember { mutableStateOf<CameraClient.Grant?>(null) }
+    var error by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    fun refresh(remove: String? = null) {
+        if (busy) return
+        busy = true
+        error = false
+        scope.launch {
+            try {
+                if (remove != null) client.revoke(remove)
+                info = client.family()
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { error = true }
+            finally { busy = false }
+        }
+    }
+    ValueRow("Family and access history", if (open) "Hide" else "Show") {
+        open = !open
+        if (open) refresh()
+    }
+    if (!open) return
+    if (busy) Note("Checking access…", Modifier.padding(16.dp))
+    if (error) QuietButton("Could not confirm access. Retry", Modifier.padding(16.dp)) { refresh() }
+    info?.let { data ->
+        if (data.codes.isEmpty()) Note("Create family codes on the camera phone.", Modifier.padding(16.dp))
+        data.codes.forEach { code ->
+            ValueRow(code.name, if (code.clips) "Clips · Revoke" else "Live · Revoke", enabled = !busy) { confirm = code }
+        }
+        Note("Recent sessions by pairing code", Modifier.padding(16.dp))
+        data.history.forEach { Note(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+    }
+    confirm?.let { code ->
+        Confirm("Remove ${code.name}?", "This code stops working. Other viewers reconnect.", "Revoke", { confirm = null }) {
+            confirm = null
+            refresh(code.id)
+        }
+    }
+}

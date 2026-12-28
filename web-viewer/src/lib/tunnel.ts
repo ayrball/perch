@@ -1,3 +1,4 @@
+import { publicMode, viewerTicket } from './account'
 import { NetworkError } from './api'
 import { awayKeys, canSeal, type AwayKeys } from './awayKeys'
 import { waitForIceGathering } from './whep'
@@ -85,6 +86,8 @@ function waitForCamera(room: string, token: string, socket: WebSocket): void {
 export async function openTunnel(service: string, token: string, signal: AbortSignal): Promise<Tunnel> {
   const keys = await awayKeys(token)
   if (signal.aborted || absent.has(keys.room)) throw new NetworkError()
+  const ticket = publicMode() ? await viewerTicket(service, keys.room, signal) : null
+  if (signal.aborted) throw new NetworkError()
 
   let pc: RTCPeerConnection | null = null
   const cleanUp: (() => void)[] = []
@@ -107,7 +110,7 @@ export async function openTunnel(service: string, token: string, signal: AbortSi
         check()
       }
 
-      const socket = introduce(service, keys, {
+      const socket = introduce(service, keys, ticket, {
         createConnection: iceServers => (pc = new RTCPeerConnection({ iceServers })),
         introduced,
         fail,
@@ -134,10 +137,11 @@ interface Introduction {
   absent: () => void
 }
 
-function introduce(service: string, keys: AwayKeys, { createConnection, introduced, fail, absent }: Introduction): WebSocket {
+function introduce(service: string, keys: AwayKeys, ticket: string | null, { createConnection, introduced, fail, absent }: Introduction): WebSocket {
   const socket = new WebSocket(`${service.replace(/^http/, 'ws')}/v1/rooms/${keys.room}/viewer`, [
     'perch1',
     `key.${keys.auth}`,
+    ...(ticket ? [`ticket.${ticket}`] : []),
   ])
   let pc: RTCPeerConnection | null = null
   let iceServers: RTCIceServer[] = []

@@ -1,10 +1,16 @@
 package com.perch.cam.away
 
+import com.perch.cam.PerchApp
 import com.perch.cam.util.MiniJson
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -18,33 +24,66 @@ internal class ServiceSocket(service: String, keys: AwayKeys, role: String) {
     private val incoming = Channel<Map<String, Any?>>(32)
     val messages: ReceiveChannel<Map<String, Any?>> = incoming
 
-    private val socket = client.newWebSocket(
-        Request.Builder()
-            .url("$service/v1/rooms/${keys.room}/$role")
-            // Not in the address, where a log could keep it.
-            .header("Sec-WebSocket-Protocol", "perch1, key.${keys.auth}")
-            .build(),
-        object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) { incoming.trySend(mapOf("t" to OPEN)) }
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                val message = MiniJson.parseObject(text) ?: return
-                // The service sends a handful of messages; more than fit here is not normal.
-                if (incoming.trySend(message).isFailure) close()
-            }
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                webSocket.close(1000, null)
-                incoming.close(IOException("The service closed the connection ($code)"))
-            }
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                incoming.close(IOException("The service can't be reached: ${response?.code ?: t.message}"))
+    @Volatile private var socket: WebSocket? = null
+    private var closed = false
+    private var connection: Job? = null
+
+    private val listener = object : WebSocketListener() {
+        override fun onOpen(webSocket: WebSocket, response: Response) { incoming.trySend(mapOf("t" to OPEN)) }
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            val message = MiniJson.parseObject(text) ?: return
+            if (incoming.trySend(message).isFailure) close()
+        }
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(1000, null)
+            incoming.close(IOException("The service closed the connection ($code)"))
+        }
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            // Transport exceptions can include handshake headers. Only report the status.
+            incoming.close(IOException("The service can't be reached (${response?.code ?: "offline"})"))
+        }
+    }
+
+    init {
+        if (AccountConfig.configured?.matches(service) != true) {
+            open(service, keys, role, null)
+        } else {
+            connection = CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val account = checkNotNull(CloudSession.get(PerchApp.instance))
+                    // The camera may start before settings open. Wait without polling or using tickets.
+                    val session = if (role == "camera") account.login.first { it != null } else account.login.value
+                    checkNotNull(session)
+                    val ticket = account.ticket(session, service, keys.room, role)
+                    check(account.login.value === session)
+                    open(service, keys, role, ticket)
+                    account.login.first { it !== session }
+                    close()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    incoming.close(IOException("Perch account connection unavailable"))
+                }
             }
         }
-    )
+    }
 
-    fun send(vararg message: Pair<String, String>): Boolean = socket.send(MiniJson.stringify(mapOf(*message)))
+    @Synchronized
+    private fun open(service: String, keys: AwayKeys, role: String, ticket: String?) {
+        if (closed) return
+        val transport = if (ticket == null) client else publicClient
+        socket = transport.newWebSocket(roomRequest(service, keys.room, role, keys.auth, ticket), listener)
+    }
 
+    fun send(vararg message: Pair<String, String>): Boolean = socket?.send(MiniJson.stringify(mapOf(*message))) == true
+
+    @Synchronized
     fun close() {
-        if (!socket.close(1000, null)) socket.cancel()
+        if (closed) return
+        closed = true
+        connection?.cancel()
+        socket?.let { if (!it.close(1000, null)) it.cancel() }
+        socket = null
         incoming.close(IOException("Closed"))
     }
 
@@ -65,6 +104,8 @@ internal class ServiceSocket(service: String, keys: AwayKeys, role: String) {
                 .retryOnConnectionFailure(true)
                 .build()
         }
+
+        private val publicClient by lazy { client.newBuilder().retryOnConnectionFailure(false).build() }
 
         /** The STUN and TURN servers in a message. */
         fun iceServers(message: Map<String, Any?>): List<PeerConnection.IceServer> =

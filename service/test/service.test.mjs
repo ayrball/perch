@@ -1,10 +1,8 @@
 // Runs the real service in Cloudflare's local runtime and talks to it over WebSockets.
 import assert from 'node:assert/strict'
-import { createHash, randomBytes } from 'node:crypto'
+import { runtime, newRoom } from './local.mjs'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
 import { after, before, describe, test } from 'node:test'
-import { unstable_startWorker } from 'wrangler'
 
 const root = new URL('..', import.meta.url)
 const ICE = [{ urls: ['turn:test:1'], username: 'u', credential: 'c' }]
@@ -16,24 +14,10 @@ before(async () => {
     mkdirSync(new URL('public/', root), { recursive: true })
     writeFileSync(new URL('public/index.html', root), '<!doctype html><title>Perch</title>')
   }
-  const probe = createServer()
-  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve))
-  const { port } = probe.address()
-  await new Promise(resolve => probe.close(resolve))
-  worker = await unstable_startWorker({
-    config: new URL('wrangler.jsonc', root).pathname.replace(/^\/([A-Za-z]:)/, '$1'),
-    bindings: { TEST_ICE_SERVERS: { type: 'plain_text', value: JSON.stringify(ICE) } },
-    dev: { server: { hostname: '127.0.0.1', port }, watch: false, logLevel: 'error', inspector: false, persist: false },
-  })
-  await worker.ready
-  base = `127.0.0.1:${port}`
+  worker = runtime({ TEST_ICE_SERVERS: JSON.stringify(ICE) }, undefined, true)
+  base = (await worker.ready).host
 }, { timeout: 60_000 })
 after(() => worker?.dispose())
-
-const newRoom = () => {
-  const key = randomBytes(32)
-  return { key: key.toString('hex'), room: createHash('sha256').update(key).digest('hex') }
-}
 
 function join({ key, room }, role) {
   const socket = new WebSocket(`ws://${base}/v1/rooms/${room}/${role}`, ['perch1', `key.${key}`])
@@ -145,6 +129,7 @@ test('too much is cut off', async () => {
 test('serves the web viewer', async () => {
   const page = await fetch(`http://${base}/`)
   assert.equal(page.status, 200)
+  assert.equal((await fetch(`http://${base}/v1/account`)).status, 404)
   assert.match(await page.text(), /Perch/)
   assert.deepEqual(await (await fetch(`http://${base}/v1/health`)).json(), { ok: true })
 })

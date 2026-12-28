@@ -1,3 +1,6 @@
+export { PushRegistry, PushTarget } from './push'
+import { accountRequest, accountRoutes, redeem, relayAllowed, WEBHOOK, type AccountConfig } from './accounts'
+export { Account } from './accounts'
 import { DurableObject } from 'cloudflare:workers'
 
 /**
@@ -7,7 +10,7 @@ import { DurableObject } from 'cloudflare:workers'
  * The two phones derive everything from the camera's access code, which never comes here:
  * a key that lets them into their room, and other keys that seal the messages.
  */
-export interface Env {
+export interface Env extends AccountConfig {
   ROOMS: DurableObjectNamespace<Room>
   CONNECTS: RateLimit
   RELAY?: string
@@ -24,6 +27,7 @@ interface IceServer {
 }
 
 interface Seat {
+  accountId?: string
   role: 'camera' | 'viewer'
   id: string
   joined: number
@@ -39,6 +43,8 @@ const MAX_MESSAGE_CHARS = 64 * 1024
 const MAX_MESSAGES_A_MINUTE = 120
 /** Longer than a viewer keeps one tunnel (6 h) plus the time an entry is reused (1 h). */
 const ICE_SECONDS = 12 * 3600
+/** Public credentials cover one 6-hour tunnel with an hour of margin. Never cache them. */
+const PUBLIC_ICE_SECONDS = 7 * 3600
 const ICE_REUSE_MS = 3600_000
 const STUN: IceServer = { urls: ['stun:stun.cloudflare.com:3478'] }
 
@@ -48,6 +54,15 @@ export default {
   async fetch(request, env): Promise<Response> {
     const { pathname } = new URL(request.url)
     if (pathname === '/v1/health') return Response.json({ ok: true })
+    const isPublic = env.ACCESS_MODE === 'public'
+    if (env.ACCESS_MODE !== undefined && env.ACCESS_MODE !== 'private' && !isPublic)
+      return json(503, 'Invalid access mode')
+    if (isPublic && accountRoutes.includes(pathname)) {
+      const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown'
+      const key = (pathname === WEBHOOK ? 'billing:' : 'accounts:') + ip
+      if (!(await env.CONNECTS.limit({ key })).success) return json(429, 'Too many requests')
+      return accountRequest(request, env, pathname)
+    }
     const match = PATH.exec(pathname)
     if (!match) return json(404, 'Not found')
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return json(426, 'Use a WebSocket')
@@ -59,8 +74,15 @@ export default {
     const key = /(?:^|,)\s*key\.([0-9a-f]{64})\s*(?:,|$)/.exec(request.headers.get('Sec-WebSocket-Protocol') ?? '')?.[1]
     if (!key || (await sha256(key)) !== match[1]) return json(403, 'Wrong key')
 
-    return env.ROOMS.get(env.ROOMS.idFromName(match[1]!)).fetch(
-      new Request(`https://room/${match[2]}`, { headers: { Upgrade: 'websocket' } }),
+    const accountId = isPublic
+      ? await redeem(env, request.headers.get('Sec-WebSocket-Protocol') ?? '', match[1]!, match[2]!)
+      : undefined
+    if (isPublic && !accountId) return json(401, 'Valid ticket required')
+    const name = accountId ? accountId + ':' + match[1] : match[1]!
+    const headers = new Headers({ Upgrade: 'websocket' })
+    if (accountId) headers.set('X-Account', accountId)
+    return env.ROOMS.get(env.ROOMS.idFromName(name)).fetch(
+      new Request(`https://room/${match[2]}`, { headers }),
     )
   },
 } satisfies ExportedHandler<Env>
@@ -83,19 +105,20 @@ export class Room extends DurableObject<Env> {
       for (const old of viewers.slice(0, Math.max(0, viewers.length - MAX_VIEWERS + 1))) old.close(4001, 'too many')
     }
 
+    const accountId = request.headers.get('X-Account') ?? undefined
     const pair = new WebSocketPair()
-    const seat: Seat = { role, id: crypto.randomUUID(), joined: Date.now(), since: Date.now(), count: 0 }
+    const seat: Seat = { accountId, role, id: crypto.randomUUID(), joined: Date.now(), since: Date.now(), count: 0 }
     this.ctx.acceptWebSocket(pair[1], [role])
     pair[1].serializeAttachment(seat)
 
     if (role === 'camera') {
       const waiting = this.viewers()
       if (waiting.length > 0) {
-        const ready = await this.ready()
+        const ready = await this.ready(accountId)
         for (const viewer of waiting) send(viewer, ready)
       }
     } else if (this.camera()) {
-      send(pair[1], await this.ready())
+      send(pair[1], await this.ready(accountId))
     } else {
       send(pair[1], { t: 'away' })
     }
@@ -115,7 +138,7 @@ export class Room extends DurableObject<Env> {
     if (typeof body?.data !== 'string') return
     if (seat.role === 'viewer' && body.t === 'offer') {
       const camera = this.camera()
-      if (camera) send(camera, { t: 'offer', from: seat.id, data: body.data, ice: await this.ice() })
+      if (camera) send(camera, { t: 'offer', from: seat.id, data: body.data, ice: await this.ice(seat.accountId) })
       else send(socket, { t: 'away' })
     } else if (seat.role === 'camera' && body.t === 'answer') {
       const viewer = this.viewers().find(item => (item.deserializeAttachment() as Seat).id === body.to)
@@ -141,34 +164,42 @@ export class Room extends DurableObject<Env> {
     return this.ctx.getWebSockets('viewer').filter(open).sort((a, b) => joined(a) - joined(b))
   }
 
-  private async ready() {
-    return { t: 'ready', ice: await this.ice() }
+  private async ready(accountId?: string) {
+    return { t: 'ready', ice: await this.ice(accountId) }
   }
 
   /** Only asked for while both a camera and a viewer are here. */
-  private async ice(): Promise<IceServer[]> {
+  private async ice(accountId?: string): Promise<IceServer[]> {
     const { env } = this
-    if (env.TEST_ICE_SERVERS) return JSON.parse(env.TEST_ICE_SERVERS) as IceServer[]
+    const isPublic = env.ACCESS_MODE === 'public'
+    // A socket left over from a mode change must never receive the other mode's credentials.
+    if (isPublic !== Boolean(accountId) || (env.ACCESS_MODE && !['public', 'private'].includes(env.ACCESS_MODE)))
+      return [STUN]
+    if (!isPublic && env.TEST_ICE_SERVERS) return JSON.parse(env.TEST_ICE_SERVERS) as IceServer[]
     if (env.RELAY === 'off' || !env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return [STUN]
-    const saved = await this.ctx.storage.get<{ at: number; servers: IceServer[] }>('ice')
-    if (saved && Date.now() - saved.at < ICE_REUSE_MS) return saved.servers
     try {
+      if (accountId) {
+        if (!await relayAllowed(env, accountId)) return [STUN]
+      } else {
+        const saved = await this.ctx.storage.get<{ at: number; servers: IceServer[] }>('ice')
+        if (saved && Date.now() - saved.at < ICE_REUSE_MS) return saved.servers
+      }
       const response = await fetch(
         `https://rtc.live.cloudflare.com/v1/turn/keys/${env.TURN_KEY_ID}/credentials/generate-ice-servers`,
         {
           method: 'POST',
           headers: { Authorization: `Bearer ${env.TURN_KEY_API_TOKEN}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ttl: ICE_SECONDS }),
+          body: JSON.stringify({ ttl: isPublic ? PUBLIC_ICE_SECONDS : ICE_SECONDS }),
           signal: AbortSignal.timeout(3000),
         },
       )
       if (!response.ok) throw new Error(`status ${response.status}`)
       const servers = pick(((await response.json()) as { iceServers: IceServer[] }).iceServers)
       if (servers.length === 0) throw new Error('no usable address')
-      await this.ctx.storage.put('ice', { at: Date.now(), servers })
+      if (!isPublic) await this.ctx.storage.put('ice', { at: Date.now(), servers })
       return servers
-    } catch (error) {
-      console.error('No relay access:', error instanceof Error ? error.message : 'unknown')
+    } catch {
+      console.error('No relay access')
       return [STUN] // most networks connect without the relay
     }
   }

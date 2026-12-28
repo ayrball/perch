@@ -6,13 +6,21 @@
   "scripts": {
     "pages": "node scripts/pages.mjs",
     "dev": "npm run pages && wrangler dev --ip 0.0.0.0 --port 8787",
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test --test-timeout=30000 test/*.test.mjs",
     "typecheck": "tsc --noEmit",
-    "deploy": "npm run pages && wrangler deploy"
+    "deploy": "npm run pages && wrangler deploy",
+    "load": "node scripts/load.mjs",
+    "load:push": "node scripts/load-push.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261217.1",
+    "esbuild": "^0.28.2",
+    "miniflare": "^5.20261217.1",
     "typescript": "^7.1.2",
     "wrangler": "^4.177.0"
+  },
+  "dependencies": {
+    "jose": "^6.3.1",
+    "stripe": "^23.2.0"
   }
 }

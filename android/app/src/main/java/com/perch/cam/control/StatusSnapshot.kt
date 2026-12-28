@@ -18,7 +18,8 @@ data class BackupInfo(
     val pending: Int,
     val uploaded: Int,
     val quotaUsedBytes: Long?,
-    val quotaTotalBytes: Long?
+    val quotaTotalBytes: Long?,
+    val issue: String? = null
 )
 
 /** Everything `GET /api/status` reports. See docs/CONTROL_API.md for the wire format. */
@@ -120,6 +121,7 @@ data class StatusSnapshot(
             "pending" to backup.pending,
             "uploaded" to backup.uploaded,
             "quotaUsedBytes" to backup.quotaUsedBytes,
+            "issue" to backup.issue,
             "quotaTotalBytes" to backup.quotaTotalBytes
         ),
         "service" to service

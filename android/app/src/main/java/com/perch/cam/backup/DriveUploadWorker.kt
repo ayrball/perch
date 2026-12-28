@@ -26,7 +26,6 @@ class DriveUploadWorker(
 
     companion object {
         private const val MAX_ATTEMPTS = 8
-        private const val JUST_UPLOADED_MS = 60 * 60_000L
 
         // The immediate and the periodic worker have different unique names, so serialize them
         // here instead of letting two runs upload the same file twice.
@@ -58,9 +57,17 @@ class DriveUploadWorker(
         val pending = recordingDao.getRecordingsByStatus(UploadStatus.PENDING)
         Log.d(tag, "Found ${pending.size} pending recordings to upload")
 
-        var transientFailure = false
+        fun current(): Boolean {
+            val latest = prefs.settingsFlow.value
+            return latest.autoUpload && latest.googleDriveConnected &&
+                latest.googleDriveAccount == settings.googleDriveAccount &&
+                latest.driveKeepDays == settings.driveKeepDays && latest.driveMaxGb == settings.driveMaxGb
+        }
+
+        var failure: String? = null
 
         for (item in pending) {
+            if (!current()) return Result.success()
             val file = JavaFile(item.filePath)
             if (!item.localAvailable || !file.exists()) {
                 Log.w(tag, "Local file gone for ${item.fileName}; marking failed")
@@ -69,9 +76,17 @@ class DriveUploadWorker(
             }
 
             recordingDao.updateUploadStatus(item.id, UploadStatus.UPLOADING, null)
-            var outcome = drive.uploadVideoFile(file, settings.cameraId, settings.cameraName)
-            if (outcome is DriveResult.QuotaExceeded && freeDriveSpace(drive, settings, file.length())) {
-                outcome = drive.uploadVideoFile(file, settings.cameraId, settings.cameraName)
+            suspend fun send() = drive.uploadVideoFile(file, settings.cameraId, settings.cameraName,
+                item.fileSizeBytes, settings.driveMaxGb)
+            val outcome = try {
+                val first = send()
+                if (first is DriveResult.QuotaExceeded && first.payloadBytes != null &&
+                    clean(drive, settings, ::current, first.payloadBytes) && current()) send() else first
+            } catch (e: Exception) {
+                withContext(NonCancellable) {
+                    recordingDao.updateUploadStatus(item.id, UploadStatus.PENDING, null)
+                }
+                throw e
             }
             when (val result = outcome) {
                 is DriveResult.Success -> {
@@ -79,7 +94,9 @@ class DriveUploadWorker(
                     // run right now, otherwise the same file would be uploaded again.
                     withContext(NonCancellable) {
                         recordingDao.updateUploadStatus(item.id, UploadStatus.UPLOADED, result.value)
+                        drive.acknowledge(file)
                     }
+                    if (!current()) return Result.success()
                     status.recordHealthy()
                     BackupNotifier.cancel(applicationContext)
                     retention.enforce()
@@ -100,38 +117,54 @@ class DriveUploadWorker(
                 is DriveResult.Failed -> {
                     recordingDao.updateUploadStatus(item.id, UploadStatus.PENDING, null)
                     status.recordError(result.message)
-                    transientFailure = true
+                    failure = result.message
                 }
             }
         }
 
-        deleteOldClips(drive, settings)
+        if (!current()) return Result.success()
+        if (failure == null) {
+            if (!clean(drive, settings, ::current)) failure = "Drive cleanup could not finish."
+        }
+        failure?.let { status.recordError(it) }
         (drive.fetchQuota() as? DriveResult.Success)?.let { status.recordQuota(it.value) }
 
         return when {
-            !transientFailure -> Result.success()
+            failure == null -> Result.success()
             runAttemptCount >= MAX_ATTEMPTS -> Result.success() // the periodic job tries again later
             else -> Result.retry()
         }
     }
 
-    /** Applies the user's age and size limits to the clips Perch has in Drive. */
-    private suspend fun deleteOldClips(drive: DriveApiHelper, settings: PerchSettings) {
-        val clips = (drive.listClips() as? DriveResult.Success)?.value ?: return
-        val now = System.currentTimeMillis()
-        val doomed = DriveJanitor.plan(clips, now, settings.driveKeepDays, settings.driveMaxGb)
-        val deleted = doomed.filter { drive.deleteClip(it.id) is DriveResult.Success }.map { it.id }.toSet()
-        if (deleted.isNotEmpty()) Log.i(tag, "Deleted ${deleted.size} old clips from Drive")
-        // Also notices clips that another camera or the user removed.
-        val left = clips.map { it.id }.toSet() - deleted
-        PerchApp.instance.database.recordingDao().forgetDriveCopies(left, now - JUST_UPLOADED_MS)
-    }
-
-    /** Only when the user allowed Perch to delete clips at all. */
-    private suspend fun freeDriveSpace(drive: DriveApiHelper, settings: PerchSettings, needBytes: Long): Boolean {
-        if (settings.driveKeepDays == 0 && settings.driveMaxGb == 0) return false
+    /** In quota mode only delete a sufficient subset of clips already due under the limits. */
+    private suspend fun clean(
+        drive: DriveApiHelper,
+        settings: PerchSettings,
+        current: () -> Boolean,
+        payload: Long? = null
+    ): Boolean {
+        val days = settings.driveKeepDays
+        val gb = settings.driveMaxGb
+        val quota = if (payload == null) null else {
+            val value = (drive.fetchQuota() as? DriveResult.Success)?.value
+            BackupStatusStore.get(applicationContext).recordQuota(value)
+            value ?: return false
+        }
+        if (days == 0 && gb == 0) return payload == null
         val clips = (drive.listClips() as? DriveResult.Success)?.value ?: return false
-        val doomed = DriveJanitor.planForFullDrive(clips, needBytes)
-        return doomed.isNotEmpty() && doomed.all { drive.deleteClip(it.id) is DriveResult.Success }
+        val now = System.currentTimeMillis()
+        val doomed = if (payload != null && quota != null) {
+            DriveJanitor.quotaPlan(clips, now, days, gb, payload, quota.usedBytes, quota.totalBytes ?: return false)
+        } else DriveJanitor.plan(clips, now, days, gb)
+        if (doomed.isEmpty()) return payload == null
+
+        // Absence from a folder listing cannot prove a file was deleted (moves, account changes).
+        val dao = PerchApp.instance.database.recordingDao()
+        for (clip in doomed) {
+            if (!current()) return false
+            RetentionManager.retireDriveCopy(dao, clip.id)
+            if (!current() || drive.deleteClip(clip) !is DriveResult.Success) return false
+        }
+        return true
     }
 }

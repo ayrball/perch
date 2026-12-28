@@ -28,6 +28,14 @@ class RetentionManager(
         // all create their own RetentionManager and must not act on stale snapshots in parallel.
         private val mutex = Mutex()
 
+        /** Persist this before the Drive request. A killed worker cannot leave a stale
+         * UPLOADED flag authorizing local delete-after-upload. Never hold the lock over I/O to Drive. */
+        suspend fun retireDriveCopy(dao: RecordingDao, driveId: String) = mutex.withLock {
+            dao.getRecordingsByStatus(UploadStatus.UPLOADED).filter { it.driveFileId == driveId }.forEach {
+                dao.updateUploadStatus(it.id, UploadStatus.FAILED, null)
+            }
+        }
+
         private const val BYTES_PER_GB = 1024L * 1024L * 1024L
         private val HISTORY_KEEP_MS = TimeUnit.DAYS.toMillis(90)
         private val ORPHAN_MIN_AGE_MS = TimeUnit.HOURS.toMillis(2)

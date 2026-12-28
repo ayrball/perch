@@ -49,6 +49,7 @@ class AlertManager(
         private const val ID_MOTION = 1001
         private const val ID_OBJECT = 1002
         private const val ID_MESSAGE = 1006
+        private const val ID_DELIVERY = 1007
         private const val RECOGNISE_MS = 2_500L
         private const val ID_STORAGE = 1003
         private const val ID_OFFLINE = 1004
@@ -99,8 +100,22 @@ class AlertManager(
         }
     }
 
+    fun onPossibleDelivery(snapshot: () -> Snapshot?) {
+        val event = AlertEvent(
+            type = AlertType.MOTION,
+            title = "Possible delivery",
+            description = "Something stayed in the delivery zone after a person left. Check the picture."
+        )
+        val picture = takeSnapshot(snapshot)
+        coroutineScope.launch {
+            raise(event, picture, ID_DELIVERY, silent = preferences.settingsFlow.value.alertsPeopleOnly)
+        }
+    }
+
     private fun describe(event: Occurrence.Event, text: String) =
         if (event == Occurrence.Event.ONGOING) AlertEvent.ONGOING else text
+
+    fun onSound(label: String) = report(AlertType.MOTION, label, "Possible sound detected on this camera", System.currentTimeMillis(), silent = preferences.settingsFlow.value.alertsPeopleOnly)
 
     fun onGreeted(said: String) = report(AlertType.GREETING, "Greeting played", said, System.currentTimeMillis())
 

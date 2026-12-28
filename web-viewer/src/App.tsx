@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { AccountGate, SignOut, useAccount } from './components/AccountGate'
 import { DayView, TODAY, type DayPlace } from './components/DayView'
+import { Health } from './components/Health'
 import { PairForm } from './components/PairForm'
 import { SettingsPanel } from './components/SettingsPanel'
 import { Toasts, type Toast } from './components/Toasts'
 import { ViewBar } from './components/ViewBar'
 import { Wall } from './components/Wall'
 import { useAlerts } from './hooks/useAlerts'
-import { useCameraLinks } from './hooks/useCameraLinks'
+import { canReadEvents, useCameraLinks } from './hooks/useCameraLinks'
 import type { News } from './hooks/useDayEvents'
 import { useEventStreams } from './hooks/useEventStreams'
 import { usePageInUse } from './hooks/usePageInUse'
@@ -18,30 +20,36 @@ const STILL_GOING_ON_MS = 60_000
 
 /** The saved cameras. A second tab of this page sees every change too. */
 function useCameras() {
-  const [cameras, setCameras] = useState(loadCameras)
+  const account = useAccount()
+  const storageKey = account ? STORAGE_KEY + '.' + account.id : STORAGE_KEY
+  const [cameras, setCameras] = useState(() => loadCameras(storageKey))
   const [saveFailed, setSaveFailed] = useState(false)
   const latest = useRef(cameras)
 
   const change = useCallback((edit: (cameras: Camera[]) => Camera[]) => {
     latest.current = edit(latest.current)
-    setSaveFailed(!saveCameras(latest.current))
+    setSaveFailed(!saveCameras(latest.current, storageKey))
     setCameras(latest.current)
-  }, [])
+  }, [storageKey])
 
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key !== null && event.key !== STORAGE_KEY) return
-      latest.current = loadCameras()
+      if (event.key !== null && event.key !== storageKey) return
+      latest.current = loadCameras(storageKey)
       setCameras(latest.current)
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
-  }, [])
+  }, [storageKey])
 
   return { cameras, change, saveFailed }
 }
 
 export function App() {
+  return <AccountGate><Viewer /></AccountGate>
+}
+
+function Viewer() {
   const { cameras, change, saveFailed } = useCameras()
   const [mode, setMode] = useState<Mode>(loadMode)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -89,7 +97,8 @@ export function App() {
   const inUse = usePageInUse()
   const hear = inUse || (alerts.settings.system && alerts.settings.choice !== 'off')
   const refresh = (id: string) => setNews(all => ({ ...all, [id]: (all[id] ?? 0) + 1 }))
-  useEventStreams(links, hear, {
+  const eventLinks = links.filter(canReadEvents)
+  useEventStreams(eventLinks, hear, {
     onEvent: (cameraId, event) => {
       refresh(cameraId)
       const camera = cameras.find(({ id }) => id === cameraId)
@@ -115,11 +124,20 @@ export function App() {
         <h1>Perch</h1>
         <p className="lead">Your old phones, watching your home. Add the first one to begin.</p>
         <PairForm onAdd={add} />
+        <SignOut />
       </main>
     )
   }
 
   const selected = live ?? selectedId ?? cameras[0].id
+  const reorder = (source: string, target: string) => change(all => {
+    const from = all.findIndex(camera => camera.id === source)
+    const to = all.findIndex(camera => camera.id === target)
+    if (from < 0 || to < 0 || from === to) return all
+    const next = [...all]
+    next.splice(to, 0, ...next.splice(from, 1))
+    return next
+  })
   const chooseMode = (next: Mode) => {
     showMode(next)
     setPlace(TODAY)
@@ -140,11 +158,17 @@ export function App() {
             links={links}
             bar={bar}
             openId={live}
+            onReorder={reorder}
             onOpen={openLive}
             onBack={() => setLiveId(null)}
             onSettings={openSettings}
             active={!settingsOpen}
           />
+        ) : mode === 'health' ? (
+          <Health links={links} bar={bar} onOpen={openLive} onManage={id => {
+            setSelectedId(id)
+            openSettings()
+          }} />
         ) : (
           <DayView
             links={links}
@@ -160,8 +184,8 @@ export function App() {
         )}
       </div>
       <Toasts
-        toasts={alerts.toasts}
-        clientFor={id => links.find(({ camera }) => camera.id === id)?.client ?? null}
+        toasts={alerts.toasts.filter(toast => eventLinks.some(link => link.camera.id === toast.cameraId))}
+        clientFor={id => eventLinks.find(({ camera }) => camera.id === id)?.client ?? null}
         onOpen={openAlert}
         onClose={alerts.close}
       />
