@@ -250,3 +250,11 @@ Lint reported 0 errors and 88 warnings. New loopback tests simulate changes to t
 They cover silent status, proof, history, snapshot and event requests, route reset and missed event delivery.
 The Android test checks that the server observes the old event connection closing.
 Physical Wi-Fi to mobile transitions, live relay traffic and Android battery restrictions need field tests.
+
+## Perch 2.0 beta 10
+
+Android passed 320 JVM tests and 91 tests on the Android 15 PerchTest emulator.
+Lint reported 0 errors, 89 warnings and 4 hints.
+Tests inspect notification content, picture suppression, cancellation targets, upgrade cleanup and tap intents.
+Calendar tests cover local midnight across a daylight saving change and missing cameras.
+These tests use isolated settings. They do not verify actual notification dismissal, device unlock or filter reset on a physical phone.

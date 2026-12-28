@@ -3,7 +3,6 @@ package com.perch.cam.ui
 import android.app.Activity
 import android.app.KeyguardManager
 import android.app.PictureInPictureParams
-import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricManager.Authenticators
 import android.hardware.biometrics.BiometricPrompt
@@ -17,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.perch.cam.viewer.ViewerAlertPrivacy
 import org.json.JSONArray
 
 internal val LocalViewer = staticCompositionLocalOf<ViewerSession> { error("Missing viewer session") }
@@ -24,8 +24,8 @@ internal val LocalViewer = staticCompositionLocalOf<ViewerSession> { error("Miss
 /** Only preferences survive process death. Each activity starts locked if protection is on. */
 internal class ViewerSession(private val activity: ComponentActivity) {
     val window get() = activity.window
-    private val prefs = activity.getSharedPreferences("perch_viewer_options", Context.MODE_PRIVATE)
-    var lockEnabled by mutableStateOf(prefs.getBoolean("unlock", false))
+    private val prefs = ViewerAlertPrivacy.preferences(activity)
+    var lockEnabled by mutableStateOf(ViewerAlertPrivacy.locked(prefs))
         private set
     var unlocked by mutableStateOf(false)
         private set
@@ -80,7 +80,7 @@ internal class ViewerSession(private val activity: ComponentActivity) {
 
     fun refreshLock() {
         // Another activity can enable protection while this one is stopped.
-        lockEnabled = prefs.getBoolean("unlock", false)
+        lockEnabled = ViewerAlertPrivacy.locked(prefs)
     }
 
     fun lock() {
@@ -89,8 +89,12 @@ internal class ViewerSession(private val activity: ComponentActivity) {
 
     fun disableLock() {
         if (!unlocked) return
-        lockEnabled = false
-        prefs.edit().putBoolean("unlock", false).apply()
+        updateLock(false)
+    }
+
+    private fun updateLock(enabled: Boolean) {
+        ViewerAlertPrivacy.setLock(prefs, enabled) { ViewerAlertPrivacy.clearAlerts(activity) }
+        lockEnabled = enabled
     }
 
     private fun notifyUser(message: CharSequence) = Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
@@ -101,10 +105,7 @@ internal class ViewerSession(private val activity: ComponentActivity) {
         signal = null
         if (ok) {
             unlocked = true
-            if (enrolling) {
-                lockEnabled = true
-                prefs.edit().putBoolean("unlock", true).apply()
-            }
+            if (enrolling) updateLock(true)
         }
         enrolling = false
     }

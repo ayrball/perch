@@ -51,7 +51,7 @@ private sealed interface Page {
 }
 
 /** Which camera a tapped alert is about. [day] shows what happened instead of the live picture. */
-data class OpenCamera(val id: String, val day: Boolean)
+data class OpenCamera(val id: String, val day: Boolean, val timestamp: Long = 0L)
 
 /** What the screens need from the activity. */
 class PhoneActions(
@@ -114,8 +114,14 @@ fun PerchUi(
     LaunchedEffect(openCamera, role) {
         if (openCamera == null || role != PhoneRole.VIEWER) return@LaunchedEffect
         pages.clear()
-        if (openCamera.day) prefs.updateSettings { it.copy(viewerMode = ViewerMode.DAY) } else pages.add(Page.Live(openCamera.id))
-        onCameraOpened()
+        if (openCamera.day) {
+            prefs.updateSettings { it.copy(viewerMode = ViewerMode.DAY) }
+            // DayView consumes the request once it appears. With no cameras it cannot appear.
+            if (links.isEmpty()) onCameraOpened()
+        } else {
+            pages.add(Page.Live(openCamera.id))
+            onCameraOpened()
+        }
     }
 
     val alerts = currentSettings.viewerAlerts
@@ -184,7 +190,7 @@ fun PerchUi(
             else -> if (links.isEmpty()) NoCameras({ pages.add(Page.AddCamera) }) {
                 viewer.lock()
                 prefs.updateSettings { it.copy(role = PhoneRole.UNSET) }
-            } else ViewerHome(prefs, links, pages::add)
+            } else ViewerHome(prefs, links, openCamera?.takeIf { it.day }, onCameraOpened, pages::add)
         }
     }
 }
@@ -199,13 +205,22 @@ private fun ownLink(prefs: PerchPreferences): CameraLink {
 }
 
 @Composable
-private fun ViewerHome(prefs: PerchPreferences, links: List<CameraLink>, open: (Page) -> Unit) {
+private fun ViewerHome(
+    prefs: PerchPreferences,
+    links: List<CameraLink>,
+    dayRequest: OpenCamera?,
+    onDayOpened: () -> Unit,
+    open: (Page) -> Unit
+) {
     val s by prefs.settingsFlow.collectAsState()
     val full = monitorFullscreen(s.viewerMode == ViewerMode.WALL)
     Screen(video = s.viewerMode == ViewerMode.WALL) {
         when (s.viewerMode) {
             ViewerMode.WALL -> MonitorBox(full) { Wall(links) { open(Page.Live(it.id)) } }
-            ViewerMode.DAY -> DayView(links, live = true, onLive = { open(Page.Live(it.id)) }) { all, e -> open(Page.Clip(all, e)) }
+            ViewerMode.DAY -> DayView(
+                links, live = true, onLive = { open(Page.Live(it.id)) },
+                dayRequest = dayRequest, onDayOpened = onDayOpened
+            ) { all, e -> open(Page.Clip(all, e)) }
         }
         if (!full.active) ModeBar(s.viewerMode, { m -> prefs.updateSettings { it.copy(viewerMode = m) } }, { open(Page.Settings) })
     }

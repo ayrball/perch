@@ -82,7 +82,11 @@ class MainActivity : ComponentActivity() {
 
     private fun readRequest(intent: Intent) {
         if (intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) openSettingsRequest.value = true
-        intent.getStringExtra(EXTRA_CAMERA_ID)?.let { openCameraRequest.value = OpenCamera(it, intent.getBooleanExtra(EXTRA_SHOW_DAY, false)) }
+        intent.getStringExtra(EXTRA_CAMERA_ID)?.let { id ->
+            openCameraRequest.value = OpenCamera(
+                id, intent.getBooleanExtra(EXTRA_SHOW_DAY, false), intent.getLongExtra(EXTRA_EVENT_TIMESTAMP, 0L)
+            )
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -92,11 +96,25 @@ class MainActivity : ComponentActivity() {
         readRequest(intent)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        openCameraRequest.value?.takeIf { it.day }?.let {
+            outState.putString(EXTRA_CAMERA_ID, it.id)
+            outState.putLong(EXTRA_EVENT_TIMESTAMP, it.timestamp)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         openedItself = HandsFree.onActivityOpened(this, cameraRuns = false)
-        // After a rotation the same intent is still there, but it has been handled.
-        if (savedInstanceState == null) intent?.let(::readRequest)
+        // Restore only a pending day request. Replaying the intent would undo manual selections.
+        if (savedInstanceState == null) {
+            intent?.let(::readRequest)
+        } else {
+            savedInstanceState.getString(EXTRA_CAMERA_ID)?.let { id ->
+                openCameraRequest.value = OpenCamera(id, day = true, timestamp = savedInstanceState.getLong(EXTRA_EVENT_TIMESTAMP))
+            }
+        }
 
         preferences = PerchPreferences(this)
         hasCamera.value = PermissionHelper.hasCameraPermission(this)
@@ -138,6 +156,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_OPEN_SETTINGS = "com.perch.cam.extra.OPEN_SETTINGS"
         const val EXTRA_CAMERA_ID = "com.perch.cam.extra.CAMERA_ID"
+        const val EXTRA_EVENT_TIMESTAMP = "com.perch.cam.extra.EVENT_TIMESTAMP"
         const val EXTRA_SHOW_DAY = "com.perch.cam.extra.SHOW_DAY"
     }
 

@@ -28,7 +28,7 @@ import com.perch.cam.viewer.CameraStore
 fun ViewerOptions() {
     val viewer = LocalViewer.current
     GroupTitle("Viewer")
-    SwitchRow("Lock viewer", viewer.lockEnabled, "Unlock with your device when you return to Perch.") {
+    SwitchRow("Lock viewer", viewer.lockEnabled, "Unlock with your device when you return to Perch. Alerts hide camera names, event details and photos even when your phone is unlocked.") {
         if (it) viewer.authenticate(enable = true) else viewer.disableLock()
     }
     Line()

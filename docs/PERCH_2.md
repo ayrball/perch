@@ -1,8 +1,19 @@
-# Perch 2.0 beta 9
+# Perch 2.0 beta 10
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Private alerts
+
+Enable **Settings > Lock viewer** on the viewer phone. Confirm with your device.
+Tap a visitor message to open Day for its camera and local date after unlocking.
+Perch removes existing viewer event and offline alerts when you enable the lock.
+New alerts hide camera names and event details, even while the phone is unlocked.
+Perch skips downloading alert pictures while the lock is enabled.
+Tap the alert and unlock the viewer to check your cameras.
+
+The setting applies to this viewer phone. It cannot recall prior alerts from Android notification history or another device.
 
 ## Interrupted backups
 
@@ -32,7 +43,7 @@ Perch can still remove older local clips when space runs low or the storage limi
 
 ## Alerts after reconnecting
 
-Install beta 9 on the viewer phone. When Android reports a network change, the viewer restarts its alert connection.
+Install beta 10 on the viewer phone. When Android reports a network change, the viewer restarts its alert connection.
 This avoids waiting for the previous network to time out. The camera must be reachable from the new network.
 After reconnecting, Perch checks the last six hours using the camera's clock.
 It shows the latest matching event and a count of other missed alerts. It skips old history on first pairing.

@@ -60,6 +60,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -92,6 +93,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
@@ -117,14 +119,39 @@ private suspend fun load(links: List<CameraLink>, day: Day): DayEvents = corouti
     )
 }
 
+internal fun OpenCamera.dayTarget(ids: List<String>, today: LocalDate, zone: ZoneId): Pair<String, Int>? {
+    if (!day || id !in ids) return null
+    val date = if (timestamp == 0L) today else Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate()
+    return id to ChronoUnit.DAYS.between(date, today).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+}
+
 /** One large camera and what happened that day. [live] is off when the camera phone looks at itself. */
 @Composable
-fun ColumnScope.DayView(links: List<CameraLink>, live: Boolean, onLive: (CameraLink) -> Unit = {}, onOpen: (List<CameraEvent>, CameraEvent) -> Unit) {
+fun ColumnScope.DayView(
+    links: List<CameraLink>,
+    live: Boolean,
+    onLive: (CameraLink) -> Unit = {},
+    dayRequest: OpenCamera? = null,
+    onDayOpened: () -> Unit = {},
+    onOpen: (List<CameraEvent>, CameraEvent) -> Unit
+) {
     var selectedId by rememberSaveable { mutableStateOf(links.first().id) }
     val selected = links.firstOrNull { it.id == selectedId } ?: links.first()
     var daysBack by rememberSaveable { mutableStateOf(0) }
+    var dayRequestGeneration by rememberSaveable { mutableStateOf(0) }
     val zone = ZoneId.systemDefault()
     var today by remember { mutableStateOf(LocalDate.now(zone)) }
+    LaunchedEffect(dayRequest) {
+        if (dayRequest == null) return@LaunchedEffect
+        val now = LocalDate.now(zone)
+        dayRequest.dayTarget(links.map { it.id }, now, zone)?.let { (id, offset) ->
+            today = now
+            selectedId = id
+            daysBack = offset
+            dayRequestGeneration++
+        }
+        onDayOpened()
+    }
     val day = remember(today, daysBack, zone) { Day(today.minusDays(daysBack.toLong()), zone) }
     var isLive by remember(selected) { mutableStateOf(false) }
     val access = links.associate { link ->
@@ -150,7 +177,7 @@ fun ColumnScope.DayView(links: List<CameraLink>, live: Boolean, onLive: (CameraL
     val events: @Composable (Modifier) -> Unit = { m ->
         Column(m) {
             DayHeader(dayName(day.date, today), canGoForward = daysBack > 0, onBack = { daysBack++ }, onForward = { daysBack-- })
-            key(day, access) {
+            key(day, access, dayRequestGeneration) {
                 EventList(links, access, loaded, day, daysBack == 0, onOpen)
             }
         }

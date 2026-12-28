@@ -24,6 +24,8 @@ import androidx.core.content.ContextCompat
 import com.perch.cam.MainActivity
 import com.perch.cam.PerchApp
 import com.perch.cam.R
+import com.perch.cam.viewer.ViewerAlertPrivacy.ALERT_ID
+import com.perch.cam.viewer.ViewerAlertPrivacy.OFFLINE_ID
 import com.perch.cam.receiver.ResumeNotifier
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.PhoneRole
@@ -58,6 +60,7 @@ class ViewerAlertService : Service() {
     /** Cameras with an older Perch that cannot send alerts. */
     private val outdated = ConcurrentHashMap.newKeySet<String>()
     private val seen by lazy { getSharedPreferences("perch_alerts_seen", Context.MODE_PRIVATE) }
+    private val viewerPrefs by lazy { ViewerAlertPrivacy.preferences(this) }
     private lateinit var preferences: PerchPreferences
     private lateinit var wakeLock: PowerManager.WakeLock
     @Volatile private var total = 0
@@ -180,17 +183,13 @@ class ViewerAlertService : Service() {
             showState()
             if (warning == null) warning = launch {
                 delay(120_000)
-                val open = Intent(this@ViewerAlertService, MainActivity::class.java)
-                    .putExtra(MainActivity.EXTRA_CAMERA_ID, id)
-                    .setAction("perch.offline.$id")
-                val tap = PendingIntent.getActivity(this@ViewerAlertService, 0, open,
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-                manager.notify(id, OFFLINE_ID, NotificationCompat.Builder(this@ViewerAlertService, PerchApp.CHANNEL_ALERTS_ID)
-                    .setSmallIcon(R.drawable.ic_notification).setColor(PerchApp.COLOR)
-                    .setContentTitle("Cannot reach ${name()}")
-                    .setContentText("No connection for 2 minutes. Check both phones and their networks.")
-                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-                    .setContentIntent(tap).setAutoCancel(true).build())
+                val coroutine = currentCoroutineContext()
+                ViewerAlertPrivacy.post(viewerPrefs) { locked ->
+                    coroutine.ensureActive()
+                    if (CameraStore.get(this@ViewerAlertService).cameras.value.none { it.id == id }) return@post
+                    manager.notify(id, OFFLINE_ID,
+                        ViewerAlertPrivacy.offlineNotification(this@ViewerAlertService, id, name(), locked))
+                }
             }
             if (networks.generation != expected) continue
             failures++
@@ -205,44 +204,26 @@ class ViewerAlertService : Service() {
     private fun remember(id: String, eventId: Long) = seen.edit().putLong(id, eventId).apply()
 
     private suspend fun show(client: CameraClient, camera: String, event: CameraEvent, more: Int, whenMs: Long) {
-        val picture = if (!event.hasSnapshot) null else withTimeoutOrNull(8_000) {
-            val bytes = try {
-                client.snapshot(event.id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
+        val picture = ViewerAlertPrivacy.fetchPicture(viewerPrefs, event.hasSnapshot) {
+            withTimeoutOrNull(8_000) {
+                val bytes = try {
+                    client.snapshot(event.id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                ensureActive()
+                bytes?.let(::decode)
             }
-            ensureActive()
-            bytes?.let(::decode)
         }
-        val open = Intent(this, MainActivity::class.java)
-            .putExtra(MainActivity.EXTRA_CAMERA_ID, event.cameraId)
-            .putExtra(MainActivity.EXTRA_SHOW_DAY, event.kind == EventKind.MESSAGE)
-            .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        val tap = PendingIntent.getActivity(
-            this, event.cameraId.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val text = if (more > 0) "$camera, and $more more" else camera
-        val builder = NotificationCompat.Builder(this, PerchApp.CHANNEL_ALERTS_ID)
-            .setSmallIcon(R.drawable.ic_notification).setColor(PerchApp.COLOR)
-            .setContentTitle(event.title)
-            .setContentText(text)
-            .setWhen(whenMs)
-            .setShowWhen(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_EVENT)
-            // The picture shows somebody's home, so a locked phone shows only that there is news.
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setAutoCancel(true)
-            .setContentIntent(tap)
-        if (picture != null) {
-            builder.setLargeIcon(picture)
-                .setStyle(NotificationCompat.BigPictureStyle().bigPicture(picture).bigLargeIcon(null as Bitmap?))
+        val coroutine = currentCoroutineContext()
+        ViewerAlertPrivacy.post(viewerPrefs) { locked ->
+            coroutine.ensureActive()
+            if (CameraStore.get(this).cameras.value.none { it.id == event.cameraId }) return@post
+            val notification = ViewerAlertPrivacy.eventNotification(this, camera, event, more, whenMs, picture, locked)
+            getSystemService(NotificationManager::class.java).notify(event.cameraId, ALERT_ID, notification)
         }
-        // One notification per camera: the newest replaces the one before.
-        currentCoroutineContext().ensureActive()
-        getSystemService(NotificationManager::class.java).notify(event.cameraId, ALERT_ID, builder.build())
     }
 
     private fun decode(jpeg: ByteArray): Bitmap? =
@@ -285,8 +266,6 @@ class ViewerAlertService : Service() {
 
     companion object {
         private const val NOTIFICATION_ID = 3001
-        private const val OFFLINE_ID = 3003
-        private const val ALERT_ID = 3002
         private const val WAKE_MS = 15_000L
         private const val LONGEST_WAIT_MS = 5 * 60_000L
 

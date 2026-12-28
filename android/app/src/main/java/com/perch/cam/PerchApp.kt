@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.work.Configuration
 import com.perch.cam.data.PerchDatabase
 import com.perch.cam.data.PerchPreferences
+import com.perch.cam.viewer.ViewerAlertPrivacy
 
 class PerchApp : Application(), Configuration.Provider {
 
@@ -30,6 +31,9 @@ class PerchApp : Application(), Configuration.Provider {
         super.onCreate()
         instance = this
         createNotificationChannels()
+        ViewerAlertPrivacy.migrateLockedAlerts(ViewerAlertPrivacy.preferences(this)) {
+            ViewerAlertPrivacy.clearAlerts(this)
+        }
     }
 
     override val workManagerConfiguration: Configuration

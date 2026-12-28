@@ -11,7 +11,8 @@ import kotlinx.coroutines.flow.asStateFlow
 /** The paired cameras. Stored encrypted, because each entry holds an access token. */
 class CameraStore private constructor(context: Context, private val cipher: SecretCipher) {
 
-    private val prefs = context.applicationContext.getSharedPreferences("perch_cameras", Context.MODE_PRIVATE)
+    private val app = context.applicationContext
+    private val prefs = app.getSharedPreferences("perch_cameras", Context.MODE_PRIVATE)
     private val _cameras = MutableStateFlow(load())
     val cameras: StateFlow<List<PairedCamera>> = _cameras.asStateFlow()
 
@@ -27,7 +28,10 @@ class CameraStore private constructor(context: Context, private val cipher: Secr
         if (list.any { it.id == camera.id }) list.map { if (it.id == camera.id) camera else it } else list + camera
     }
 
-    fun remove(id: String) = edit { list -> list.filterNot { it.id == id } }
+    fun remove(id: String) {
+        edit { list -> list.filterNot { it.id == id } }
+        ViewerAlertPrivacy.removed(app, id)
+    }
 
     /** Keeps up with a camera whose address or name changed. */
     fun refresh(id: String, name: String, hosts: List<String>, service: String?) = edit { list ->
