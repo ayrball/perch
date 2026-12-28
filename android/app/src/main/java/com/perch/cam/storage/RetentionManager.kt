@@ -79,14 +79,14 @@ class RetentionManager(
             for (item in victims) {
                 val file = File(item.filePath)
                 if (file.exists() && !file.delete()) {
-                    Log.w(tag, "Could not delete ${file.name}; will retry on the next pass")
+                    Log.w(tag, "Could not delete recording. Will retry on the next pass")
                     continue
                 }
                 recordingDao.markLocalDeleted(item.id)
                 deleted++
                 freed += item.fileSizeBytes
                 if (item.uploadStatus != UploadStatus.UPLOADED) {
-                    Log.w(tag, "Storage limit reached: removed ${item.fileName} before it was backed up")
+                    Log.w(tag, "Storage limit reached. Removed a recording before backup")
                 }
             }
 
@@ -127,7 +127,7 @@ class RetentionManager(
             .orEmpty()
         for (file in orphans) {
             if (file.length() == 0L) {
-                if (file.delete()) Log.d(tag, "Removed empty orphan ${file.name}")
+                if (file.delete()) Log.d(tag, "Removed empty orphan")
                 continue
             }
             recordingDao.insertRecording(
@@ -141,7 +141,7 @@ class RetentionManager(
                     recovered = true
                 )
             )
-            Log.w(tag, "Recovered unindexed segment ${file.name} (${file.length() / 1024 / 1024} MB)")
+            Log.w(tag, "Recovered unindexed segment")
         }
     }
 }

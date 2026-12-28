@@ -307,7 +307,7 @@ class CameraEngine(
                 }
                 startWatchdog()
             } catch (e: Exception) {
-                Log.e(tag, "Failed to initialize CameraEngine", e)
+                Log.e(tag, "Failed to initialize CameraEngine")
             }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -393,7 +393,7 @@ class CameraEngine(
             applyExposure()
             Log.d(tag, "Camera use cases bound (front=$front, wanted=${effectiveQuality().label}, bound=${bound.label})")
         } catch (e: Exception) {
-            Log.e(tag, "Use case binding failed; will retry in ${BIND_RETRY_MS / 1000}s", e)
+            Log.e(tag, "Use case binding failed; will retry in ${BIND_RETRY_MS / 1000}s")
             scheduleBindRetry()
         }
     }
@@ -438,7 +438,7 @@ class CameraEngine(
                     return quality
                 } catch (e: IllegalArgumentException) {
                     // This combination does not fit the camera. Any other error is for the retry.
-                    Log.w(tag, "${quality.label} does not fit (preview=$withPreview): ${e.message}")
+                    Log.w(tag, "Camera does not support this use case combination")
                     last = e
                 }
             }
@@ -470,7 +470,7 @@ class CameraEngine(
                     watchdogTick()
                     refreshPower()
                 } catch (e: Exception) {
-                    Log.e(tag, "Watchdog error", e)
+                    Log.e(tag, "Watchdog error")
                 }
             }
         }
@@ -511,7 +511,7 @@ class CameraEngine(
         try {
             activeRecording?.stop()
         } catch (e: Exception) {
-            Log.w(tag, "Stopping stalled recording failed", e)
+            Log.w(tag, "Stopping stalled recording failed")
         }
         clearRecording()
         lifetime.requestRebind()
@@ -531,7 +531,7 @@ class CameraEngine(
                 try {
                     recording.stop()
                 } catch (e: Exception) {
-                    Log.e(tag, "Error stopping segment for re-bind", e)
+                    Log.e(tag, "Error stopping segment for re-bind")
                     clearRecording()
                     rebindIfPending()
                     if (useCasesBound && lifetime.recordingRequested) startContinuousRecording()
@@ -603,7 +603,7 @@ class CameraEngine(
                 scanForObjects(now, image, state.isMotionDetectionActive)
             }
         } catch (e: Exception) {
-            Log.e(tag, "Error analyzing frame", e)
+            Log.e(tag, "Error analyzing frame")
         } finally {
             image.close()
         }
@@ -645,7 +645,7 @@ class CameraEngine(
                     lookForObjects(now, motion, motionOn, zones, deliveryZone, scene)
                     detectorFailures = 0
                 } catch (e: Exception) {
-                    Log.e(tag, "Object detection failed", e)
+                    Log.e(tag, "Object detection failed")
                     // On a phone where it never works, motion detection goes on alone.
                     if (++detectorFailures == DETECTOR_FAILURE_LIMIT) {
                         Log.e(tag, "Object detection is off until Perch starts again")
@@ -760,7 +760,7 @@ class CameraEngine(
                 )
             }
         } catch (e: Exception) {
-            Log.w(tag, "This camera does not take the exposure settings", e)
+            Log.w(tag, "This camera does not take the exposure settings")
         }
         motionDetector.reset()
     }
@@ -871,7 +871,7 @@ class CameraEngine(
                     if (!acceptsProgress()) return@start
                     progress.onStatus(event.recordingStats.recordedDurationNanos, SystemClock.elapsedRealtime())
                     _engineState.update { it.copy(isRecording = true, isRecordingAudio = enableAudio) }
-                    Log.d(tag, "Recording segment started: ${nextFile.name}")
+                    Log.d(tag, "Recording segment started")
                 }
                 is VideoRecordEvent.Status -> {
                     val durationSeconds = segment.noteDuration(event.recordingStats.recordedDurationNanos)
@@ -882,13 +882,13 @@ class CameraEngine(
 
                     val mode = ClipPolicy.effectiveMode(preferences.settingsFlow.value)
                     if (ClipPolicy.shouldRollOver(mode, segment, durationSeconds, plan.durationSeconds, now)) {
-                        Log.d(tag, "Segment ends after $durationSeconds s (activity=${segment.hadActivity})")
+                        Log.d(tag, "Recording segment rolling over")
                         try {
                             rollingOver = true
                             recordingHandle?.stop()
                         } catch (e: Exception) {
                             rollingOver = false
-                            Log.e(tag, "Error stopping segment for rollover", e)
+                            Log.e(tag, "Error stopping segment for rollover")
                         }
                     }
                 }
@@ -898,11 +898,11 @@ class CameraEngine(
                     if (failed) Log.e(tag, "Video recording ended with error ${event.error}")
                     if (event.error == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE) {
                         // The next start checks space and frees it, or waits and raises an alert.
-                        Log.w(tag, "Segment ${nextFile.name} stopped: storage full")
+                        Log.w(tag, "Recording segment stopped because storage is full")
                     }
                     // Errors such as SOURCE_INACTIVE (camera re-bound or taken by another app)
                     // still leave a playable file; onSegmentCompleted skips empty/missing ones.
-                    Log.d(tag, "Recording segment finalized: ${nextFile.name} ($durationSec s, error=$failed)")
+                    Log.d(tag, "Recording segment finalized")
                     if (lifetime.released && currentFinalFile === finalFile) {
                         finalFile.onFinalize { forceKeep -> keepOrDiscard(segment, session, forceKeep) }
                         return@start
@@ -983,7 +983,7 @@ class CameraEngine(
             throw e
         } catch (e: Exception) {
             if (!lifetime.ownsStorage(owner)) return
-            Log.e(tag, "Freeing space failed", e)
+            Log.e(tag, "Freeing space failed")
             false
         }
         if (!lifetime.ownsStorage(owner)) return
@@ -1006,7 +1006,7 @@ class CameraEngine(
         try {
             activeRecording?.stop()
         } catch (e: Exception) {
-            Log.e(tag, "Error stopping recording", e)
+            Log.e(tag, "Error stopping recording")
         } finally {
             activeRecording = null
             _engineState.update { it.copy(isRecording = false, currentRecordingSeconds = 0L) }

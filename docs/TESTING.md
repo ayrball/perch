@@ -329,3 +329,13 @@ The web viewer passed 322 tests, type checks and the production build.
 Local HTTP tests checked owner and family event responses, clip downloads and expired access.
 Viewer tests simulated pairing again with a different code. Web tests used jsdom.
 This run did not test a physical phone, a live browser or Google Drive.
+
+## 2.0.0-beta19 - Backup recovery and diagnostic privacy
+
+Android passed 397 JVM tests and 103 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 4 hints.
+One initial home connection test started a fallback connection during a slow response.
+The unchanged test passed in both later full runs with the emulator stopped.
+Tests simulated Drive errors and failed writes, then checked the saved preferences on disk.
+They covered recovery with no new clips and account disconnection during a write failure.
+The tests did not use a live Drive account, a full physical disk or a physical phone.

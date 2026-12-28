@@ -74,7 +74,7 @@ class DriveUploadWorker(
         val pending = recordingDao.getRecordingsByStatus(UploadStatus.PENDING)
         Log.d(tag, "Found ${pending.size} pending recordings to upload")
 
-        var failure: String? = null
+        var uploadFailed = false
 
         for (item in pending) {
             if (!current()) return Result.success()
@@ -124,25 +124,23 @@ class DriveUploadWorker(
                     return Result.success()
                 }
                 is DriveResult.Failed -> {
-                    status.recordError(result.message)
-                    failure = result.message
+                    status.recordError()
+                    uploadFailed = true
                 }
             }
         }
 
         if (!current()) return Result.success()
-        if (failure == null) {
-            if (!clean(drive, settings, ::current)) failure = "Drive cleanup could not finish."
-        }
+        val failed = uploadFailed || !clean(drive, settings, ::current)
         if (!current()) return Result.success()
-        failure?.let { status.recordError(it) }
+        if (uploadFailed) status.recordError() else status.recordCleanup(success = !failed)
         if (!current()) return Result.success()
         val quota = drive.fetchQuota()
         if (!current()) return Result.success()
         if (quota is DriveResult.Success) status.recordQuota(quota.value)
 
         return when {
-            failure == null -> Result.success()
+            !failed -> Result.success()
             runAttemptCount >= MAX_ATTEMPTS -> Result.success() // the periodic job tries again later
             else -> Result.retry()
         }

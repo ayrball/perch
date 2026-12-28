@@ -12,8 +12,8 @@ android {
         applicationId = "com.perch.cam"
         minSdk = 26
         targetSdk = 35
-        versionCode = 22
-        versionName = "2.0.0-beta18"
+        versionCode = 23
+        versionName = "2.0.0-beta19"
 
         // -Pphones leaves out the libraries that only emulators need, for a much smaller file.
         ndk {

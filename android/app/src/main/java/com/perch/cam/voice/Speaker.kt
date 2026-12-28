@@ -87,7 +87,7 @@ class Speaker(private val context: Context, private val volume: SpeakerVolume) {
             player.start()
             finished.await()
         } catch (e: IOException) {
-            Log.w(tag, "Could not play ${file.name}", e)
+            Log.w(tag, "Could not play audio")
             false
         } finally {
             player.release()
@@ -127,7 +127,7 @@ class Speaker(private val context: Context, private val volume: SpeakerVolume) {
                 withTimeoutOrNull(LONGEST_MS) { block(finished) } ?: false
             } catch (e: RuntimeException) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                Log.w(tag, "Could not speak", e)
+                Log.w(tag, "Could not speak")
                 false
             } finally {
                 tts?.stop()

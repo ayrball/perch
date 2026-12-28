@@ -1,12 +1,22 @@
-# Perch 2.0 beta 18
+# Perch 2.0 beta 19
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
 
+## Backup privacy
+
+Beta 19 keeps the backup failure indicator when you upgrade.
+When Perch reads the backup status, it replaces private error details with a fixed message.
+If the phone cannot save that change, Perch retries while it runs. Old details can remain until writing succeeds.
+When Drive cleanup succeeds, Perch clears the cleanup warning even if no clips need uploading.
+It keeps separate warnings for failed uploads, sign-in problems and a full Drive.
+It keeps the last sync time, storage usage and sign-in status.
+Camera and storage logs omit recording file names. This update cannot change earlier Android logs.
+
 ## Browse saved recordings
 
-Install beta 18 on the camera phone. Use your owner code on the Android viewer or the bundled web viewer.
+Install beta 19 on the camera phone. Use your owner code on the Android viewer or the bundled web viewer.
 For the web viewer, open the camera phone's local page on your trusted network.
 The browser holds a video in memory. Use the Android viewer for clips over 300 MiB.
 Updating the phone does not update a separately hosted viewer.

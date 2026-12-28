@@ -2,7 +2,6 @@ package com.perch.cam.backup
 
 import android.content.Context
 import android.content.Intent
-import android.util.Log
 import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAccountCredential
 import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAuthIOException
 import com.google.api.client.googleapis.extensions.android.gms.auth.UserRecoverableAuthIOException
@@ -39,7 +38,6 @@ data class DriveAccountInfo(val email: String?, val quota: DriveQuota?)
 
 class DriveApiHelper(private val context: Context) {
 
-    private val tag = "Perch:DriveApiHelper"
     private var driveService: Drive? = null
     private var perchFolderId: String? = null
     private var account = ""
@@ -69,7 +67,6 @@ class DriveApiHelper(private val context: Context) {
             .setApplicationName("Perch Security Camera")
             .build()
         perchFolderId = null
-        Log.d(tag, "Google Drive service initialized")
     }
 
     val isInitialized: Boolean
@@ -105,8 +102,10 @@ class DriveApiHelper(private val context: Context) {
             }
             val key = try {
                 ProtectionStore.read(context)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
-                error("Cannot unlock Drive protection. Restore the recovery code in Settings.")
+                throw DriveProblem.Protection()
             }
             val temp = JavaFile(context.cacheDir, "drive-upload.perch")
             try {
@@ -115,7 +114,7 @@ class DriveApiHelper(private val context: Context) {
                 val (source, proof) = if (key == null) UploadProof.measure(localFile).let { it to it }
                     else UploadProof.encrypt(localFile, temp, expectedBytes, key)
                 check(source.size == expectedBytes)
-                check(DriveJanitor.fits(proof.size, maxGb)) { "Recording exceeds the Drive space limit." }
+                if (!DriveJanitor.fits(proof.size, maxGb)) throw DriveProblem.SpaceLimit()
                 val folder = getOrCreatePerchFolder(service, guard)
                 val slot = receiptFor(localFile)
                 val previous = receipts.getString(slot, null)?.let(UploadReceipt::decode)
@@ -231,11 +230,11 @@ class DriveApiHelper(private val context: Context) {
         guard.checkpoint()
         val result = service.files().list().setQ(query).setSpaces("drive")
             .setFields("nextPageToken,incompleteSearch,files(id,shared)").execute()
-        check(result.incompleteSearch != true && result.nextPageToken == null && result.files.orEmpty().size <= 1) {
-            "Cannot identify a unique Perch Recordings folder."
+        if (result.incompleteSearch == true || result.nextPageToken != null || result.files.orEmpty().size > 1) {
+            throw DriveProblem.AmbiguousFolder()
         }
         val folder = result.files?.firstOrNull() ?: return null
-        check(folder.shared == false) { "Perch Recordings is shared." }
+        if (folder.shared != false) throw DriveProblem.SharedFolder()
         return checkNotNull(folder.id).also { perchFolderId = it }
     }
 
@@ -248,7 +247,6 @@ class DriveApiHelper(private val context: Context) {
         guard.checkpoint()
         val created = service.files().create(folderMetadata).setFields("id").execute()
         perchFolderId = created.id
-        Log.d(tag, "Created Google Drive folder '$FOLDER_NAME' with ID ${created.id}")
         return created.id
     }
 
@@ -266,40 +264,33 @@ class DriveApiHelper(private val context: Context) {
     private suspend fun <T> call(block: () -> T): DriveResult<T> = withContext(Dispatchers.IO) {
         try {
             DriveResult.Success(block())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: StaleDriveTransferException) {
-            DriveResult.Failed(e.message.orEmpty())
         } catch (e: Exception) {
-            classify(e)
+            classifyDriveFailure(e)
         }
     }
+}
 
-    private fun classify(e: Exception): DriveResult<Nothing> = when (e) {
-        is UserRecoverableAuthIOException -> {
-            Log.w(tag, "Drive needs user consent")
-            DriveResult.AuthRequired(e.intent)
-        }
-        is GoogleAuthIOException -> {
-            Log.w(tag, "Drive authorization failed", e)
-            DriveResult.AuthRequired(null)
-        }
-        is GoogleJsonResponseException -> when {
-            e.statusCode == 401 -> DriveResult.AuthRequired(null)
-            e.statusCode == 403 && e.details?.errors?.any { it.reason == "storageQuotaExceeded" } == true ->
-                DriveResult.QuotaExceeded()
-            else -> {
-                Log.e(tag, "Drive API error ${e.statusCode}", e)
-                DriveResult.Failed("Drive error ${e.statusCode}: ${e.details?.message ?: e.statusMessage}")
-            }
-        }
-        is IOException -> {
-            Log.w(tag, "Drive network error", e)
-            DriveResult.Failed(e.message ?: "Network error")
-        }
-        else -> {
-            Log.e(tag, "Unexpected Drive error", e)
-            DriveResult.Failed(e.message ?: e.javaClass.simpleName)
-        }
+// Only app-defined guidance can reach the connection screen and saved backup status.
+internal sealed class DriveProblem(val guidance: String) : IllegalStateException() {
+    class Protection : DriveProblem("Cannot unlock Drive protection. Restore the recovery code in Settings.")
+    class SpaceLimit : DriveProblem("Recording exceeds the Drive space limit. Increase the limit in Settings.")
+    class AmbiguousFolder : DriveProblem("Check that Drive has only one Perch Recordings folder.")
+    class SharedFolder : DriveProblem("Check that the Perch Recordings folder is private.")
+}
+
+internal fun classifyDriveFailure(e: Exception): DriveResult<Nothing> = when (e) {
+    is CancellationException -> throw e
+    is StaleDriveTransferException -> DriveResult.Failed("Drive backup settings changed.")
+    is DriveProblem -> DriveResult.Failed(e.guidance)
+    is UserRecoverableAuthIOException -> DriveResult.AuthRequired(e.intent)
+    is GoogleAuthIOException -> DriveResult.AuthRequired(null)
+    is GoogleJsonResponseException -> when {
+        e.statusCode == 401 -> DriveResult.AuthRequired(null)
+        e.statusCode == 403 && e.details?.errors?.any { it.reason == "storageQuotaExceeded" } == true ->
+            DriveResult.QuotaExceeded()
+        e.statusCode == 403 -> DriveResult.Failed("Drive refused the request. Try again later or check Drive access.")
+        else -> DriveResult.Failed("Google Drive could not complete the request. Try again later.")
     }
+    is IOException -> DriveResult.Failed("Check your internet connection and phone storage, then try again.")
+    else -> DriveResult.Failed("Drive backup could not finish. Check backup settings and try again.")
 }
