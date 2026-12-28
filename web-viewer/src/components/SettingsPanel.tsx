@@ -1,13 +1,14 @@
-import { useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { LinkedCamera } from '../hooks/useCameraLinks'
-import { useDialog } from '../hooks/useDialog'
 import { canNotify, type AlertSettings } from '../lib/alerts'
+import { isGuestCode, type PerchClient } from '../lib/api'
 import type { Camera } from '../lib/cameras'
 import { SignOut } from './AccountGate'
 import { CameraSettings } from './CameraSettings'
 import { Icon } from './Icon'
 import { IconButton } from './IconButton'
 import { PairForm } from './PairForm'
+import { DialogKeys, Recordings } from './Recordings'
 import { Choice, Switch } from './fields'
 
 interface SettingsPanelProps {
@@ -22,14 +23,44 @@ interface SettingsPanelProps {
 }
 
 export function SettingsPanel({ links, initialId, alerts, onAlerts, onAdd, onRemove, onRename, onClose }: SettingsPanelProps) {
-  const dialog = useDialog<HTMLDivElement>(onClose)
   const [chosenId, setChosenId] = useState(initialId)
   const [adding, setAdding] = useState(false)
   const chosen = links.find(({ camera }) => camera.id === chosenId) ?? links[0]
+  const [library, setLibrary] = useState<{ id: string; client: PerchClient } | null>(null)
+  const opener = useRef<HTMLButtonElement>(null)
+  const settings = useRef<HTMLDivElement>(null)
+  const [originalFocus] = useState(() => document.activeElement)
+  const ownerClient = chosen?.connection === 'online' && chosen.status && chosen.status.access === undefined &&
+    !isGuestCode(chosen.camera.token) ? chosen.client : null
+  const showing = !!library && library.id === chosen?.camera.id && library.client === ownerClient
+  const back = () => setLibrary(null)
+  useEffect(() => {
+    settings.current?.focus()
+    return () => {
+      if (originalFocus instanceof HTMLElement && originalFocus.isConnected) originalFocus.focus()
+    }
+  }, [originalFocus])
+  const wasShowing = useRef(false)
+  useLayoutEffect(() => {
+    if (library && !showing) setLibrary(null)
+    if (wasShowing.current && !showing) (opener.current ?? settings.current)?.focus()
+    wasShowing.current = showing
+  }, [library, showing])
 
+  if (!chosen) return null
   return (
     <div className="scrim">
-      <div {...dialog} role="dialog" aria-modal="true" aria-labelledby="settings-title" className="settings">
+      <div
+        ref={settings}
+        hidden={showing}
+        inert={showing}
+        tabIndex={-1}
+        role={showing ? undefined : 'dialog'}
+        aria-modal={showing ? undefined : true}
+        aria-labelledby="settings-title"
+        className="settings"
+      >
+        {!showing && <DialogKeys panel={settings} onEscape={onClose} />}
         <header className="settings-header">
           <h1 id="settings-title">Settings</h1>
           <IconButton icon="close" label="Close" className="plain" onClick={onClose} />
@@ -67,6 +98,17 @@ export function SettingsPanel({ links, initialId, alerts, onAlerts, onAdd, onRem
               Add another camera
             </button>
           </div>
+          {ownerClient && (
+            <div className="button-row">
+              <button
+                ref={opener}
+                className="button"
+                onClick={() => setLibrary({ id: chosen.camera.id, client: ownerClient })}
+              >
+                Recordings
+              </button>
+            </div>
+          )}
           {adding && (
             <PairForm
               onAdd={camera => {
@@ -85,6 +127,7 @@ export function SettingsPanel({ links, initialId, alerts, onAlerts, onAdd, onRem
           onRemove={() => onRemove(chosen.camera.id)}
         />
       </div>
+      {showing && <Recordings camera={chosen.camera} client={library.client} onBack={back} onClose={onClose} />}
     </div>
   )
 }

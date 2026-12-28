@@ -293,3 +293,12 @@ An in-memory Android database checks availability filters and exclusive page bou
 JVM tests check pending download ownership, cancellation and unlock requirements.
 The Android file picker, playback after network loss and real Drive links still need hands-on tests.
 Android discards pending requests after process death. The picker can leave an empty file.
+
+## 2.0.0-beta15 - Web recordings library
+
+All 309 web tests and 364 Android JVM tests passed. TypeScript and the production web build passed.
+The browser tests use simulated camera responses. They check owner access, family restrictions, request cancellation,
+clip expiry, Drive links, navigation, settings and the 300 MiB video limit.
+The test environment simulates video playback and does not implement window focus.
+All six bundled viewer files match the web build byte for byte.
+This change updates the bundled viewer and Android version only. No device or real browser checks ran for beta 15.

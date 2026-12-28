@@ -1,5 +1,8 @@
 import { cleanService } from './cameras'
+import { parseRecordings, RECORDING_LIMIT, type RecordingPage } from './recordings'
 import type { Tunnel } from './tunnel'
+
+export type { RecordingEntry, RecordingPage } from './recordings'
 
 export type CameraFacing = 'back' | 'front'
 export type VideoQuality = '720p' | '1080p' | '1440p' | '4K'
@@ -195,6 +198,7 @@ export interface RequestOptions {
 export const REQUEST_TIMEOUT_MS = 5000
 /** Clips can take minutes, so only a download that stopped moving is given up. */
 export const DOWNLOAD_STALL_MS = 20_000
+export const MAX_CLIP_BYTES = 300 * 1024 * 1024
 /** The camera sends a sign of life about every 50 seconds. */
 export const STREAM_SILENCE_MS = 120_000
 export const EVENT_PAGE_SIZE = 500
@@ -495,6 +499,20 @@ export class PerchClient {
     return this.request('GET', '/api/status', normalizeStatus, undefined, options)
   }
 
+  async getRecordings(before: number | null, signal?: AbortSignal): Promise<RecordingPage> {
+    if (isGuestCode(this.token)) throw new HttpError(403, 'Only the owner can view recordings.')
+    if (before !== null && (!Number.isSafeInteger(before) || before <= 0)) {
+      throw new RangeError('Invalid recording cursor.')
+    }
+    signal?.throwIfAborted()
+    const path = `/api/recordings?limit=${RECORDING_LIMIT}` + (before === null ? '' : `&before=${before}`)
+    try {
+      return await this.request('GET', path, raw => parseRecordings(raw, before), undefined, { signal })
+    } finally {
+      signal?.throwIfAborted()
+    }
+  }
+
   /** Everything in the time range (`to` is exclusive), newest first, however many there are. */
   async getEvents(from: number, to: number, signal?: AbortSignal): Promise<PerchEvent[]> {
     const all = new Map<number, PerchEvent>()
@@ -714,12 +732,20 @@ export class PerchClient {
       await failOnError(response)
       const length = Number(response.headers.get('Content-Length'))
       const total = length > 0 ? length : null
+      const limit = type === 'video/mp4' ? MAX_CLIP_BYTES : Infinity
+      const reader = response.body?.getReader()
+      const tooLarge = (): never => {
+        cancel()
+        void reader?.cancel().catch(() => {})
+        throw new NetworkError('The recording is too large to download.')
+      }
+      if (length > limit) tooLarge()
       const chunks: Uint8Array<ArrayBuffer>[] = []
       let received = 0
-      const reader = response.body?.getReader()
       while (reader) {
         const { done, value } = await reader.read()
         if (done) break
+        if (received + value.byteLength > limit) tooLarge()
         moving()
         chunks.push(value)
         received += value.byteLength

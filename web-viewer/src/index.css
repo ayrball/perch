@@ -1532,6 +1532,30 @@ body:has(.clip) .toast .muted {
   padding-top: 8px;
 }
 
+.recording-entry {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 14px 4px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  scroll-margin-top: 80px;
+}
+
+.recording-entry time {
+  display: block;
+  font-weight: 600;
+}
+
+.recording-entry .muted {
+  font-size: 14px;
+}
+
+.recording-entry:hover time {
+  text-decoration: underline;
+}
+
 /* Stays in view, because the field that failed can be far below it. */
 .settings .error {
   position: sticky;
