@@ -200,3 +200,12 @@ Provider delays during open or close and a cloud provider keeping partial data r
 
 Lint reported 0 errors and 88 warnings. The ARM APK matched the beta 2 signing certificate.
 Real Drive backup and restore on a physical phone still require a separate test.
+
+## Perch 2.0 beta 4
+
+Android passed 278 JVM tests and 59 tests on the Android 15 PerchTest emulator.
+Eight new JVM tests cover interrupted alerts, first connection retries, delayed snapshot inserts,
+database resets, empty history, repeated events and clock differences.
+A loopback test uses the real HTTP server and viewer client with a simulated camera clock.
+It checks the first connection and a reconnect, with one status request per stream.
+Lint reported 0 errors and 88 warnings. Physical notification delivery under Android battery restrictions remains unverified.

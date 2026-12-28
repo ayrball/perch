@@ -37,6 +37,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -134,12 +136,20 @@ class ViewerAlertService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         var warning: Job? = null
         val changes = merge(networkBack, ViewerTunnels.get(this@ViewerAlertService).cameraBack.filter { it == id }.map { Unit })
+        val delivery = AlertDelivery(
+            read = { seen.getLong(id, -1L) },
+            save = { remember(id, it) },
+            choice = { preferences.settingsFlow.value.viewerAlerts },
+            notify = { event, more, whenMs -> show(client, name(), event, more, whenMs) }
+        )
         var failures = 0
         while (true) {
             var outdatedNow = false
             try {
                 client.watchEvents(
-                    onOpen = {
+                    onOpen = { cameraNow ->
+                        // An open socket alone cannot deliver alerts while history keeps failing.
+                        delivery.catchUp(cameraNow, client::events)
                         warning?.cancel()
                         warning?.join()
                         warning = null
@@ -148,15 +158,11 @@ class ViewerAlertService : Service() {
                         connected.add(id)
                         outdated.remove(id)
                         showState()
-                        catchUp(id, client, name)
                     },
                     onEvent = { event ->
                         // The phone may fall asleep again right after the message arrived.
                         wakeLock.acquire(WAKE_MS)
-                        if (event.id > seen.getLong(id, 0L)) {
-                            remember(id, event.id)
-                            if (AlertFilter.wants(event, preferences.settingsFlow.value.viewerAlerts)) show(client, name(), event, 0)
-                        }
+                        delivery.live(event)
                     }
                 )
             } catch (e: CancellationException) {
@@ -197,28 +203,19 @@ class ViewerAlertService : Service() {
         }
     }
 
-    private suspend fun catchUp(id: String, client: CameraClient, name: () -> String) {
-        val now = System.currentTimeMillis()
-        val events = client.events(now - AlertFilter.STILL_NEWS_MS, now + 60_000)
-        val newest = events.maxOfOrNull { it.id }
-        if (newest == null) {
-            remember(id, 0L) // No recent events. A rebuilt database may reuse lower IDs.
-            return
-        }
-        val last = seen.getLong(id, -1L)
-        // A camera that was erased starts counting from 1 again.
-        if (last >= 0 && last <= newest) {
-            val missed = AlertFilter.missed(events, last, preferences.settingsFlow.value.viewerAlerts, now)
-            missed.lastOrNull()?.let { show(client, name(), it, missed.size - 1) }
-        }
-        remember(id, newest)
-    }
-
     private fun remember(id: String, eventId: Long) = seen.edit().putLong(id, eventId).apply()
 
-    private suspend fun show(client: CameraClient, camera: String, event: CameraEvent, more: Int) {
+    private suspend fun show(client: CameraClient, camera: String, event: CameraEvent, more: Int, whenMs: Long) {
         val picture = if (!event.hasSnapshot) null else withTimeoutOrNull(8_000) {
-            runCatching { client.snapshot(event.id) }.getOrNull()?.let(::decode)
+            val bytes = try {
+                client.snapshot(event.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            ensureActive()
+            bytes?.let(::decode)
         }
         val open = Intent(this, MainActivity::class.java)
             .putExtra(MainActivity.EXTRA_CAMERA_ID, event.cameraId)
@@ -232,7 +229,7 @@ class ViewerAlertService : Service() {
             .setSmallIcon(R.drawable.ic_notification).setColor(PerchApp.COLOR)
             .setContentTitle(event.title)
             .setContentText(text)
-            .setWhen(event.timestamp)
+            .setWhen(whenMs)
             .setShowWhen(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_EVENT)
@@ -245,6 +242,7 @@ class ViewerAlertService : Service() {
                 .setStyle(NotificationCompat.BigPictureStyle().bigPicture(picture).bigLargeIcon(null as Bitmap?))
         }
         // One notification per camera: the newest replaces the one before.
+        currentCoroutineContext().ensureActive()
         getSystemService(NotificationManager::class.java).notify(event.cameraId, ALERT_ID, builder.build())
     }
 

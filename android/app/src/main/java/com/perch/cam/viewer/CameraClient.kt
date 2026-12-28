@@ -63,7 +63,11 @@ class CameraClient(
     /** Null while the camera is on this network; otherwise what live video needs to get across. */
     fun awayServers(): List<PeerConnection.IceServer>? = if (host == AWAY) away?.iceServers(camera()).orEmpty() else null
 
-    suspend fun status(): CameraStatus {
+    private class StatusResponse(val status: CameraStatus, val timestamp: Long?)
+
+    suspend fun status(): CameraStatus = statusResponse().status
+
+    private suspend fun statusResponse(): StatusResponse {
         host?.let { current ->
             try {
                 return statusFrom(current)
@@ -76,18 +80,18 @@ class CameraClient(
         return findHost()
     }
 
-    private suspend fun statusFrom(host: String): CameraStatus {
+    private suspend fun statusFrom(host: String): StatusResponse {
         val m = MiniJson.parseObject(request(host, "GET", "/api/status")) ?: throw IOException("Unreadable answer")
         val status = CameraStatus.from(m) ?: throw IOException("Unreadable answer")
         // After a router hands out addresses again, another camera can sit on this one's address.
         if (status.cameraId != camera().id) throw IOException("A different camera answered")
-        return status
+        return StatusResponse(status, (m["timestamp"] as? Long)?.takeIf { it > 0L })
     }
 
-    private suspend fun findHost(): CameraStatus = coroutineScope {
+    private suspend fun findHost(): StatusResponse = coroutineScope {
         val service = camera().service
         val hosts = camera().hosts + listOfNotNull(AWAY.takeIf { away != null && service != null })
-        val results = Channel<Pair<String, Result<CameraStatus>>>(hosts.size)
+        val results = Channel<Pair<String, Result<StatusResponse>>>(hosts.size)
         hosts.forEach { h ->
             async {
                 val r = try {
@@ -219,15 +223,16 @@ class CameraClient(
      * Waits for new events and hands over each one. Returns or throws when the connection ends.
      * [onOpen] runs when the camera has accepted it.
      */
-    suspend fun watchEvents(onOpen: suspend () -> Unit, onEvent: suspend (CameraEvent) -> Unit) = withContext(Dispatchers.IO) {
-        if (status().access == "live") throw CameraHttpException(403, "Live video only")
+    suspend fun watchEvents(onOpen: suspend (Long) -> Unit, onEvent: suspend (CameraEvent) -> Unit) = withContext(Dispatchers.IO) {
+        val response = statusResponse()
+        if (response.status.access == "live") throw CameraHttpException(403, "Live video only")
         val conn = open(currentHost(), "GET", "/api/events/stream")
         // Reading blocks its thread; only closing the connection ends it early.
         val closer = launch { try { awaitCancellation() } finally { conn.disconnect() } }
         try {
             conn.readTimeout = STREAM_SILENCE_MS
             failOnError(conn)
-            onOpen()
+            onOpen(response.timestamp ?: System.currentTimeMillis())
             conn.inputStream.bufferedReader().useLines { lines ->
                 for (line in lines) {
                     ensureActive()
