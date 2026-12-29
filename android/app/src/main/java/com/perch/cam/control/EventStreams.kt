@@ -13,7 +13,14 @@ import kotlin.concurrent.thread
  * Connections that stay open so an alert reaches a viewer at once, without the viewer asking again
  * and again. Each has its own thread, so they never take a worker from the other requests.
  */
-class EventStreams(private val maxClients: Int = 8, private val heartbeatMs: Long = 50_000) {
+class EventStreams(
+    private val maxClients: Int = 8,
+    private val heartbeatMs: Long = 50_000,
+    private val isAuthorized: (String) -> Boolean = { true }
+) {
+    // A failed access check closes only this stream.
+    private fun allowed(authorization: String, check: (String) -> Boolean = isAuthorized): Boolean =
+        try { check(authorization) } catch (_: Exception) { false }
 
     internal inner class Client(val socket: Socket, val authorization: String) {
         @Volatile private var closing = false
@@ -58,7 +65,10 @@ class EventStreams(private val maxClients: Int = 8, private val heartbeatMs: Lon
                     val next = waiting.poll(heartbeatMs, TimeUnit.MILLISECONDS)
                     if (closing) break
                     // The empty line in between shows both sides that the connection still works.
-                    out.write((if (next == null) ":\n\n" else "data: $next\n\n").toByteArray(Charsets.UTF_8))
+                    val frame = (if (next == null) ":\n\n" else "data: $next\n\n").toByteArray(Charsets.UTF_8)
+                    // Access may have changed while the event waited behind a slow write.
+                    if (!allowed(authorization) || closing) break
+                    out.write(frame)
                     out.flush()
                 }
             } catch (_: IOException) {
@@ -78,17 +88,21 @@ class EventStreams(private val maxClients: Int = 8, private val heartbeatMs: Lon
     internal fun prepare(socket: Socket, authorization: String): Client =
         Client(socket, authorization).also { synchronized(registered) { registered.add(it) } }
 
-    internal fun cancelUnauthorized(isAuthorized: (String) -> Boolean): List<Client> = synchronized(registered) {
-        registered.filterNot { isAuthorized(it.authorization) }.onEach { it.cancel() }
+    internal fun cancelUnauthorized(check: (String) -> Boolean = isAuthorized): List<Client> = synchronized(registered) {
+        registered.filterNot { allowed(it.authorization, check) }.onEach { it.cancel() }
     }
 
     fun send(json: String) {
-        // Cancel before another sender can queue an event past a gap in the viewer's cursor.
-        val overflow = synchronized(registered) {
-            clients.filterNot { it.waiting.offer(json) }.onEach { it.cancel() }
+        // Check the active viewers outside the registry lock on this frequent send path.
+        val checked = clients.associateWith { allowed(it.authorization) }
+        val cancelled = synchronized(registered) {
+            // Cancel before another sender can queue an event past a gap in the viewer's cursor.
+            checked.filter { (client, authorized) ->
+                client in clients && (!authorized || !client.waiting.offer(json))
+            }.keys.onEach { it.cancel() }
         }
         // A blocked writer needs its socket closed, but close itself can also block.
-        overflow.forEach { client -> Dispatchers.IO.asExecutor().execute { client.close() } }
+        cancelled.forEach { client -> Dispatchers.IO.asExecutor().execute { client.close() } }
     }
 
     internal fun cancelAll(): List<Client> = synchronized(registered) {

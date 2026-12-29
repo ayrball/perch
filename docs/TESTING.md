@@ -440,3 +440,12 @@ Tests held a socket write and close open. The queue accepted 100 pending events.
 The next event released that slot without delaying another viewer or its replacement.
 A loopback test on Android filled the socket buffer and queue, then verified disconnect and reconnection.
 We did not test a physical phone or a mobile network.
+
+### Beta 31 camera alert ordering and access
+
+Android passed 490 JVM tests and 126 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+A simulated insert failure followed by 64 saved alerts produced 64 callbacks in database ID order.
+Tests also covered cancellation while waiting or inserting, callback failure and private diagnostic logs.
+Loopback tests revoked access before announcement and while an alert waited for its final access check.
+We did not test external push delivery or physical phones.

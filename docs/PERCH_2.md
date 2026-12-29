@@ -1,10 +1,16 @@
-# Perch 2.0 beta 30
+# Perch 2.0 beta 31
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
 
 ## Alert connection recovery
+
+The camera sends saved events to live alert streams in database ID order.
+This prevents a later ID from hiding an earlier event when alerts arrive together.
+The camera no longer drops events when its former 32-event buffer fills.
+The camera checks viewer access before queueing alerts and again before writing them.
+It cannot withdraw data already sent. A camera or network failure can still interrupt delivery.
 
 Each viewer can have 100 alerts waiting on the camera.
 If another alert arrives while that queue is full, the camera closes only that stream.

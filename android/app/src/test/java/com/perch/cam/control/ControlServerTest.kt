@@ -69,6 +69,22 @@ class ControlServerTest {
     }
 
     @Test
+    fun announceRejectsRevokedViewerBeforeDropViewersRuns() {
+        val revoked = FamilyCode.create("Pat", true)
+        val sibling = FamilyCode.create("Sam", true)
+        guests = listOf(revoked, sibling)
+        alerts(revoked.token).use { removed ->
+            alerts(sibling.token).use { retained ->
+                guests = listOf(sibling)
+                // The IO callback can run before the main thread calls dropViewers().
+                server.announce("first")
+                assertEquals("data: first", retained.readLine())
+                assertNull(removed.readLine())
+            }
+        }
+    }
+
+    @Test
     fun revocationAndLossOfClipsOnlyEndTheAffectedAlertStreams() {
         val revoked = FamilyCode.create("Pat", true)
         val sibling = FamilyCode.create("Sam", true)

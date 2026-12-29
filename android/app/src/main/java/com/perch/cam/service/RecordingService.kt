@@ -86,7 +86,7 @@ class RecordingService : Service() {
     val battery get() = batteryMonitor.status
     val viewerCount get() = whep.viewerCount
 
-    private var controlServer: ControlServer? = null
+    @Volatile private var controlServer: ControlServer? = null
     private val familyHosts = FamilyHosts(
         start = { address, token, port -> AwayHost(this, address, token, port).also { it.start() } },
         stop = { host -> host.stop() }
@@ -126,7 +126,16 @@ class RecordingService : Service() {
         wakeLockManager = WakeLockManager(this)
         backupScheduler = BackupScheduler(this)
         segmentedRecorder = SegmentedRecorder(this, backupScheduler)
-        alertManager = AlertManager(this, database.alertDao(), preferences)
+        alertManager = AlertManager(this, database.alertDao(), preferences) { event ->
+            if (!event.isOngoing && event.type != com.perch.cam.data.AlertType.GREETING && preferences.settingsFlow.value.awayEnabled) {
+                serviceScope.launch(Dispatchers.IO) {
+                    try { com.perch.cam.push.PushAlerts.wake(this@RecordingService) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { Log.w(tag, "Push alert could not be sent") }
+                }
+            }
+            controlServer?.announce(MiniJson.stringify(event.toJsonMap()))
+        }
         heartbeat = Heartbeat(this)
         cameraEngine = CameraEngine(this, segmentedRecorder, alertManager, preferences)
         retention = RetentionManager(database.recordingDao(), preferences, SegmentedRecorder.recordingDirectory(this))
@@ -230,20 +239,6 @@ class RecordingService : Service() {
             preferences.settingsFlow.map { it.controlToken }.distinctUntilChanged().drop(1).collect {
                 whep.closeAll()
                 controlServer?.dropViewers()
-            }
-        }
-
-        // Every new event goes to the connected viewer phones at once.
-        serviceScope.launch {
-            alertManager.newEvents.collect { event ->
-                controlServer?.announce(MiniJson.stringify(event.toJsonMap()))
-                if (!event.isOngoing && event.type != com.perch.cam.data.AlertType.GREETING && preferences.settingsFlow.value.awayEnabled) {
-                    serviceScope.launch(Dispatchers.IO) {
-                        try { com.perch.cam.push.PushAlerts.wake(this@RecordingService) }
-                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                        catch (_: Exception) { Log.w(tag, "Push alert could not be sent") }
-                    }
-                }
             }
         }
 

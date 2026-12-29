@@ -119,6 +119,37 @@ class EventStreamsTest {
     }
 
     @Test
+    fun queuedAlertIsCheckedAgainBeforeWrite() {
+        val allowed = java.util.concurrent.atomic.AtomicBoolean(true)
+        val checking = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        val sender = Thread.currentThread()
+        val guarded = EventStreams {
+            if (Thread.currentThread() !== sender) {
+                checking.countDown()
+                proceed.await(5, TimeUnit.SECONDS)
+            }
+            allowed.get()
+        }
+        try {
+            Socket(server.inetAddress, server.localPort).use { peer ->
+                peer.soTimeout = 5000
+                guarded.prepare(server.accept(), "guest").open("hello\n".toByteArray())
+                val reader = peer.getInputStream().bufferedReader()
+                assertEquals("hello", reader.readLine())
+                guarded.send("private")
+                assertTrue(checking.await(5, TimeUnit.SECONDS))
+                allowed.set(false)
+                proceed.countDown()
+                assertNull(reader.readLine())
+            }
+        } finally {
+            proceed.countDown()
+            guarded.closeAll()
+        }
+    }
+
+    @Test
     fun everyViewerGetsEveryEvent() {
         val viewers = listOf(viewer(), viewer())
         streams.send("1")

@@ -24,25 +24,46 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 class AlertManager(
     private val context: Context,
-    private val alertDao: AlertDao,
-    private val preferences: PerchPreferences = PerchPreferences(context)
+    alertDao: AlertDao,
+    private val preferences: PerchPreferences = PerchPreferences(context),
+    onSaved: ((AlertEvent) -> Unit)? = null
 ) {
     private val coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val motion = Occurrence()
     private val objects = ObjectKind.entries.associateWith { Occurrence() }
 
-    private val _newEvents = MutableSharedFlow<AlertEvent>(extraBufferCapacity = 32)
-    /** Every event as it is saved. */
-    val newEvents: SharedFlow<AlertEvent> = _newEvents.asSharedFlow()
+    private val saver = AlertSaver(alertDao::insertAlert, onSaved)
+
+    internal class AlertSaver(
+        private val insert: suspend (AlertEvent) -> Long,
+        private val onSaved: ((AlertEvent) -> Unit)?
+    ) {
+        private val mutex = Mutex()
+
+        // Keep each insert and its synchronous announcement together in database ID order.
+        suspend fun save(event: AlertEvent) = mutex.withLock {
+            currentCoroutineContext().ensureActive()
+            saveAlert({ insert(event) }) { id ->
+                if (id != null) {
+                    try {
+                        onSaved?.invoke(event.copy(id = id))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        Log.w(tag, "Could not announce alert")
+                    }
+                }
+            }
+        }
+    }
 
     private var lastStorageAlertTime = 0L
 
@@ -52,7 +73,7 @@ class AlertManager(
         /** A database failure still permits a notification. Cancellation stops delivery. */
         internal suspend fun saveAlert(insert: suspend () -> Long, deliver: (Long?) -> Unit) {
             val id = try {
-                insert()
+                insert().also { check(it > 0) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -199,10 +220,9 @@ class AlertManager(
         // Rotating the frame upright is the expensive part; it happens here, on IO.
         val jpeg = snapshot?.let { SnapshotEncoder.upright(it) }
         val stored = event.copy(snapshotPath = jpeg?.let { saveSnapshot(it, event) })
-        saveAlert({ alertDao.insertAlert(stored) }) { id ->
-            if (id != null) _newEvents.tryEmit(stored.copy(id = id))
-            if (!silent) sendNotification(notificationId, event.title, event.description, jpeg, alwaysNotify)
-        }
+        saver.save(stored)
+        currentCoroutineContext().ensureActive()
+        if (!silent) sendNotification(notificationId, event.title, event.description, jpeg, alwaysNotify)
     }
 
     private fun saveSnapshot(jpeg: ByteArray, event: AlertEvent): String? = try {

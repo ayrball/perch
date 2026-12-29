@@ -40,7 +40,7 @@ class ControlServer(
     private var acceptThread: Thread? = null
     private var workers: ThreadPoolExecutor? = null
     private val transfers = FileTransfers()
-    private val streams = EventStreams()
+    private val streams = EventStreams(isAuthorized = api::canStreamEvents)
     private val admission = Any()
 
     /** Sends a new event to every viewer that is connected. */
@@ -49,7 +49,7 @@ class ControlServer(
     /** Keep each download and alert stream that still has access. */
     fun dropViewers() {
         val (downloads, alerts) = synchronized(admission) {
-            transfers.unauthorizedSockets(::isAuthorized) to streams.cancelUnauthorized(api::canStreamEvents)
+            transfers.unauthorizedSockets(::isAuthorized) to streams.cancelUnauthorized()
         }
         // Preserve download cancellation priority even if an alert socket blocks on close.
         downloads.forEach { runCatching { it.close() } }
