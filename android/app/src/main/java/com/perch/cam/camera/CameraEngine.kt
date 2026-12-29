@@ -159,6 +159,7 @@ class CameraEngine(
     // False while the camera could not be bound (unsupported combo, held by another app).
     private var useCasesBound = false
     private val restartBackoff = RestartBackoff()
+    private val recordingStart = RecordingStart(lifetime, restartBackoff) { Log.w(tag, it) }
 
     // Watchdog inputs. Another app taking the camera can leave CameraX closed or a recorder
     // that "records" without ever receiving a video frame; neither raises an error by itself.
@@ -340,34 +341,34 @@ class CameraEngine(
     ) {
         if (lifetime.released) return
         val provider = cameraProvider ?: return
-        provider.unbindAll()
         useCasesBound = false
-        appliedQualityPref = preferences.settingsFlow.value.videoQuality
-
-        val providerToUse = surfaceProvider ?: pendingSurfaceProvider
-        // 1. Preview (can have null surface provider when UI is hidden)
-        previewUseCase = Preview.Builder().build().also {
-            if (providerToUse != null) {
-                it.setSurfaceProvider(providerToUse)
-            }
-        }
-
-        // 2. Image Analysis for motion, object detection and the live stream (YUV_420_888).
-        // 720p keeps the stream sharp; motion detection subsamples to a tiny grid anyway.
-        val analysisResolution = ResolutionSelector.Builder()
-            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
-            .setResolutionStrategy(
-                ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
-            )
-            .build()
-        val imageAnalysis = ImageAnalysis.Builder()
-            .setResolutionSelector(analysisResolution)
-            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-            .also { Camera2Interop.Extender(it).setSessionCaptureCallback(exposureCallback) }
-            .build()
-
         try {
+            provider.unbindAll()
+            appliedQualityPref = preferences.settingsFlow.value.videoQuality
+
+            val providerToUse = surfaceProvider ?: pendingSurfaceProvider
+            // 1. Preview (can have null surface provider when UI is hidden)
+            previewUseCase = Preview.Builder().build().also {
+                if (providerToUse != null) {
+                    it.setSurfaceProvider(providerToUse)
+                }
+            }
+
+            // 2. Image Analysis for motion, object detection and the live stream (YUV_420_888).
+            // 720p keeps the stream sharp; motion detection subsamples to a tiny grid anyway.
+            val analysisResolution = ResolutionSelector.Builder()
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                .setResolutionStrategy(
+                    ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
+                )
+                .build()
+            val imageAnalysis = ImageAnalysis.Builder()
+                .setResolutionSelector(analysisResolution)
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                .also { Camera2Interop.Extender(it).setSessionCaptureCallback(exposureCallback) }
+                .build()
+
             val supported = supportedQualities(provider)
             val bound = bindBest(provider, lifecycleOwner, supported, imageAnalysis)
             cameraStateLive?.removeObserver(cameraStateObserver)
@@ -456,7 +457,7 @@ class CameraEngine(
             if (lifetime.released || useCasesBound) return@launch
             lifetime.requestRebind()
             rebindIfPending()
-            if (useCasesBound && preferences.settingsFlow.value.continuousRecording && activeRecording == null) {
+            if (useCasesBound && lifetime.recordingRequested && activeRecording == null) {
                 startContinuousRecording()
             }
         }
@@ -469,6 +470,8 @@ class CameraEngine(
                 try {
                     watchdogTick()
                     refreshPower()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.e(tag, "Watchdog error")
                 }
@@ -822,14 +825,12 @@ class CameraEngine(
 
     @SuppressLint("MissingPermission")
     fun startContinuousRecording() {
-        if (lifetime.released) return
-        val capture = videoCapture ?: return
-        if (!useCasesBound || activeRecording != null) return
-
-        // Remember a resume during storage cleanup. The pending operation owns the next start.
+        if (lifetime.released || activeRecording != null) return
+        // Initialization reads the preference. Later bind retries must respect a pause.
+        if (!useCasesBound && !_engineState.value.isInitialized) return
         lifetime.resume()
-        if (recordingDeferred) return
-        progress.onRecordingStart(SystemClock.elapsedRealtime())
+        if (!useCasesBound || recordingDeferred) return
+        val capture = videoCapture ?: return
 
         // Never start a segment that cannot fit: free space first, and wait if that is impossible.
         val settings = preferences.settingsFlow.value
@@ -842,40 +843,33 @@ class CameraEngine(
             makeRoomThenRecord(plan.requiredFreeBytes)
             return
         }
-        val enableAudio = settings.recordAudio && PermissionHelper.hasAudioPermission(context)
 
-        val startedAtMs = System.currentTimeMillis()
-        val nextFile = segmentedRecorder.createNextRecordingFile(startedAtMs)
-        val segment = Segment(nextFile, startedAtMs, SystemClock.elapsedRealtime())
         val session = idleHold
         val finalFile = CameraLifetime.FinalFile()
-        currentFinalFile = finalFile
-        currentSegment = segment
-        _engineState.update { it.copy(isSavingClip = ClipPolicy.effectiveMode(settings) == RecordMode.CONTINUOUS) }
-
-        val outputOptions = recordingOptions(nextFile, plan.durationSeconds)
-        var pendingRecording = capture.output.prepareRecording(context, outputOptions)
-        if (enableAudio) {
-            pendingRecording = pendingRecording.withAudioEnabled()
+        val segment by lazy(LazyThreadSafetyMode.NONE) {
+            val now = System.currentTimeMillis()
+            Segment(segmentedRecorder.createNextRecordingFile(now), now, SystemClock.elapsedRealtime())
         }
-
+        var enableAudio = false
         var recordingHandle: Recording? = null
         var rollingOver = false
         fun acceptsProgress() = currentSegment === segment && recordingHandle != null &&
             activeRecording === recordingHandle &&
             lifetime.recordingRequested && !lifetime.rebindPending && !rollingOver
 
-        val newRecording = pendingRecording.start(ContextCompat.getMainExecutor(context)) { event ->
+        fun onEvent(event: VideoRecordEvent) {
+            // A throwing start may still have queued events. Leave its file untouched.
+            if (recordingHandle == null) return
             when (event) {
                 is VideoRecordEvent.Start -> {
-                    if (!acceptsProgress()) return@start
+                    if (!acceptsProgress()) return
                     progress.onStatus(event.recordingStats.recordedDurationNanos, SystemClock.elapsedRealtime())
                     _engineState.update { it.copy(isRecording = true, isRecordingAudio = enableAudio) }
                     Log.d(tag, "Recording segment started")
                 }
                 is VideoRecordEvent.Status -> {
                     val durationSeconds = segment.noteDuration(event.recordingStats.recordedDurationNanos)
-                    if (!acceptsProgress()) return@start
+                    if (!acceptsProgress()) return
                     val now = SystemClock.elapsedRealtime()
                     progress.onStatus(event.recordingStats.recordedDurationNanos, now)
                     _engineState.update { it.copy(currentRecordingSeconds = durationSeconds) }
@@ -905,20 +899,21 @@ class CameraEngine(
                     Log.d(tag, "Recording segment finalized")
                     if (lifetime.released && currentFinalFile === finalFile) {
                         finalFile.onFinalize { forceKeep -> keepOrDiscard(segment, session, forceKeep) }
-                        return@start
+                        return
                     }
                     keepOrDiscard(segment, session)
-                    if (lifetime.released || currentSegment !== segment) return@start
-                    val failedFast = failed && durationSec < MIN_HEALTHY_SEGMENT_SECONDS
+                    if (lifetime.released || currentSegment !== segment) return
                     clearRecording()
 
-                    // Camera/quality/thermal changes wait for a segment boundary
-                    rebindIfPending()
+                    // A failed resume leaves the stopped segment current until this callback.
+                    // Its file is complete, but only its own session may drive the next start.
+                    if (!recordingStart.canRestartAfterFinalize({ idleHold === session }, ::rebindIfPending)) return
+                    val failedFast = failed && durationSec < MIN_HEALTHY_SEGMENT_SECONDS
 
                     // Auto-start next segment only if continuous recording is still active. A
                     // segment that failed within seconds backs off so a camera that cannot be
                     // opened does not turn into a tight start/fail loop.
-                    if (lifetime.recordingRequested && _engineState.value.isInitialized) {
+                    if (_engineState.value.isInitialized) {
                         quickFailures = if (failedFast) quickFailures + 1 else 0
                         val bound = _engineState.value.actualQuality
                         if (quickFailures == MAX_QUICK_FAILURES && bound != null && bound > VideoQuality.HD) {
@@ -927,7 +922,9 @@ class CameraEngine(
                             qualityCeiling = VideoQuality.entries[bound.ordinal - 1]
                             lifetime.requestRebind()
                             rebindIfPending()
-                            if (useCasesBound) startContinuousRecording()
+                            if (useCasesBound && lifetime.recordingRequested && idleHold === session) {
+                                startContinuousRecording()
+                            }
                         } else if (failedFast) {
                             val wait = restartBackoff.onFailure()
                             Log.w(tag, "Segment failed immediately; retrying in ${wait}ms")
@@ -942,8 +939,38 @@ class CameraEngine(
                 }
             }
         }
+
+        val newRecording = recordingStart.attempt(
+            ownsAttempt = { idleHold === session && activeRecording == null },
+            prepare = {
+                val options = recordingOptions(segment.file, plan.durationSeconds)
+                capture.output.prepareRecording(context, options)
+            },
+            enableAudio = { pending ->
+                if (settings.recordAudio && PermissionHelper.hasAudioPermission(context)) {
+                    pending.withAudioEnabled()
+                } else null
+            },
+            start = { pending, audio ->
+                enableAudio = audio
+                pending.start(ContextCompat.getMainExecutor(context), ::onEvent)
+            },
+            rebind = {
+                if (useCasesBound && videoCapture === capture) {
+                    lifetime.requestRebind()
+                    rebindIfPending()
+                }
+            },
+            retry = { if (useCasesBound) startContinuousRecording() }
+        ) ?: return
+
+        // CameraX dispatches events through the main queue after this call returns.
+        progress.onRecordingStart(SystemClock.elapsedRealtime())
+        currentFinalFile = finalFile
+        currentSegment = segment
         recordingHandle = newRecording
         activeRecording = newRecording
+        _engineState.update { it.copy(isSavingClip = ClipPolicy.effectiveMode(settings) == RecordMode.CONTINUOUS) }
     }
 
     private fun clearRecording() {

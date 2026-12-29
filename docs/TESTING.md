@@ -467,3 +467,11 @@ Tests covered SQLite upgrades through version 5, legacy playback lookup, duplica
 Fake recorders checked cancellation, settings changes, draft cleanup and stopping with a stalled interface.
 After the final platform check adjustment, all 8 migration and visitor file device tests passed again.
 Tests used synthetic data. We did not record microphone audio or test a physical phone.
+
+### Beta 34 recording startup recovery
+
+Android passed 523 JVM tests and 133 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+Tests covered repeated start failures, camera rebinds, pause, stop and late completion after a failed resume.
+The emulator used CameraX file options with an invalid duration and a 100 ms retry on the main thread.
+The test simulated audio rejection and recording startup. It did not exercise physical camera or microphone failures.

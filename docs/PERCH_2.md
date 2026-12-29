@@ -1,8 +1,17 @@
-# Perch 2.0 beta 33
+# Perch 2.0 beta 34
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Recording startup recovery
+
+If Android rejects a recording before the first frame, Perch clears the failed attempt and schedules another.
+The first retry waits 1 second. Repeated failures double this delay up to 30 seconds.
+Every third consecutive setup failure can reopen the camera before another attempt.
+If enabling sound fails, Perch tries a fresh video-only recording and checks sound again on the next segment.
+Pausing or stopping the camera cancels a pending retry.
+These retries do not unlock the phone or restore missing permissions.
 
 ## Visitor recordings
 
