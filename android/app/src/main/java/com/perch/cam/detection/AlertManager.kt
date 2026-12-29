@@ -48,19 +48,38 @@ class AlertManager(
     ) {
         private val mutex = Mutex()
 
-        // Keep each insert and its synchronous announcement together in database ID order.
-        suspend fun save(event: AlertEvent) = mutex.withLock {
+        suspend fun save(event: AlertEvent) = persist(event, null)
+
+        suspend fun save(event: AlertEvent, snapshots: SnapshotStore, jpeg: ByteArray) {
             currentCoroutineContext().ensureActive()
-            saveAlert({ insert(event) }) { id ->
-                if (id != null) {
-                    try {
-                        onSaved?.invoke(event.copy(id = id))
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        Log.w(tag, "Could not announce alert")
+            val file = snapshots.write(jpeg)
+            persist(event.copy(snapshotPath = file?.absolutePath), file)
+        }
+
+        // Keep each insert and its synchronous announcement together in database ID order.
+        private suspend fun persist(event: AlertEvent, created: File?) {
+            var discard = true
+            try {
+                mutex.withLock {
+                    currentCoroutineContext().ensureActive()
+                    saveAlert({
+                        // Once insert starts, even a cancellation can follow a committed row.
+                        discard = false
+                        insert(event).also { discard = it <= 0 }
+                    }) { id ->
+                        if (id != null) {
+                            try {
+                                onSaved?.invoke(event.copy(id = id))
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                Log.w(tag, "Could not announce alert")
+                            }
+                        }
                     }
                 }
+            } finally {
+                if (discard) created?.discardSnapshot()
             }
         }
     }
@@ -94,7 +113,7 @@ class AlertManager(
         private const val ID_OFFLINE = 1004
 
         /** Where alert snapshot JPEGs live (app-private, never in the recordings folder). */
-        fun snapshotDirectory(context: Context): File = File(context.filesDir, "snapshots")
+        fun snapshotDirectory(context: Context): File = File(checkNotNull(context.filesDir), "snapshots")
     }
 
     /**
@@ -219,20 +238,13 @@ class AlertManager(
     ) {
         // Rotating the frame upright is the expensive part; it happens here, on IO.
         val jpeg = snapshot?.let { SnapshotEncoder.upright(it) }
-        val stored = event.copy(snapshotPath = jpeg?.let { saveSnapshot(it, event) })
-        saver.save(stored)
+        if (jpeg == null) {
+            saver.save(event)
+        } else {
+            saver.save(event, SnapshotStore { snapshotDirectory(context) }, jpeg)
+        }
         currentCoroutineContext().ensureActive()
         if (!silent) sendNotification(notificationId, event.title, event.description, jpeg, alwaysNotify)
-    }
-
-    private fun saveSnapshot(jpeg: ByteArray, event: AlertEvent): String? = try {
-        val dir = snapshotDirectory(context).apply { mkdirs() }
-        File(dir, "alert_${event.timestamp}_${event.type.name.lowercase()}.jpg")
-            .apply { writeBytes(jpeg) }
-            .absolutePath
-    } catch (e: Exception) {
-        Log.w(tag, "Could not save snapshot")
-        null
     }
 
     private fun sendNotification(

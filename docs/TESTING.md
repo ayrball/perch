@@ -449,3 +449,12 @@ A simulated insert failure followed by 64 saved alerts produced 64 callbacks in 
 Tests also covered cancellation while waiting or inserting, callback failure and private diagnostic logs.
 Loopback tests revoked access before announcement and while an alert waited for its final access check.
 We did not test external push delivery or physical phones.
+
+### Beta 32 alert snapshot storage
+
+Android passed 497 JVM tests and 128 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+An in-memory SQLite test saved 12 concurrent alerts with matching timestamps and types.
+Each row retained its own bytes. The existing picture stayed unchanged.
+Tests covered directory failure, interrupted writes, cancellation, rejected inserts and uncertain database results.
+We used synthetic picture bytes. We did not simulate a power cut or test a physical phone.

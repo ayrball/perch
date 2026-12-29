@@ -1,8 +1,15 @@
-# Perch 2.0 beta 31
+# Perch 2.0 beta 32
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Snapshot protection
+
+Each new alert picture gets its own private file, even when two events have the same type and timestamp.
+The camera writes the picture before saving its path. A failed write still allows a text alert.
+If the database result is uncertain, Perch keeps the picture until normal cleanup.
+Existing pictures and their saved paths stay unchanged.
 
 ## Alert connection recovery
 
