@@ -1,8 +1,20 @@
-# Perch 2.0 beta 23
+# Perch 2.0 beta 24
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Voice drafts
+
+If the camera refuses a recording, the Android viewer keeps the audio and name in this panel.
+Tap **Back to list** to check saved messages or make room.
+Tap **Open voice draft** to return to your recording.
+If the camera did not confirm the save, refresh the list before you retry.
+Another attempt can create a duplicate. Select **Discard** if the message already appears.
+A temporary connection loss keeps the open Say panel and draft available.
+Leaving the panel, losing owner access or changing cameras loses an unsaved draft.
+The same panel also warns before you retry identical text after an uncertain save.
+Closing the panel clears these warnings. Always check the list after a lost reply.
 
 ## Saved message recovery
 

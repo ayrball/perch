@@ -30,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,10 +52,14 @@ import com.perch.cam.voice.MessageStore
 import com.perch.cam.voice.SavedMessage
 import com.perch.cam.voice.VoiceRecorder
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import okio.ByteString
+import okio.ByteString.Companion.encodeUtf8
 import java.io.File
+import java.io.IOException
 
 internal fun messageChangeError(e: Exception): String =
     if (e is CameraHttpException && e.status == 500)
@@ -108,6 +113,37 @@ internal class MessageListState(private val read: suspend () -> List<SavedMessag
         }
     }
 
+    // Keep only fingerprints for this panel. Each uncertain attempt needs fresh consent.
+    class TextRetry
+    private val uncertainTexts = mutableMapOf<ByteString, TextRetry>()
+
+    suspend fun storeText(
+        draft: String,
+        retry: TextRetry?,
+        confirm: (String) -> Unit,
+        write: suspend (String) -> Unit
+    ): TextRetry? {
+        val words = draft.trim()
+        if (changing || words.isEmpty()) return null
+        val key = words.encodeUtf8().sha256()
+        val pending = uncertainTexts[key]
+        if (retry == null && pending != null) return pending
+        if (retry !== pending) return null
+
+        change(null, confirm) {
+            if (pending != null) uncertainTexts[key] = TextRetry()
+            try {
+                write(words)
+                uncertainTexts.remove(key)
+            } catch (e: IOException) {
+                if (pending == null && (e !is CameraHttpException || e.status in 500..599))
+                    uncertainTexts[key] = TextRetry()
+                throw e
+            }
+        }
+        return null
+    }
+
     suspend fun change(removedId: String?, confirm: (String) -> Unit, write: suspend () -> Unit) {
         // Main thread: guard before the first suspension, even before the buttons redraw.
         if (changing) return
@@ -140,7 +176,12 @@ fun MessagesScreen(link: CameraLink, onBack: () -> Unit) = Screen {
 
 /** Everything the camera phone can say: stored messages, a new text, or a recording of your own voice. */
 @Composable
-fun ColumnScope.MessagesPanel(link: CameraLink) {
+fun ColumnScope.MessagesPanel(link: CameraLink) = key(link) {
+    LinkedMessagesPanel(link)
+}
+
+@Composable
+private fun ColumnScope.LinkedMessagesPanel(link: CameraLink) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val player = rememberVoicePlayer()
@@ -152,10 +193,10 @@ fun ColumnScope.MessagesPanel(link: CameraLink) {
     var failed by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf(false) }
     var seconds by remember { mutableIntStateOf(0) }
-    var naming by remember { mutableStateOf<Int?>(null) }
+    var voice by remember { mutableStateOf<VoiceDraft?>(null) }
     var removing by remember { mutableStateOf<SavedMessage?>(null) }
 
-    fun perform(errorMessage: (Exception) -> String = ::viewerErrorMessage, action: suspend () -> Unit) {
+    fun perform(errorMessage: (Exception) -> String = ::viewerErrorMessage, action: suspend () -> Unit) =
         scope.launch {
             try {
                 action()
@@ -166,7 +207,6 @@ fun ColumnScope.MessagesPanel(link: CameraLink) {
                 note = errorMessage(e)
             }
         }
-    }
 
     fun confirmed(message: String?) { failed = false; note = message }
 
@@ -175,25 +215,42 @@ fun ColumnScope.MessagesPanel(link: CameraLink) {
         confirmed(done)
     }
 
-    fun change(removedId: String? = null, write: suspend () -> Unit) = perform({ e ->
-        if (removedId == null && e is CameraHttpException && e.status == 400 && messages.limitNote != null)
-            "The camera rejected the message." else messageChangeError(e)
-    }) {
-        messages.change(removedId, ::confirmed) {
-            note = null
-            write()
+    var textWarning by remember { mutableStateOf<MessageListState.TextRetry?>(null) }
+    fun storeText(retry: MessageListState.TextRetry? = null) {
+        val draft = text
+        perform({ e ->
+            if (e is CameraHttpException && e.status == 400 && messages.limitNote != null)
+                "The camera rejected the message." else messageChangeError(e)
+        }) {
+            textWarning = messages.storeText(draft, retry, {
+                if (text == draft) text = ""
+                confirmed(it)
+            }) { words ->
+                note = null
+                link.client.addTextMessage(words)
+            }
         }
     }
 
     WhileVisible(link) { messages.watch() }
 
     fun stopRecording() {
+        if (!recording) return
         val length = recorder.seconds
         recording = false
-        if (recorder.stop() && length >= 1) naming = length else { failed = true; note = "That was too short. Record for at least 1 second." }
+        try {
+            if (recorder.stop() && length >= 1) voice = VoiceDraft(file.readBytes(), length)
+            else { failed = true; note = "That was too short. Record for at least 1 second." }
+        } catch (e: IOException) {
+            failed = true
+            note = "Could not read the recording. Record it again."
+        } finally {
+            file.delete()
+        }
     }
 
     fun startRecording() {
+        if (recording || voice != null) return
         player.stop()
         note = null
         recording = recorder.start(file)
@@ -214,9 +271,11 @@ fun ColumnScope.MessagesPanel(link: CameraLink) {
             if (recording) { recorder.stop(); recording = false }
         }
     }
-    DisposableEffect(recorder) { onDispose { recorder.stop(); file.delete() } }
+    DisposableEffect(recorder) {
+        onDispose { voice?.dispose(); recorder.stop(); file.delete() }
+    }
 
-    val say = {
+    val say: () -> Unit = {
         val words = text.trim()
         if (words.isNotEmpty()) run("${link.name} says it now.") { link.client.say(words); text = "" }
     }
@@ -228,15 +287,21 @@ fun ColumnScope.MessagesPanel(link: CameraLink) {
     Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         MainButton("Say it", enabled = text.isNotBlank(), onClick = say)
         QuietButton("Store it", enabled = text.isNotBlank() && !messages.changing) {
-            val draft = text
-            change {
-                link.client.addTextMessage(draft.trim())
-                if (text == draft) text = ""
-            }
+            storeText()
         }
     }
-    QuietButton(if (recording) "Stop, $seconds s" else "Record your voice", Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp), danger = recording) {
-        if (recording) stopRecording()
+    textWarning?.let { retry ->
+        Confirm("Store another copy?", "The camera may already have this message. Retrying could create a duplicate.",
+            "Retry anyway", { textWarning = null }) { storeText(retry) }
+    }
+    val recordingLabel = when {
+        voice != null -> "Open voice draft"
+        recording -> "Stop, $seconds s"
+        else -> "Record your voice"
+    }
+    QuietButton(recordingLabel, Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp), danger = recording) {
+        if (voice != null) { player.stop(); voice?.reopen() }
+        else if (recording) stopRecording()
         else if (PermissionHelper.hasAudioPermission(context)) startRecording()
         else microphone.launch(Manifest.permission.RECORD_AUDIO)
     }
@@ -269,33 +334,82 @@ fun ColumnScope.MessagesPanel(link: CameraLink) {
 
     removing?.let { m ->
         Confirm("Delete this message?", m.name, "Delete", { removing = null }) {
-            change(m.id) { link.client.removeMessage(m.id) }
+            perform(::messageChangeError) {
+                messages.change(m.id, ::confirmed) {
+                    note = null
+                    link.client.removeMessage(m.id)
+                }
+            }
         }
     }
-    naming?.let { length ->
-        var name by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = {},
-            shape = RoundedCornerShape(24.dp),
-            title = { Text("Store your message", fontSize = 20.sp) },
-            text = {
-                Column {
-                    OutlinedTextField(name, { name = it.take(60) }, singleLine = true, shape = RoundedCornerShape(16.dp), placeholder = { Text("Name, such as Come in") })
-                    TextButton({ if (player.playing == "new") player.stop() else run { player.play("new", file.readBytes()) } }) {
-                        Text(if (player.playing == "new") "Stop" else "Listen first")
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton({
-                    change {
-                        player.stop()
-                        naming = null
-                        link.client.addVoiceMessage(name.trim().ifEmpty { "Voice message" }, file.readBytes(), length)
-                    }
-                }, enabled = !messages.changing) { Text("Store") }
-            },
-            dismissButton = { TextButton({ player.stop(); naming = null }) { Text("Discard") } }
-        )
+    val draft = voice ?: return
+    val editor = draft.editor ?: return
+    var preview by remember(draft) { mutableStateOf<Job?>(null) }
+    var warn by remember(editor) { mutableStateOf(false) }
+
+    fun stopPreview() {
+        preview?.cancel()
+        player.stop()
     }
+
+    fun backToList() {
+        if (draft.editor !== editor || draft.saving) return
+        stopPreview()
+        draft.hide(editor)
+    }
+
+    fun store(retry: Boolean) {
+        scope.launch {
+            draft.save(editor, messages, retry, {
+                voice = null
+                confirmed(it)
+            }) { name, audio, length ->
+                stopPreview()
+                note = null
+                link.client.addVoiceMessage(name, audio, length)
+            }
+        }
+    }
+
+    if (warn) {
+        Confirm("Store another copy?", "The camera may already have this message. Retrying could create a duplicate.",
+            "Retry anyway", { warn = false }) { store(true) }
+        return
+    }
+    AlertDialog(
+        onDismissRequest = ::backToList,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("Store your message", fontSize = 20.sp) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(draft.name, {
+                    if (draft.editor === editor && !draft.saving) draft.name = it.take(60)
+                }, enabled = !draft.saving,
+                    singleLine = true, shape = RoundedCornerShape(16.dp), placeholder = { Text("Name, such as Come in") })
+                TextButton({
+                    if (draft.editor === editor && !draft.saving) {
+                        if (player.playing == "new") stopPreview()
+                        else if (preview?.isActive != true) preview = perform { player.play("new", draft.audio) }
+                    }
+                }, enabled = !draft.saving) { Text(if (player.playing == "new") "Stop" else "Listen first") }
+                draft.problem?.let { Note(it, danger = true) }
+                if (draft.uncertain) Note("The camera may have saved this message. Refresh the list before retrying.", danger = true)
+                TextButton(::backToList, enabled = !draft.saving) { Text("Back to list") }
+            }
+        },
+        confirmButton = {
+            TextButton({
+                if (draft.uncertain) warn = true else store(false)
+            }, enabled = !draft.saving && !messages.changing) { Text(if (draft.uncertain) "Retry" else "Store") }
+        },
+        dismissButton = {
+            TextButton({
+                if (draft.editor === editor && !draft.saving) {
+                    stopPreview()
+                    draft.dispose()
+                    voice = null
+                }
+            }, enabled = !draft.saving) { Text("Discard") }
+        }
+    )
 }

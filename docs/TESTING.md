@@ -375,3 +375,13 @@ A temporary Android directory simulated first use, damage to the list and recove
 Tests checked greeting choices, cancellation and uncertain changes without repeating the write.
 A manual refresh after a storage error now resumes automatic retries if the connection fails.
 These checks cover screen state. They do not cover physical phones or interactive screen layout.
+
+## 2.0.0-beta24 - Voice drafts and uncertain saves
+
+Android passed 453 JVM tests and 110 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+A local test server dropped the reply after receiving the recording.
+It then returned HTTP 503 with Retry-After 0, HTTP 200 and HTTP 201 on separate requests.
+The viewer sent each creation request once. Only HTTP 201 confirmed storage.
+Tests checked rejection, full lists, late callbacks, duplicate warnings and owner access changes.
+These checks used synthetic audio. They did not test physical microphones or screen layout.

@@ -191,6 +191,8 @@ A successful save or removal means the camera replaced the message list.
 If the camera cannot read or replace that list, it returns HTTP 500 for a valid change.
 The response omits file paths and message contents. Refresh the list before retrying after a lost connection.
 If the list is unreadable, listing and playing saved messages also return HTTP 500.
+Android beta 24 sends each message creation request once. Only HTTP 201 confirms creation.
+A lost reply can mean the camera stored the message. Repeating a request can create a duplicate.
 
 | Request | Body | Answer |
 |---|---|---|

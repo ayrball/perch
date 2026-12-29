@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -109,6 +110,14 @@ private fun <T : Any> rememberSteady(link: CameraLink, send: suspend (T) -> Unit
     return channel
 }
 
+internal enum class LiveSheet { Say, More }
+
+internal fun retainedLiveSheet(open: LiveSheet?, state: LinkState): LiveSheet? = when (state) {
+    is LinkState.Online -> open.takeIf { state.status.access == "owner" }
+    LinkState.Unreachable, LinkState.Connecting -> open.takeIf { it == LiveSheet.Say }
+    LinkState.SignedOut -> null
+}
+
 /** One camera with everything that can be done from here. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -121,9 +130,11 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
     val owner = status?.access == "owner"
     val sound = if (owner) rememberLiveSound(link) else remember { LiveSound() }
     var message by remember(link) { mutableStateOf<String?>(null) }
-    var sheet by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(owner) { if (!owner) sheet = null }
-    var showBoxes by rememberSaveable { mutableStateOf(false) }
+    // Only online owner buttons open a sheet. Never restore it for a new pairing.
+    var sheet by remember(link) { mutableStateOf<LiveSheet?>(null) }
+    val visibleSheet = retainedLiveSheet(sheet, state)
+    if (sheet != visibleSheet) SideEffect { sheet = null }
+    var showBoxes by rememberSaveable(link) { mutableStateOf(false) }
     val light = rememberAsked<Boolean>(link)
     val zoom = rememberAsked<Float>(link)
 
@@ -226,8 +237,8 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
                 } else microphone.launch(Manifest.permission.RECORD_AUDIO)
             }
         },
-        { RoundButton(Icons.AutoMirrored.Outlined.Message, "Say", enabled = status != null) { sheet = "say" } },
-        { RoundButton(Icons.Outlined.Tune, "More", enabled = status != null) { sheet = "more" } }
+        { RoundButton(Icons.AutoMirrored.Outlined.Message, "Say", enabled = status != null) { sheet = LiveSheet.Say } },
+        { RoundButton(Icons.Outlined.Tune, "More", enabled = status != null) { sheet = LiveSheet.More } }
     )
 
     if (landscape || pip) {
@@ -251,15 +262,16 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
         ) { buttons.forEach { it() } }
     }
 
-    if (owner && !pip && sheet != null) ModalBottomSheet(
+    if (!pip && visibleSheet != null) ModalBottomSheet(
         onDismissRequest = { sheet = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Color(0xFF181A19), contentColor = palette.ink
     ) {
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
-            if (sheet == "say") {
+            if (visibleSheet == LiveSheet.Say) {
                 Text("Say something", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                if (!owner) Note("Camera offline. Wait for it to reconnect before sending or saving.", Modifier.padding(horizontal = 16.dp))
                 MessagesPanel(link)
-            } else if (status != null) {
+            } else if (owner && status != null) {
                 MorePanel(link, status, showBoxes, { showBoxes = it }, zoom.shown(status.zoom), setZoom, ::attempt, { sheet = null; onSettings() })
                 message?.let { Note(it, Modifier.padding(16.dp), danger = true) }
             }

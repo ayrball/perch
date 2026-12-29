@@ -18,10 +18,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody
+import okio.BufferedSink
 import org.webrtc.PeerConnection
 import java.io.IOException
 import java.io.OutputStream
@@ -268,12 +271,32 @@ class CameraClient(
         rows(request(currentHost(), "GET", "/api/messages")).mapNotNull(SavedMessage::fromMap)
 
     suspend fun addTextMessage(text: String) {
-        request(currentHost(), "POST", "/api/messages", MiniJson.stringify(mapOf("text" to text)))
+        addMessage(MiniJson.stringify(mapOf("text" to text)))
     }
 
     suspend fun addVoiceMessage(name: String, audio: ByteArray, seconds: Int) {
         val body = mapOf("name" to name, "seconds" to seconds, "audio" to java.util.Base64.getEncoder().encodeToString(audio))
-        request(currentHost(), "POST", "/api/messages", MiniJson.stringify(body))
+        addMessage(MiniJson.stringify(body))
+    }
+
+    private suspend fun addMessage(json: String) {
+        val host = currentHost()
+        val auth = authorization(host)
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        val body = object : RequestBody() {
+            override fun contentType() = "application/json".toMediaType()
+            override fun contentLength() = bytes.size.toLong()
+            // A 503 with Retry-After: 0 can trigger a follow-up even with connection retries off.
+            override fun isOneShot() = true
+            override fun writeTo(sink: BufferedSink) {
+                sink.write(bytes)
+            }
+        }
+        val request = getBuilder(host, "/api/messages").header("Authorization", auth).post(body).build()
+        executeCancellable(reads(host), request) { result ->
+            failOnError(result, host)
+            if (result.code != 201) throw IOException("Message creation was not confirmed")
+        }
     }
 
     suspend fun removeMessage(id: String) { request(currentHost(), "DELETE", "/api/messages/$id") }
