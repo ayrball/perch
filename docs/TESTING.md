@@ -339,3 +339,12 @@ The unchanged test passed in both later full runs with the emulator stopped.
 Tests simulated Drive errors and failed writes, then checked the saved preferences on disk.
 They covered recovery with no new clips and account disconnection during a write failure.
 The tests did not use a live Drive account, a full physical disk or a physical phone.
+
+## 2.0.0-beta20 - Connection diagnostics
+
+Android passed 402 JVM tests and 104 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 4 hints.
+Local servers simulated a failed control request and a publishing error followed by a retry.
+The tests checked the HTTP response, publisher status and Android logs for synthetic private data.
+They also checked five connection failure messages and cancellation.
+This run did not use a physical phone or a remote media server.

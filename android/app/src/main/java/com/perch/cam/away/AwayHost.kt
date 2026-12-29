@@ -50,7 +50,7 @@ class AwayHost(context: Context, private val service: String, token: String, pri
     private val appContext = context.applicationContext
     // Nothing that arrives from outside may stop the camera.
     private val scope = CoroutineScope(
-        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> Log.w(tag, "Away", e) }
+        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, _ -> Log.w(tag, "Away host task failed") }
     )
     private val keys = AwayKeys(token)
     private val offers = OfferMemory<Reply>()
@@ -99,8 +99,8 @@ class AwayHost(context: Context, private val service: String, token: String, pri
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                Log.d(tag, "Left the service: ${e.message}")
+            } catch (_: Exception) {
+                Log.d(tag, "Left the service")
             } finally {
                 _connected.value = false
                 socket.close()
@@ -141,8 +141,8 @@ class AwayHost(context: Context, private val service: String, token: String, pri
         } catch (e: CancellationException) {
             made?.close()
             throw e
-        } catch (e: Exception) {
-            Log.w(tag, "Could not answer a viewer: ${e.message}")
+        } catch (_: Exception) {
+            Log.w(tag, "Could not answer a viewer")
             made?.close()
         } finally {
             offers.change(sealed, reply, null)

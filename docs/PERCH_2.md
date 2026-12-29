@@ -1,8 +1,14 @@
-# Perch 2.0 beta 19
+# Perch 2.0 beta 20
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Connection privacy
+
+Install beta 20 on both phones. Perch omits camera IDs, request paths and raw errors from connection logs.
+The stream publisher reports failures without showing the remote server response.
+This change applies to new Perch logs. It cannot change earlier logs or logs from other software.
 
 ## Backup privacy
 
@@ -16,7 +22,7 @@ Camera and storage logs omit recording file names. This update cannot change ear
 
 ## Browse saved recordings
 
-Install beta 19 on the camera phone. Use your owner code on the Android viewer or the bundled web viewer.
+Install beta 20 on the camera phone. Use your owner code on the Android viewer or the bundled web viewer.
 For the web viewer, open the camera phone's local page on your trusted network.
 The browser holds a video in memory. Use the Android viewer for clips over 300 MiB.
 Updating the phone does not update a separately hosted viewer.

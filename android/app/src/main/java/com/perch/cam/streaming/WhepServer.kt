@@ -101,7 +101,7 @@ class WhepServer(
         val buffer = try {
             converter.convert(image, brighten)
         } catch (e: Exception) {
-            Log.w(tag, "Dropping frame: conversion failed", e)
+            Log.w(tag, "Dropping frame: conversion failed (${e.javaClass.simpleName})")
             return
         }
         push(VideoFrame(buffer, 0, now))

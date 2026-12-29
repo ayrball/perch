@@ -95,8 +95,8 @@ class ViewerAlertService : Service() {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, ongoing(), type)
-        } catch (e: Exception) {
-            Log.w(tag, "Could not stay connected in the background", e)
+        } catch (_: Exception) {
+            Log.w(tag, "Could not stay connected in the background")
             ResumeNotifier.notify(this, ResumeNotifier.Reason.ALERTS_BLOCKED)
             stopSelf()
             return START_NOT_STICKY
@@ -176,7 +176,7 @@ class ViewerAlertService : Service() {
                     return@coroutineScope
                 }
                 outdatedNow = e is CameraHttpException && e.status == 404
-                Log.d(tag, "Lost ${id.take(8)}: ${e.message}")
+                Log.d(tag, "Lost camera alert connection")
             }
             connected.remove(id)
             if (outdatedNow) outdated.add(id) else outdated.remove(id)
@@ -277,8 +277,8 @@ class ViewerAlertService : Service() {
             if (!isWanted(s.role, s.viewerAlerts) || CameraStore.get(context).cameras.value.isEmpty()) return
             try {
                 ContextCompat.startForegroundService(context, Intent(context, ViewerAlertService::class.java))
-            } catch (e: Exception) {
-                Log.w("Perch:ViewerAlerts", "Android did not allow the start", e)
+            } catch (_: Exception) {
+                Log.w("Perch:ViewerAlerts", "Android did not allow the start")
             }
         }
     }

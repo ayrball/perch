@@ -81,10 +81,10 @@ class ControlServer(
                 isDaemon = true
                 start()
             }
-            Log.i(tag, "Control API listening on port $port")
+            Log.i(tag, "Control API listening")
             true
-        } catch (e: IOException) {
-            Log.e(tag, "Could not start control API on port $port", e)
+        } catch (_: IOException) {
+            Log.e(tag, "Could not start control API")
             false
         }
     }
@@ -140,10 +140,10 @@ class ControlServer(
                         flush()
                     }
                 }
-            } catch (e: IOException) {
-                Log.d(tag, "Connection dropped: ${e.message}")
-            } catch (e: Exception) {
-                Log.e(tag, "Unexpected error handling request", e)
+            } catch (_: IOException) {
+                Log.d(tag, "Connection dropped")
+            } catch (_: Exception) {
+                Log.e(tag, "Unexpected error handling request")
             } finally {
                 if (!handedOver) runCatching { s.close() }
             }
@@ -190,7 +190,7 @@ class ControlServer(
         val request = try {
             readRequest(input, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(requestDeadlineMs))
         } catch (e: BadRequest) {
-            return http(e.status, """{"error":"${e.message}"}""")
+            return http(e.status, """{"error":"${e.publicMessage}"}""")
         }
 
         if (request.method == "OPTIONS") return preflight()
@@ -217,8 +217,8 @@ class ControlServer(
         val result = runBlocking {
             try {
                 api.handle(request)
-            } catch (e: Exception) {
-                Log.e(tag, "Handler failed for ${request.method} ${request.path}", e)
+            } catch (_: Exception) {
+                Log.e(tag, "Control API handler failed")
                 ControlApi.Response(500, """{"error":"Internal error"}""")
             }
         }
@@ -254,7 +254,7 @@ class ControlServer(
             authorization = authorization)
     }
 
-    private class BadRequest(val status: Int, message: String) : Exception(message)
+    private class BadRequest(val status: Int, val publicMessage: String) : Exception()
 
     private fun readRequest(input: InputStream, deadlineNs: Long): ControlApi.Request {
         val head = readHead(input, deadlineNs)

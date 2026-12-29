@@ -40,7 +40,7 @@ class LiveConnection(private val context: Context, private val client: CameraCli
                 throw e
             } catch (e: Exception) {
                 failures++
-                Log.d(tag, "Live video ended: ${e.message}")
+                Log.d(tag, "Live video ended")
                 onProblem(if (e is CameraHttpException && e.status == 503) "4 people are watching already" else "Connecting")
             }
             delay(minOf(1_000L shl (failures - 1).coerceIn(0, 4), 10_000L))

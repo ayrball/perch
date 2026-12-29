@@ -30,6 +30,10 @@ import org.webrtc.VideoFrame
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
 /**
  * One camera analysis stream. The monitor only protects ownership changes.
@@ -124,6 +128,39 @@ enum class StreamState { IDLE, CONNECTING, LIVE, RECONNECTING }
 
 data class StreamStatus(val state: StreamState = StreamState.IDLE, val detail: String? = null)
 
+internal enum class WebRtcFailure(val detail: String) {
+    PEER_CREATION_FAILED("Cannot create a WebRTC connection. Restart the camera app."),
+    MISSING_LOCAL_SDP("WebRTC has no local session description. Restart the camera app."),
+    PEER_FAILED("WebRTC connection failed. Check the network and media server."),
+    PEER_CLOSED("WebRTC connection closed. Check the media server."),
+    PEER_LOST("WebRTC connection lost. Check the network.")
+}
+
+internal class WebRtcSessionException(val failure: WebRtcFailure) : IOException(failure.detail)
+
+// Network and WebRTC messages can contain URLs, credentials or the server's answer.
+internal fun streamFailureDetail(error: Exception): String = when (error) {
+    is CancellationException -> throw error
+    is WebRtcSessionException -> error.failure.detail
+    is WhipClient.WhipException -> when (val code = error.statusCode) {
+        null -> "Check the stream URL. Use http:// or https://."
+        200, 201 -> "Empty WHIP answer. Check the media server."
+        401, 403 -> "HTTP $code. Check the stream credentials and publish permissions."
+        404 -> "HTTP 404. Check the WHIP URL."
+        else -> if (code in 100..599) {
+            "HTTP $code. Check the WHIP server."
+        } else {
+            "Invalid HTTP response. Check the WHIP server."
+        }
+    }
+    is UnknownHostException -> "Server name not found. Check the stream URL and network."
+    is SocketTimeoutException -> "Stream timed out. Check the network and server."
+    is ConnectException -> "Cannot connect. Check the server address and port."
+    is SSLException -> "Secure connection failed. Check the server certificate."
+    is IOException -> "Stream connection failed. Check the network and WHIP server."
+    else -> "Stream failed. Check the stream settings."
+}
+
 /**
  * Publishes the camera feed to a media server (MediaMTX) over WebRTC using WHIP.
  *
@@ -192,7 +229,7 @@ class WebRTCPublisher(
             val buffer = try {
                 converter.convert(image, brighten)
             } catch (e: Exception) {
-                Log.w(tag, "Dropping frame: conversion failed", e)
+                Log.w(tag, "Dropping frame: conversion failed (${e.javaClass.simpleName})")
                 return@withFrame
             }
             val frame = VideoFrame(buffer, 0, now)
@@ -210,15 +247,14 @@ class WebRTCPublisher(
             val startedAt = SystemClock.elapsedRealtime()
             val reason = try {
                 runSession(config, run)
-                "connection closed"
-            } catch (e: CancellationException) {
-                throw e
+                WebRtcFailure.PEER_CLOSED.detail
             } catch (e: Exception) {
-                Log.w(tag, "Stream session ended: ${e.message}")
-                e.message ?: e.javaClass.simpleName
+                val detail = streamFailureDetail(e)
+                Log.w(tag, "Stream session ended (${e.javaClass.simpleName}): $detail")
+                detail
             } catch (e: LinkageError) {
                 // The native WebRTC library failed to load: keep the app alive and retry slowly.
-                Log.e(tag, "WebRTC native library unavailable", e)
+                Log.e(tag, "WebRTC native library unavailable (${e.javaClass.simpleName})")
                 "WebRTC is unavailable on this device"
             }
 
@@ -233,7 +269,7 @@ class WebRTCPublisher(
 
     private suspend fun runSession(config: StreamConfig, run: Any) {
         val factory = PeerFactory.get(appContext)
-        val dropped = CompletableDeferred<String>()
+        val dropped = CompletableDeferred<WebRtcFailure>()
         val gathered = CompletableDeferred<Unit>()
         var peer: PeerConnection? = null
         // Timers started by native callbacks belong to this session, so they cannot outlive
@@ -251,9 +287,10 @@ class WebRTCPublisher(
                 when (state) {
                     PeerConnection.PeerConnectionState.CONNECTED ->
                         if (sessionScope.isActive) report(run, StreamStatus(StreamState.LIVE))
-                    PeerConnection.PeerConnectionState.FAILED,
+                    PeerConnection.PeerConnectionState.FAILED ->
+                        dropped.complete(WebRtcFailure.PEER_FAILED)
                     PeerConnection.PeerConnectionState.CLOSED ->
-                        dropped.complete("peer connection $state")
+                        dropped.complete(WebRtcFailure.PEER_CLOSED)
                     PeerConnection.PeerConnectionState.DISCONNECTED ->
                         // Often transient on Wi-Fi roaming; only give up if it does not recover.
                         sessionScope.launch {
@@ -261,7 +298,7 @@ class WebRTCPublisher(
                             if (!dropped.isCompleted &&
                                 peer?.connectionState() == PeerConnection.PeerConnectionState.DISCONNECTED
                             ) {
-                                dropped.complete("peer connection lost")
+                                dropped.complete(WebRtcFailure.PEER_LOST)
                             }
                         }
                     else -> Unit
@@ -283,7 +320,7 @@ class WebRTCPublisher(
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
             }
             val pc = factory.createPeerConnection(rtcConfig, observer)
-                ?: throw IOException("Could not create peer connection")
+                ?: throw WebRtcSessionException(WebRtcFailure.PEER_CREATION_FAILED)
             peer = pc
             pc.addTransceiver(
                 video,
@@ -295,7 +332,8 @@ class WebRTCPublisher(
             // Non-trickle: wait for the (LAN) candidates so the offer carries them all.
             withTimeoutOrNull(ICE_GATHER_TIMEOUT_MS) { gathered.await() }
 
-            val localSdp = pc.localDescription?.description ?: throw IOException("No local SDP")
+            val localSdp = pc.localDescription?.description
+                ?: throw WebRtcSessionException(WebRtcFailure.MISSING_LOCAL_SDP)
             val session = withContext(Dispatchers.IO) { whip.publish(config.whipUrl, localSdp, config.credential) }
             resourceUrl = session.resourceUrl
 
@@ -303,7 +341,7 @@ class WebRTCPublisher(
             applyEncoderLimits(pc, config)
 
             if (!currentCoroutineContext().isActive || !frames.publish(run, source)) return
-            throw IOException(dropped.await())
+            throw WebRtcSessionException(dropped.await())
         } finally {
             val delivery = frames.detach(source)
             sessionScope.cancel()
