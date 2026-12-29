@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.BufferedReader
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -21,6 +22,86 @@ class EventStreamsTest {
     fun close() {
         streams.closeAll()
         server.close()
+    }
+
+    // Hold the header write so all 100 queue slots are available. Delay close independently.
+    private class BlockedSocket : Socket() {
+        val writing = CountDownLatch(1)
+        val closing = CountDownLatch(1)
+        val allowClose = CountDownLatch(1)
+        private val closed = CountDownLatch(1)
+        lateinit var writer: Thread
+        var bytesWritten = 0
+
+        override fun getOutputStream() = object : OutputStream() {
+            override fun write(b: Int) {
+                writer = Thread.currentThread()
+                writing.countDown()
+                closed.await(10, TimeUnit.SECONDS)
+                bytesWritten++
+            }
+        }
+
+        override fun close() {
+            closing.countDown()
+            allowClose.await(10, TimeUnit.SECONDS)
+            super.close()
+            closed.countDown()
+        }
+    }
+
+    @Test(timeout = 20_000)
+    fun aFullQueueKeepsItsSlotUntilTheNextEvent() {
+        val socket = BlockedSocket()
+        val slow = streams.prepare(socket, "slow")
+        try {
+            slow.open(byteArrayOf(1))
+            assertTrue(socket.writing.await(5, TimeUnit.SECONDS))
+            repeat(100) { streams.send(it.toString()) }
+            assertEquals((0 until 100).map { it.toString() }, slow.waiting.toList())
+            assertEquals(1, streams.count)
+            assertEquals(1L, socket.closing.count)
+
+            streams.send("100")
+            assertEquals(0, streams.count)
+            assertTrue(socket.closing.await(5, TimeUnit.SECONDS))
+            // Revocation and shutdown still see the socket until close finishes.
+            assertEquals(listOf(slow), streams.cancelUnauthorized { it != "slow" })
+            assertEquals(listOf(slow), streams.cancelAll())
+        } finally {
+            socket.allowClose.countDown()
+        }
+        socket.writer.join(5_000)
+        assertTrue("Writer did not exit", !socket.writer.isAlive)
+        assertEquals(1, socket.bytesWritten)
+    }
+
+    @Test(timeout = 20_000)
+    fun overflowAllowsReplacementWhileCloseBlocksAndKeepsTheOldestHealthyViewer() {
+        val healthy = viewer()
+        val socket = BlockedSocket()
+        try {
+            streams.prepare(socket, "slow").open(byteArrayOf(1))
+            assertTrue(socket.writing.await(5, TimeUnit.SECONDS))
+            repeat(100) {
+                streams.send(it.toString())
+                assertEquals(it.toString(), healthy.nextData())
+            }
+            val sender = thread(isDaemon = true) { streams.send("overflow") }
+            assertTrue(socket.closing.await(5, TimeUnit.SECONDS))
+            sender.join(5_000)
+            assertTrue("Send waited for close", !sender.isAlive)
+            assertEquals("overflow", healthy.nextData())
+            assertEquals(1, streams.count)
+
+            val replacement = viewer()
+            streams.send("next")
+            assertEquals("next", healthy.nextData())
+            assertEquals("next", replacement.nextData())
+            assertEquals(2, streams.count)
+        } finally {
+            socket.allowClose.countDown()
+        }
     }
 
     /** A viewer that is connected and has read the first line. */

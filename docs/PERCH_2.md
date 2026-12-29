@@ -1,10 +1,15 @@
-# Perch 2.0 beta 29
+# Perch 2.0 beta 30
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
 
 ## Alert connection recovery
+
+Each viewer can have 100 alerts waiting on the camera.
+If another alert arrives while that queue is full, the camera closes only that stream.
+The Android viewer reconnects and checks recent history. It groups missed alerts into one notification.
+Other viewers keep receiving alerts.
 
 The viewer checks for missed alerts as soon as the camera accepts a connection.
 After a disconnect, the viewer waits for a heartbeat or a valid event before clearing the offline warning.

@@ -1,6 +1,7 @@
 package com.perch.cam.control
 
-import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import java.io.IOException
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
@@ -81,8 +82,13 @@ class EventStreams(private val maxClients: Int = 8, private val heartbeatMs: Lon
         registered.filterNot { isAuthorized(it.authorization) }.onEach { it.cancel() }
     }
 
-    fun send(json: String) = clients.forEach {
-        if (!it.waiting.offer(json)) Log.w("Perch:EventStreams", "A viewer does not keep up")
+    fun send(json: String) {
+        // Cancel before another sender can queue an event past a gap in the viewer's cursor.
+        val overflow = synchronized(registered) {
+            clients.filterNot { it.waiting.offer(json) }.onEach { it.cancel() }
+        }
+        // A blocked writer needs its socket closed, but close itself can also block.
+        overflow.forEach { client -> Dispatchers.IO.asExecutor().execute { client.close() } }
     }
 
     internal fun cancelAll(): List<Client> = synchronized(registered) {

@@ -431,3 +431,12 @@ Local test servers checked empty connections, invalid events, repeated blank lin
 The viewer confirmed recovery only after a heartbeat or successful event handling.
 Unit tests used shorter timers to check the warning delay, cancellation and disconnect.
 We did not time a real notification on a physical phone.
+
+### Beta 30 stalled alert viewers
+
+Android passed 484 JVM tests and 123 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+Tests held a socket write and close open. The queue accepted 100 pending events.
+The next event released that slot without delaying another viewer or its replacement.
+A loopback test on Android filled the socket buffer and queue, then verified disconnect and reconnection.
+We did not test a physical phone or a mobile network.
