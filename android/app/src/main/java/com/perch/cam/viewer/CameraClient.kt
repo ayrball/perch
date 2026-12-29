@@ -34,6 +34,8 @@ import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -83,6 +85,22 @@ internal fun readVoiceResponse(body: ResponseBody): ByteArray =
 
 internal fun readSnapshotResponse(body: ResponseBody): ByteArray =
     readBoundedResponse(body, MAX_SNAPSHOT_BYTES, "snapshot")
+
+internal fun readMetadataResponse(body: ResponseBody, path: String): String {
+    val limit = when (path.substringBefore('?')) {
+        "/api/hello" -> 1_000L
+        "/api/status" -> 128L * 1024
+        "/api/recordings", "/api/events" -> 2L * 1024 * 1024
+        "/api/settings", "/api/family", "/api/messages" -> 256L * 1024
+        else -> error("Unknown metadata endpoint")
+    }
+    val bytes = readBoundedResponse(body, limit, "metadata")
+    return try {
+        Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+    } catch (_: CharacterCodingException) {
+        throw IOException("Unreadable answer")
+    }
+}
 
 private fun readBoundedResponse(body: ResponseBody, maxBytes: Long, kind: String): ByteArray {
     val expected = body.contentLength()
@@ -160,6 +178,12 @@ class CameraClient(
 
     private fun reads(host: String) = if (host == AWAY) awayReads else localReads
 
+    // Bound the whole call even when bytes arrive often enough to reset the read timeout.
+    private val localMetadata by lazy { localReads.newBuilder().callTimeout(12, TimeUnit.SECONDS).build() }
+    private val awayMetadata by lazy { awayReads.newBuilder().callTimeout(25, TimeUnit.SECONDS).build() }
+
+    private fun metadataClient(host: String) = if (host == AWAY) awayMetadata else localMetadata
+
     /** Null until an address has answered. */
     fun url(path: String): String? = host?.let { runCatching { address(it, path) }.getOrNull() }
 
@@ -190,7 +214,7 @@ class CameraClient(
     }
 
     private suspend fun statusFrom(host: String): StatusResponse {
-        val m = MiniJson.parseObject(readGet(host, "/api/status") { it.string() }) ?: throw IOException("Unreadable answer")
+        val m = MiniJson.parseObject(readMetadata(host, "/api/status")) ?: throw IOException("Unreadable answer")
         val status = CameraStatus.from(m, family = isFamily) ?: throw IOException("Unreadable answer")
         // After a router hands out addresses again, another camera can sit on this one's address.
         if (status.cameraId != camera().id) throw IOException("A different camera answered")
@@ -238,8 +262,8 @@ class CameraClient(
         val challenge = AwayKeys.newChallenge()
         val path = "/api/hello?challenge=$challenge${FamilyCode.selector(token)}"
         val request = getBuilder(host, path).build()
-        val answer = executeCancellable(reads(host), request) { result ->
-            if (result.code == 200) result.body?.byteStream()?.readNBytesCompat(1_000).orEmpty() else ""
+        val answer = executeCancellable(metadataClient(host), request) { result ->
+            if (result.code == 200) result.body?.let { readMetadataResponse(it, path) }.orEmpty() else ""
         }
         val m = MiniJson.parseObject(answer)
         val proof = m?.get("proof") as? String
@@ -248,24 +272,13 @@ class CameraClient(
         if (!AwayKeys(token).isProof(proof, challenge)) throw CameraHttpException(401)
     }
 
-    private fun java.io.InputStream.readNBytesCompat(limit: Int): String {
-        val buffer = ByteArray(limit)
-        var size = 0
-        while (size < limit) {
-            val n = read(buffer, size, limit - size)
-            if (n < 0) break
-            size += n
-        }
-        return String(buffer, 0, size, Charsets.UTF_8)
-    }
-
     private suspend fun currentHost(): String = host?.takeIf { it != AWAY || away?.port(camera()) != null } ?: run { status(); host ?: throw IOException("Camera not reachable") }
 
     suspend fun recordings(before: Long? = null): RecordingPage {
         require(before == null || before > 0)
         val cameraId = camera().id
         val path = "/api/recordings?limit=${RecordingPage.LIMIT}" + (before?.let { "&before=$it" } ?: "")
-        val body = readGet(currentHost(), path) { it.string() }
+        val body = readMetadata(currentHost(), path)
         return RecordingPage.parse(cameraId, body, before)
     }
 
@@ -275,7 +288,7 @@ class CameraClient(
         val all = LinkedHashMap<Long, CameraEvent>()
         var end = to
         for (page in 1..MAX_PAGES) {
-            val body = readGet(currentHost(), "/api/events?limit=$PAGE_SIZE&from=$from&to=$end") { it.string() }
+            val body = readMetadata(currentHost(), "/api/events?limit=$PAGE_SIZE&from=$from&to=$end")
             val rows = MiniJson.parseObject("{\"events\":$body}")?.get("events") as? List<*> ?: throw IOException("Unreadable answer")
             @Suppress("UNCHECKED_CAST")
             val events = rows.mapNotNull { (it as? Map<String, Any?>)?.let { m -> CameraEvent.from(id, m) } }
@@ -292,7 +305,7 @@ class CameraClient(
     data class Family(val codes: List<Grant>, val history: List<String>)
 
     suspend fun family(): Family {
-        val map = MiniJson.parseObject(request(currentHost(), "GET", "/api/family")) ?: throw IOException("Invalid family data")
+        val map = MiniJson.parseObject(readMetadata(currentHost(), "/api/family")) ?: throw IOException("Invalid family data")
         val grants = (map["codes"] as? List<*>).orEmpty().mapNotNull { item ->
             val row = item as? Map<*, *> ?: return@mapNotNull null
             val id = row["id"] as? String ?: return@mapNotNull null
@@ -307,7 +320,7 @@ class CameraClient(
         request(currentHost(), "DELETE", "/api/family/$id")
     }
 
-    suspend fun settings(): RemoteSettings = parseSettings(request(currentHost(), "GET", "/api/settings"))
+    suspend fun settings(): RemoteSettings = parseSettings(readMetadata(currentHost(), "/api/settings"))
 
     /** [change] comes from [RemoteSettings.difference]. */
     suspend fun changeSettings(change: Map<String, Any?>): RemoteSettings =
@@ -317,7 +330,7 @@ class CameraClient(
         MiniJson.parseObject(json)?.let(RemoteSettings::fromJson) ?: throw IOException("Unreadable answer")
 
     suspend fun messages(): List<SavedMessage> =
-        rows(request(currentHost(), "GET", "/api/messages")).mapNotNull(SavedMessage::fromMap)
+        rows(readMetadata(currentHost(), "/api/messages")).mapNotNull(SavedMessage::fromMap)
 
     suspend fun addTextMessage(text: String) {
         addMessage(MiniJson.stringify(mapOf("text" to text)))
@@ -462,10 +475,18 @@ class CameraClient(
         throw IOException("Invalid camera address", e)
     }
 
-    private suspend fun <T> readGet(host: String, path: String, read: (ResponseBody) -> T): T {
+    private suspend fun readMetadata(host: String, path: String): String =
+        readGet(host, path, { readMetadataResponse(it, path) }, metadataClient(host))
+
+    private suspend fun <T> readGet(
+        host: String,
+        path: String,
+        read: (ResponseBody) -> T,
+        client: OkHttpClient = reads(host)
+    ): T {
         val auth = authorization(host)
         val request = getBuilder(host, path).header("Authorization", auth).build()
-        return executeCancellable(reads(host), request) { result ->
+        return executeCancellable(client, request) { result ->
             failOnError(result, host)
             read(result.body ?: throw IOException("Unreadable answer"))
         }

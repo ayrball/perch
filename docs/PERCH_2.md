@@ -1,8 +1,15 @@
-# Perch 2.0 beta 26
+# Perch 2.0 beta 27
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Recovery from slow responses
+
+The Android viewer limits how much data it reads for camera status, settings and lists.
+A stalled request now expires even if the camera keeps sending a few bytes.
+Each camera address gets its own deadline. Finding another address can take additional time.
+Live video, ongoing alert connections and clip downloads keep their existing time limits.
 
 ## Event photos
 

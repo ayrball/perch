@@ -404,3 +404,13 @@ A loopback server stalled one camera while another returned a photo.
 Two clients for the stalled camera shared a slot. The queued request succeeded after the timeout.
 A separate test checked that cancellation freed a global slot for a third camera.
 No physical phones, screen layout tests or real network measurements were involved.
+
+## 2.0.0-beta27 - Slow camera responses
+
+Android passed 473 JVM tests and 120 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+JVM tests checked byte limits, unknown lengths, incomplete replies and malformed UTF-8.
+An emulator server sent a status response one byte per second. The viewer timed out and recovered.
+A separate alert stream still delivered an event after the status deadline.
+The viewer rejected an oversized status before reading the payload.
+We did not directly test the 25-second tunnel deadline, real networks or physical phones.

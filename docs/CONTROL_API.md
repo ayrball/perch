@@ -34,6 +34,21 @@ Unless noted, bodies and responses are JSON. Every response carries `Access-Cont
 ### `GET /api/hello?challenge=<32 hex digits>`
 The only request without a token. The answer `{"cameraId": "…", "proof": "<64 hex digits>"}` shows that the camera knows the access code, without telling it: HMAC-SHA256 of the challenge with the hello key [below](#keys).
 
+### Android viewer response limits
+
+From beta 27 each request below has a 12-second local deadline or a 25-second tunnel deadline.
+The timer covers a single HTTP call, including the body. It excludes discovery and tunnel setup.
+Each page has its own limit. The viewer rejects invalid UTF-8 and incomplete responses.
+
+| GET endpoint | Maximum response size |
+|---|---|
+| `/api/hello` | 1,000 bytes |
+| `/api/status` | 128 KiB |
+| `/api/family`, `/api/settings`, `/api/messages` | 256 KiB |
+| `/api/events`, `/api/recordings` | 2 MiB per page |
+
+These deadlines do not apply to the ongoing alert stream, video, voice, photos or writes.
+
 ### `GET /api/status`
 ```json
 {
