@@ -458,3 +458,12 @@ An in-memory SQLite test saved 12 concurrent alerts with matching timestamps and
 Each row retained its own bytes. The existing picture stayed unchanged.
 Tests covered directory failure, interrupted writes, cancellation, rejected inserts and uncertain database results.
 We used synthetic picture bytes. We did not simulate a power cut or test a physical phone.
+
+### Beta 33 visitor audio and voice drafts
+
+Android passed 513 JVM tests and 132 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+Tests covered SQLite upgrades through version 5, legacy playback lookup, duplicate timestamps and replaced files.
+Fake recorders checked cancellation, settings changes, draft cleanup and stopping with a stalled interface.
+After the final platform check adjustment, all 8 migration and visitor file device tests passed again.
+Tests used synthetic data. We did not record microphone audio or test a physical phone.

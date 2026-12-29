@@ -197,7 +197,9 @@ class ServiceControlBackend(
     override fun play(message: SavedMessage) { scope.launch { greeter.speak(message) } }
 
     override fun visitorMessage(event: AlertEvent): File? =
-        event.takeIf { it.type == AlertType.MESSAGE }?.let { Greeter.visitorMessage(context, it.timestamp) }
+        event.takeIf { it.type == AlertType.MESSAGE }?.let {
+            Greeter.visitorMessage(context, it.timestamp, it.visitorFileName)
+        }
 
     override suspend fun openLive(offerSdp: String, away: Boolean): WhepAnswer =
         whep.open(offerSdp, if (away) awayServers("") else null)

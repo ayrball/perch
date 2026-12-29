@@ -165,6 +165,8 @@ Time spent handling an event does not count against the next line.
 
 ### `GET /api/events/{id}/audio`
 What the visitor said (`audio/mp4`), for an event of type `MESSAGE`.
+Clients continue to request audio by event ID. Private audio filenames stay on the camera.
+Only legacy rows without a filename use the old timestamp lookup.
 
 ### `GET /api/events/{id}/snapshot`
 The event's photo as `image/jpeg`, or `404`.

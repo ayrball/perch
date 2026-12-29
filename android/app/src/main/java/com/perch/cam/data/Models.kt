@@ -73,7 +73,9 @@ data class AlertEvent(
     val timestamp: Long = System.currentTimeMillis(),
     val snapshotPath: String? = null,
     val faceCount: Int = 0,
-    val confidence: Float = 0.0f
+    val confidence: Float = 0.0f,
+    /** Private visitor audio basename only. Never export it. */
+    @Transient val visitorFileName: String? = null
 ) {
     /** The same visit as an event before it, so not worth another notification. */
     val isOngoing: Boolean get() = description == ONGOING

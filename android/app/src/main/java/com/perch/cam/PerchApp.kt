@@ -30,6 +30,10 @@ class PerchApp : Application(), Configuration.Provider {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // Clean interrupted voice drafts off the main thread.
+        kotlin.concurrent.thread(name = "perch-draft-cleanup", isDaemon = true) {
+            com.perch.cam.voice.VisitorFiles.prepareCache(this)
+        }
         createNotificationChannels()
         ViewerAlertPrivacy.migrateLockedAlerts(ViewerAlertPrivacy.preferences(this)) {
             ViewerAlertPrivacy.clearAlerts(this)

@@ -1,8 +1,15 @@
-# Perch 2.0 beta 32
+# Perch 2.0 beta 33
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Visitor recordings
+
+The camera saves each new visitor message in its own private audio file.
+Changing the clock cannot make a new recording overwrite an earlier message.
+Perch upgrades the database to version 5 and keeps existing recordings at their original paths.
+Older builds cannot read version 5. Keep a backup before upgrading.
 
 ## Snapshot protection
 

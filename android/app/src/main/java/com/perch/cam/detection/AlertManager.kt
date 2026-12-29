@@ -16,6 +16,7 @@ import com.perch.cam.data.AlertEvent
 import com.perch.cam.data.AlertType
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.util.formatBytes
+import com.perch.cam.voice.VisitorFiles
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,16 +49,31 @@ class AlertManager(
     ) {
         private val mutex = Mutex()
 
-        suspend fun save(event: AlertEvent) = persist(event, null)
+        suspend fun save(event: AlertEvent) {
+            persist(event)
+        }
+
+        suspend fun saveVisitor(
+            at: Long, seconds: Int, reserved: VisitorFiles.Reserved, notifySaved: (AlertEvent) -> Unit
+        ) {
+            val event = AlertEvent(
+                type = AlertType.MESSAGE, title = "Message from a visitor", description = "$seconds seconds",
+                timestamp = at, visitorFileName = reserved.file.name
+            )
+            if (!persist(event, reserved::discard)) return
+            currentCoroutineContext().ensureActive()
+            notifySaved(event)
+        }
 
         suspend fun save(event: AlertEvent, snapshots: SnapshotStore, jpeg: ByteArray) {
             currentCoroutineContext().ensureActive()
             val file = snapshots.write(jpeg)
-            persist(event.copy(snapshotPath = file?.absolutePath), file)
+            persist(event.copy(snapshotPath = file?.absolutePath)) { file?.discardSnapshot() }
         }
 
         // Keep each insert and its synchronous announcement together in database ID order.
-        private suspend fun persist(event: AlertEvent, created: File?) {
+        private suspend fun persist(event: AlertEvent, cleanup: (() -> Unit)? = null): Boolean {
+            var saved = false
             var discard = true
             try {
                 mutex.withLock {
@@ -68,6 +84,7 @@ class AlertManager(
                         insert(event).also { discard = it <= 0 }
                     }) { id ->
                         if (id != null) {
+                            saved = true
                             try {
                                 onSaved?.invoke(event.copy(id = id))
                             } catch (e: CancellationException) {
@@ -79,8 +96,9 @@ class AlertManager(
                     }
                 }
             } finally {
-                if (discard) created?.discardSnapshot()
+                if (discard) cleanup?.invoke()
             }
+            return saved
         }
     }
 
@@ -177,8 +195,12 @@ class AlertManager(
 
     fun onGreeted(said: String) = report(AlertType.GREETING, "Greeting played", said, System.currentTimeMillis())
 
-    fun onVisitorMessage(at: Long, seconds: Int) =
-        report(AlertType.MESSAGE, "Message from a visitor", "$seconds seconds", at, silent = false)
+    // The recording coroutine already runs on IO. Enter persistence without a dispatch gap.
+    internal suspend fun onVisitorMessage(at: Long, seconds: Int, reserved: VisitorFiles.Reserved) {
+        saver.saveVisitor(at, seconds, reserved) { event ->
+            sendNotification(ID_MESSAGE, event.title, event.description, null, alwaysNotify = false)
+        }
+    }
 
     private fun report(type: AlertType, title: String, text: String, at: Long, silent: Boolean = true) {
         coroutineScope.launch {

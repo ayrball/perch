@@ -348,6 +348,18 @@ class ControlApiTest {
     }
 
     @Test
+    fun privateVisitorFileNamesStayOutOfHistoryAndLiveAlerts() {
+        val name = "visitor_12345678-1234-4abc-8def-123456789abc.m4a"
+        val event = backend.eventList.single().copy(type = AlertType.MESSAGE, visitorFileName = name)
+        backend.eventList = listOf(event)
+        for (json in listOf(call("GET", "/api/events").body, MiniJson.stringify(event.toJsonMap()))) {
+            assertTrue(json.contains("MESSAGE"))
+            assertFalse(json.contains(name))
+            assertFalse(json.contains("visitorFileName"))
+        }
+    }
+
+    @Test
     fun aVisitorsMessageIsPlayedByItsEvent() {
         assertEquals(404, call("GET", "/api/events/7/audio").status)
         backend.visitorAudio = File.createTempFile("visitor", ".m4a").apply { deleteOnExit() }

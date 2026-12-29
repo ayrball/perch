@@ -44,12 +44,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.perch.cam.util.PermissionHelper
 import com.perch.cam.viewer.CameraHttpException
 import com.perch.cam.viewer.CameraLink
 import com.perch.cam.viewer.viewerErrorMessage
 import com.perch.cam.voice.MessageStore
 import com.perch.cam.voice.SavedMessage
+import com.perch.cam.voice.VisitorFiles
 import com.perch.cam.voice.VoiceRecorder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -58,7 +62,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okio.ByteString
 import okio.ByteString.Companion.encodeUtf8
-import java.io.File
 import java.io.IOException
 
 internal fun messageChangeError(e: Exception): String =
@@ -208,13 +211,13 @@ private fun ColumnScope.LinkedMessagesPanel(link: CameraLink) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val player = rememberVoicePlayer()
-    val recorder = remember { VoiceRecorder(context) }
-    val file = remember { File(context.cacheDir, "voice_new.m4a") }
+    val capture = remember { DraftCapture(VoiceRecorder(context)) { VisitorFiles.reserveCache(context) } }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val messages = remember(link, player) { MessageListState(player, link.client::messages) }
     var text by rememberSaveable { mutableStateOf("") }
     var note by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
-    var recording by remember { mutableStateOf(false) }
+    val recording = capture.recording
     var seconds by remember { mutableIntStateOf(0) }
     var voice by remember { mutableStateOf<VoiceDraft?>(null) }
     var removing by remember { mutableStateOf<SavedMessage?>(null) }
@@ -239,7 +242,7 @@ private fun ColumnScope.LinkedMessagesPanel(link: CameraLink) {
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                messages.playIfAllowed(key, recording, load)
+                messages.playIfAllowed(key, capture.recording, load)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -274,47 +277,31 @@ private fun ColumnScope.LinkedMessagesPanel(link: CameraLink) {
 
     WhileVisible(link) { messages.watch() }
 
-    fun stopRecording() {
-        if (!recording) return
-        val length = recorder.seconds
-        recording = false
-        try {
-            if (recorder.stop() && length >= 1) voice = VoiceDraft(file.readBytes(), length)
-            else { failed = true; note = "That was too short. Record for at least 1 second." }
-        } catch (e: IOException) {
-            failed = true
-            note = "Could not read the recording. Record it again."
-        } finally {
-            file.delete()
-        }
-    }
-
     fun startRecording() {
-        if (recording || voice != null) return
+        if (capture.recording || voice != null || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
         player.stop()
         note = null
-        recording = recorder.start(file)
-        if (!recording) { failed = true; note = "The microphone is in use by another app." }
+        seconds = 0
+        capture.start(scope, onSeconds = { seconds = it }, onDraft = { voice = it }) {
+            failed = true
+            note = it
+        }
     }
     val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) startRecording() else { failed = true; note = "Allow the microphone for Perch in Android's settings to record your voice." }
     }
-    // Leaving the screen, also for a moment, ends a recording.
-    WhileVisible(recording) {
-        try {
-            while (recording) {
-                seconds = recorder.seconds
-                if (seconds >= MessageStore.MAX_SECONDS) stopRecording()
-                delay(200)
-            }
-        } finally {
-            if (recording) { recorder.stop(); recording = false }
+    // Observe STOP even if the app leaves before the next recomposition.
+    DisposableEffect(lifecycle, capture) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) capture.cancel()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            capture.cancel()
         }
     }
-    DisposableEffect(recorder) {
-        onDispose { voice?.dispose(); recorder.stop(); file.delete() }
-    }
-
+    DisposableEffect(capture) { onDispose { voice?.dispose() } }
     val say: () -> Unit = {
         val words = text.trim()
         if (words.isNotEmpty()) run("${link.name} says it now.") { link.client.say(words); text = "" }
@@ -341,7 +328,7 @@ private fun ColumnScope.LinkedMessagesPanel(link: CameraLink) {
     }
     QuietButton(recordingLabel, Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp), danger = recording) {
         if (voice != null) { player.stop(); voice?.reopen() }
-        else if (recording) stopRecording()
+        else if (recording) capture.stop()
         else if (PermissionHelper.hasAudioPermission(context)) startRecording()
         else microphone.launch(Manifest.permission.RECORD_AUDIO)
     }

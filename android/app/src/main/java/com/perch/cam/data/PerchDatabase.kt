@@ -235,7 +235,7 @@ internal class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : Reco
     override fun getTotalStorageUsed(): Flow<Long?> = _usedBytes.asStateFlow()
 }
 
-private class NativeAlertDao(private val dbHelper: SQLiteOpenHelper) : AlertDao {
+internal class NativeAlertDao(private val dbHelper: SQLiteOpenHelper) : AlertDao {
 
     private val _alertsFlow = MutableStateFlow<List<AlertEvent>>(emptyList())
 
@@ -275,7 +275,8 @@ private class NativeAlertDao(private val dbHelper: SQLiteOpenHelper) : AlertDao 
                         timestamp = c.getLong(c.getColumnIndexOrThrow("timestamp")),
                         snapshotPath = c.getString(c.getColumnIndexOrThrow("snapshotPath")),
                         faceCount = c.getInt(c.getColumnIndexOrThrow("faceCount")),
-                        confidence = c.getFloat(c.getColumnIndexOrThrow("confidence"))
+                        confidence = c.getFloat(c.getColumnIndexOrThrow("confidence")),
+                        visitorFileName = c.getString(c.getColumnIndexOrThrow("visitorFileName"))
                     )
                 )
             }
@@ -298,6 +299,7 @@ private class NativeAlertDao(private val dbHelper: SQLiteOpenHelper) : AlertDao 
             put("snapshotPath", event.snapshotPath)
             put("faceCount", event.faceCount)
             put("confidence", event.confidence)
+            put("visitorFileName", event.visitorFileName)
         }
         val insertedId = dbHelper.writableDatabase
             .insertWithOnConflict("alert_events", null, values, SQLiteDatabase.CONFLICT_REPLACE)
