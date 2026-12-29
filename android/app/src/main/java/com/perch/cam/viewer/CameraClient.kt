@@ -372,9 +372,14 @@ class CameraClient(
 
     /**
      * Waits for new events and hands over each one. Returns or throws when the connection ends.
-     * [onOpen] runs when the camera has accepted it.
+     * [onOpen] starts catch-up on headers. [onHealthy] runs once, after the first
+     * heartbeat or successfully handled event. Headers alone can precede immediate EOF.
      */
-    suspend fun watchEvents(onOpen: suspend (Long) -> Unit, onEvent: suspend (CameraEvent) -> Unit) = withContext(Dispatchers.IO) {
+    suspend fun watchEvents(
+        onOpen: suspend (Long) -> Unit,
+        onEvent: suspend (CameraEvent) -> Unit,
+        onHealthy: suspend () -> Unit = {}
+    ) = withContext(Dispatchers.IO) {
         val response = statusResponse()
         if (response.status.access == "live") throw CameraHttpException(403)
         val target = currentHost()
@@ -392,12 +397,29 @@ class CameraClient(
                 }
                 onOpen(response.timestamp ?: System.currentTimeMillis())
                 val reader = EventLineReader(result.body?.source() ?: throw IOException(), call::cancel)
+                var healthy = false
+                var ignoredLines = 0
                 while (true) {
                     ensureActive()
                     val line = reader.readLine() ?: break
                     ensureActive()
-                    if (!line.startsWith("data: ")) continue
-                    MiniJson.parseObject(line.removePrefix("data: "))?.let { CameraEvent.from(camera().id, it) }?.let { onEvent(it.forViewer(isFamily)) }
+                    if (line != ":") {
+                        val event = if (line.startsWith("data: ")) {
+                            MiniJson.parseObject(line.removePrefix("data: "))?.let { CameraEvent.from(camera().id, it) }
+                        } else null
+                        // Junk lines can keep the per-line read deadline from expiring forever.
+                        if (event == null) {
+                            if (++ignoredLines > 4) throw IOException()
+                            continue
+                        }
+                        onEvent(event.forViewer(isFamily))
+                    }
+                    ignoredLines = 0
+                    if (!healthy) {
+                        ensureActive()
+                        onHealthy()
+                        healthy = true
+                    }
                 }
             }
         } catch (e: CameraHttpException) {

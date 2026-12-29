@@ -29,6 +29,7 @@ import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.PhoneRole
 import com.perch.cam.data.ViewerAlerts
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,6 +44,25 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
+
+/** The warning waits only for the stream that finished catch-up before its deadline. */
+internal class AlertWarningGrace(private val graceMs: Long = 60_000L) {
+    private val waiting = AtomicReference<CompletableDeferred<Unit>?>(null)
+
+    fun afterCatchUp() {
+        waiting.set(CompletableDeferred())
+    }
+
+    fun finishAttempt() {
+        waiting.getAndSet(null)?.complete(Unit)
+    }
+
+    suspend fun awaitCurrentAttempt() {
+        val attempt = waiting.get() ?: return
+        withTimeoutOrNull(graceMs) { attempt.await() }
+    }
+}
 
 /**
  * Tells this phone about people and motion at the paired cameras. It keeps one quiet connection
@@ -126,6 +146,7 @@ class ViewerAlertService : Service() {
     private suspend fun watchCamera(id: String, client: CameraClient, name: () -> String): Unit = coroutineScope {
         val manager = getSystemService(NotificationManager::class.java)
         var warning: Job? = null
+        val grace = AlertWarningGrace()
         val tunnels = ViewerTunnels.get(this@ViewerAlertService)
         val networks = tunnels.networks
         val cameraBack = tunnels.cameraBack.filter { it == id }.map { Unit }
@@ -135,6 +156,10 @@ class ViewerAlertService : Service() {
             choice = { preferences.settingsFlow.value.viewerAlerts },
             notify = { event, more, whenMs -> show(client, name(), event, more, whenMs) }
         )
+        fun markConnected() {
+            outdated.remove(id)
+            if (connected.add(id)) showState()
+        }
         var failures = 0
         while (true) {
             val expected = client.prepareAlertRoute(networks)
@@ -143,17 +168,22 @@ class ViewerAlertService : Service() {
                 networks.watch(expected) {
                     client.watchEvents(
                         onOpen = { cameraNow ->
-                            // An open socket alone cannot deliver alerts while history keeps failing.
                             delivery.catchUp(cameraNow, client::events)
+                            // A quiet camera waits 50 seconds before its first heartbeat.
+                            // Only the initial connection can show as connected on headers.
+                            currentCoroutineContext().ensureActive()
+                            grace.afterCatchUp()
+                            if (warning == null && failures == 0) markConnected()
+                        },
+                        onHealthy = {
                             val pending = warning
                             warning = null // A network change can cancel the join below.
                             pending?.cancel()
+                            grace.finishAttempt()
                             pending?.join()
                             manager.cancel(id, OFFLINE_ID)
                             failures = 0
-                            connected.add(id)
-                            outdated.remove(id)
-                            showState()
+                            markConnected()
                         },
                         onEvent = { event ->
                             // The phone may fall asleep again right after the message arrived.
@@ -175,12 +205,15 @@ class ViewerAlertService : Service() {
                 }
                 outdatedNow = e is CameraHttpException && e.status == 404
                 Log.d(tag, "Lost camera alert connection")
+            } finally {
+                grace.finishAttempt()
             }
             connected.remove(id)
             if (outdatedNow) outdated.add(id) else outdated.remove(id)
             showState()
             if (warning == null) warning = launch {
                 delay(120_000)
+                grace.awaitCurrentAttempt()
                 val coroutine = currentCoroutineContext()
                 ViewerAlertPrivacy.post(viewerPrefs) { locked ->
                     coroutine.ensureActive()

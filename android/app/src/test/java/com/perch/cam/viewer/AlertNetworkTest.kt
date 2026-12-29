@@ -7,6 +7,7 @@ import com.perch.cam.data.AlertEvent
 import com.perch.cam.data.AlertType
 import com.perch.cam.data.ViewerAlerts
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
@@ -100,6 +101,102 @@ class AlertNetworkTest {
             network.watch(network.generation) { throw IOException("offline") }
         }.exceptionOrNull()
         assertEquals("offline", failure?.message)
+    }
+
+    @Test fun warningWaitsOnlyForTheAttemptActiveAtItsDeadline() = runBlocking {
+        val grace = AlertWarningGrace(graceMs = 2_000)
+        withTimeout(500) {
+            grace.awaitCurrentAttempt() // No completed catch-up yet.
+            grace.afterCatchUp()
+            val warning = launch(start = CoroutineStart.UNDISPATCHED) { grace.awaitCurrentAttempt() }
+            assertTrue(warning.isActive)
+            grace.finishAttempt() // EOF or network change.
+            grace.afterCatchUp() // A new connection cannot extend this warning.
+            warning.join()
+            assertFalse(warning.isCancelled)
+            grace.finishAttempt()
+            grace.awaitCurrentAttempt()
+        }
+    }
+
+    @Test fun quietAttemptCannotDelayWarningIndefinitely() = runBlocking {
+        val grace = AlertWarningGrace(graceMs = 40)
+        grace.afterCatchUp()
+        val warning = launch(start = CoroutineStart.UNDISPATCHED) { grace.awaitCurrentAttempt() }
+        assertTrue(warning.isActive)
+        withTimeout(500) { warning.join() }
+        assertFalse(warning.isCancelled)
+        grace.finishAttempt()
+    }
+
+    @Test fun healthyAttemptCancelsTheWaitingWarning() = runBlocking {
+        val grace = AlertWarningGrace(graceMs = 2_000)
+        grace.afterCatchUp()
+        var posted = false
+        val warning = launch(start = CoroutineStart.UNDISPATCHED) {
+            grace.awaitCurrentAttempt()
+            posted = true
+        }
+        warning.cancel()
+        grace.finishAttempt()
+        withTimeout(500) { warning.join() }
+        assertFalse(posted)
+    }
+
+    @Test fun streamHealthRequiresAHeartbeatOrSuccessfulEventOnEachWatch() = runBlocking {
+        val event = """data: {"type":"MOTION","id":7,"timestamp":123456}""" + "\n\n"
+        val ignored = "\n: comment\ndata: {}\ndata: invalid\n"
+        val streams = listOf(
+            "", "", ignored, ":\r\n\r\n:\n\n$event", "$event:\n\n$event", event,
+            "$ignored:\n$ignored$event" + "\n".repeat(3), // The event includes one blank line.
+            "\n".repeat(5), "data: {}\n".repeat(5), ":\n$ignored\n$event"
+        )
+        ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 6_000
+            val peer = launch(Dispatchers.IO) {
+                for (stream in streams) {
+                    for (path in listOf("status", "events/stream")) {
+                        server.accept().use { socket ->
+                            socket.soTimeout = 6_000
+                            val input = socket.getInputStream().bufferedReader()
+                            assertTrue(input.readLine().startsWith("GET /api/$path "))
+                            while (!input.readLine().isNullOrEmpty()) { /* headers */ }
+                            val body = if (path == "status") """{"cameraId":"cam-1"}""" else stream
+                            val headers = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n"
+                            socket.getOutputStream().write((headers + body).toByteArray())
+                        }
+                    }
+                }
+            }
+            val client = CameraClient {
+                PairedCamera("cam-1", "Door", server.localPort, "test", listOf("127.0.0.1"))
+            }
+            suspend fun watch(expected: String, failDelivery: Boolean = false, expectError: Boolean = false) {
+                val calls = StringBuilder()
+                val failure = runCatching {
+                    client.watchEvents(
+                        onOpen = { calls.append("open") },
+                        onEvent = {
+                            calls.append(" event")
+                            if (failDelivery) throw IOException()
+                        },
+                        onHealthy = { calls.append(" healthy") }
+                    )
+                }.exceptionOrNull()
+                if (failDelivery || expectError) assertTrue(failure is IOException) else assertEquals(null, failure)
+                assertEquals(expected, calls.toString())
+            }
+            withTimeout(5_000) {
+                repeat(3) { watch("open") }
+                watch("open healthy event")
+                watch("open event healthy event")
+                watch("open event", failDelivery = true)
+                watch("open healthy event")
+                repeat(2) { watch("open", expectError = true) }
+                watch("open healthy", expectError = true)
+                peer.join()
+            }
+        }
     }
 
     @Test fun silentStatusDoesNotDelayNetworkChange() = checkSilentRequest("/api/status")

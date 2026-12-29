@@ -28,7 +28,7 @@ class AlertStreamInstrumentedTest {
             }
             fun data(id: Int) = """data: {"type":"MOTION","id":$id,"timestamp":123456,"title":"Private test"}"""
             val peer = launch(Dispatchers.IO) {
-                for (round in 1..4) {
+                for (round in 1..8) {
                     for (path in listOf("status", "events/stream")) {
                         server.accept().use { socket ->
                             socket.soTimeout = 10000
@@ -60,6 +60,10 @@ class AlertStreamInstrumentedTest {
                                         }
                                         output.write(reply.toByteArray())
                                     }
+                                    4 -> Unit // HTTP success with immediate EOF.
+                                    5 -> output.write("\n\ndata: {}\n\n".toByteArray())
+                                    8 -> output.write(("\n".repeat(5) + data(8) + "\n\n").toByteArray())
+                                    6 -> output.write((data(7) + "\n\n:\n\n").toByteArray())
                                     else -> output.write((":\r\n\r\n" + data(4) + "\r\n\r\n" + data(5) + "\n\n").toByteArray())
                                 }
                             }
@@ -69,14 +73,26 @@ class AlertStreamInstrumentedTest {
             }
             val ids = mutableListOf<Long>()
             withTimeout(9000) {
-                for (round in 1..4) {
+                for (round in 1..8) {
                     var opened = false
+                    val healthyAt = mutableListOf<Int>()
                     val failure = runCatching {
-                        client.watchEvents({ opened = true; assertEquals(123456L, it) }, { ids.add(it.id) })
+                        client.watchEvents(
+                            onOpen = { opened = true; assertEquals(123456L, it) },
+                            onEvent = { ids.add(it.id) },
+                            onHealthy = { healthyAt.add(ids.size) }
+                        )
                     }.exceptionOrNull()
                     assertEquals(round != 3, opened)
-                    if (round == 2 || round == 3) assertTrue(failure is IOException)
-                    if (round == 4) assertEquals(null, failure)
+                    if (round == 2 || round == 3 || round == 8) assertTrue(failure is IOException)
+                    if (round in 4..7) assertEquals(null, failure)
+                    // A heartbeat can confirm the stream before any event. Otherwise delivery must finish first.
+                    val expected = when (round) {
+                        1 -> listOf(0)
+                        6, 7 -> listOf(2)
+                        else -> emptyList()
+                    }
+                    assertEquals("round $round", expected, healthyAt)
                     if (failure != null) {
                         assertTrue(failure is IOException)
                         assertTrue(!failure.stackTraceToString().contains("Private test"))
@@ -84,7 +100,7 @@ class AlertStreamInstrumentedTest {
                 }
                 peer.join()
             }
-            assertEquals(listOf(1L, 4L, 5L), ids)
+            assertEquals(listOf(1L, 7L, 4L, 5L), ids)
         }
     }
 

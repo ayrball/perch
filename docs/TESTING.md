@@ -422,3 +422,12 @@ Lint reported 0 errors, 90 warnings and 5 hints.
 Loopback tests covered partial, oversized and compressed streams, then a healthy reconnect.
 A 1-second test deadline stopped trickling bytes and stayed inactive between line reads.
 We did not wait for the full 120-second deadline or test physical phones.
+
+### Beta 29 offline warning recovery
+
+Android passed 482 JVM tests and 122 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+Local test servers checked empty connections, invalid events, repeated blank lines and healthy reconnects.
+The viewer confirmed recovery only after a heartbeat or successful event handling.
+Unit tests used shorter timers to check the warning delay, cancellation and disconnect.
+We did not time a real notification on a physical phone.
