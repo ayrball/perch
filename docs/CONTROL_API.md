@@ -186,7 +186,11 @@ The clip as `video/mp4`. Supports `Range` (`206`, `416`).
 | `takeMessages` | Only works together with `greeting`: the visitor speaks after it |
 
 ### Stored messages: `/api/messages`
-What the camera phone can say. At most 30.
+The camera phone stores up to 30 messages.
+A successful save or removal means the camera replaced the message list.
+If the camera cannot read or replace that list, it returns HTTP 500 for a valid change.
+The response omits file paths and message contents. Refresh the list before retrying after a lost connection.
+If the list is unreadable, listing and playing saved messages also return HTTP 500.
 
 | Request | Body | Answer |
 |---|---|---|

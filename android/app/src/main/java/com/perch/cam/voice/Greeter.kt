@@ -82,7 +82,7 @@ class Greeter(
             val s = preferences.settingsFlow.value
             val local = options.read()
             if (!s.greetingEnabled || busy() || zones != local.zones || !local.canGreet(LocalTime.now().hour)) return@launch
-            val message = messages.find(s.greetingMessageId) ?: messages.all().firstOrNull() ?: return@launch
+            val message = messages.greeting(s.greetingMessageId) ?: return@launch
             if (!speak(message)) return@launch
             alerts.onGreeted(message.name)
             if (s.takeMessages && PermissionHelper.hasAudioPermission(context) && !busy()) takeMessage()

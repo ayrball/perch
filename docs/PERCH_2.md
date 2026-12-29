@@ -1,8 +1,20 @@
-# Perch 2.0 beta 21
+# Perch 2.0 beta 22
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Saved message recovery
+
+Install beta 22 on the camera phone. Perch now checks that it saved the message list before it confirms a change.
+If replacement fails, Perch keeps the previous list and the original voice recordings.
+If Perch cannot read the list, it refuses changes to protect existing messages.
+Automatic greetings stop while the list is unreadable.
+The camera settings can still show starter messages. They do not mean the old messages were erased.
+After a failed save, refresh the list before trying again. A final storage check can fail after the list changes.
+The next change checks for unfinished saves. Perch only removes an unfinished recording after verifying file ownership.
+The camera needs private storage that supports atomic file replacement.
+This update cannot restore messages that an earlier build already lost.
 
 ## Connection privacy
 
@@ -30,7 +42,7 @@ Camera and storage logs omit recording file names. This update cannot change ear
 
 ## Browse saved recordings
 
-Install beta 21 on the camera phone. Use your owner code on the Android viewer or the bundled web viewer.
+Install beta 22 on the camera phone. Use your owner code on the Android viewer or the bundled web viewer.
 For the web viewer, open the camera phone's local page on your trusted network.
 The browser holds a video in memory. Use the Android viewer for clips over 300 MiB.
 Updating the phone does not update a separately hosted viewer.

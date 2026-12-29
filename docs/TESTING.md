@@ -357,3 +357,12 @@ Tests checked local error guidance, unread HTTP error bodies and pairing refusal
 Message tests simulated a full list, overlapping saves and lost replies during list refresh.
 Alert tests checked cancellation, the fallback callback after a database failure and private details in logs.
 These tests did not use physical phones or verify notification display on a lock screen.
+
+## 2.0.0-beta22 - Saved message recovery
+
+Android passed 437 JVM tests and 108 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 4 hints.
+The emulator rejected hard links during development. The final build uses file moves.
+Tests simulated interrupted saves, damaged lists, invalid temporary files and replacement failures.
+They checked that unverified recordings remain untouched and that the API reports failed saves.
+We did not test a physical power cut or a real phone.

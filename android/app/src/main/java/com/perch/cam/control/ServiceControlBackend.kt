@@ -188,7 +188,7 @@ class ServiceControlBackend(
 
     override fun restartCamera() = cameraEngine.restart()
 
-    override fun messages(): List<SavedMessage> = messageStore.all()
+    override fun messages(): List<SavedMessage> = messageStore.checkedMessages()
     override fun addTextMessage(text: String): SavedMessage? = messageStore.addText(text)
     override fun addVoiceMessage(name: String, audio: ByteArray, seconds: Int) = messageStore.addVoice(name, audio, seconds)
     override fun removeMessage(id: String): Boolean = messageStore.remove(id)

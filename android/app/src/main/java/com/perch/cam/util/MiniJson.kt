@@ -14,9 +14,14 @@ object MiniJson {
     fun stringify(value: Any?): String = StringBuilder().also { write(it, value) }.toString()
 
     /** Parses a JSON object. Returns null when [text] is not a well-formed JSON object. */
-    fun parseObject(text: String): Map<String, Any?>? {
+    fun parseObject(text: String): Map<String, Any?>? = parse(text, strict = false)
+
+    /** For persisted data where accepting ambiguous input could lose information on rewrite. */
+    internal fun parseObjectStrict(text: String): Map<String, Any?>? = parse(text, strict = true)
+
+    private fun parse(text: String, strict: Boolean): Map<String, Any?>? {
         return try {
-            val parser = Parser(text)
+            val parser = Parser(text, strict)
             parser.skipWhitespace()
             val value = parser.readValue(0)
             parser.skipWhitespace()
@@ -85,12 +90,17 @@ object MiniJson {
 
     private class ParseException : Exception()
 
-    private class Parser(private val s: String) {
+    private val JSON_NUMBER = Regex("""-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?""")
+
+    private class Parser(private val s: String, private val strict: Boolean) {
         private var i = 0
         val atEnd: Boolean get() = i >= s.length
 
         fun skipWhitespace() {
-            while (i < s.length && s[i].isWhitespace()) i++
+            while (!atEnd && s[i].isWhitespace()) {
+                if (strict && s[i] !in " \t\r\n") throw ParseException()
+                i++
+            }
         }
 
         fun readValue(depth: Int): Any? {
@@ -123,6 +133,7 @@ object MiniJson {
                 skipWhitespace()
                 if (peek() != '"') throw ParseException()
                 val key = readString()
+                if (strict && key in map) throw ParseException()
                 skipWhitespace()
                 expect(':')
                 map[key] = readValue(depth + 1)
@@ -158,7 +169,10 @@ object MiniJson {
                 if (atEnd) throw ParseException()
                 val c = s[i++]
                 when (c) {
-                    '"' -> return sb.toString()
+                    '"' -> {
+                        if (strict && !Charsets.UTF_8.newEncoder().canEncode(sb)) throw ParseException()
+                        return sb.toString()
+                    }
                     '\\' -> {
                         if (atEnd) throw ParseException()
                         when (val e = s[i++]) {
@@ -170,14 +184,19 @@ object MiniJson {
                             'f' -> sb.append('\u000c')
                             'u' -> {
                                 if (i + 4 > s.length) throw ParseException()
-                                val code = s.substring(i, i + 4).toIntOrNull(16) ?: throw ParseException()
+                                val hex = s.substring(i, i + 4)
+                                if (strict && hex.any { it !in "0123456789abcdefABCDEF" }) throw ParseException()
+                                val code = hex.toIntOrNull(16) ?: throw ParseException()
                                 sb.append(code.toChar())
                                 i += 4
                             }
                             else -> throw ParseException()
                         }
                     }
-                    else -> sb.append(c)
+                    else -> {
+                        if (strict && c < ' ') throw ParseException()
+                        sb.append(c)
+                    }
                 }
             }
         }
@@ -187,6 +206,7 @@ object MiniJson {
             while (i < s.length && (s[i].isDigit() || s[i] in "+-.eE")) i++
             val token = s.substring(start, i)
             if (token.isEmpty()) throw ParseException()
+            if (strict && !JSON_NUMBER.matches(token)) throw ParseException()
             token.toLongOrNull()?.let { return it }
             return token.toDoubleOrNull() ?: throw ParseException()
         }
