@@ -12,8 +12,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -206,15 +204,13 @@ class ViewerAlertService : Service() {
     private suspend fun show(client: CameraClient, camera: String, event: CameraEvent, more: Int, whenMs: Long) {
         val picture = ViewerAlertPrivacy.fetchPicture(viewerPrefs, event.hasSnapshot) {
             withTimeoutOrNull(8_000) {
-                val bytes = try {
-                    client.snapshot(event.id)
+                try {
+                    client.snapshotBitmap(event.id, maxEdge = 960)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     null
                 }
-                ensureActive()
-                bytes?.let(::decode)
             }
         }
         val coroutine = currentCoroutineContext()
@@ -225,9 +221,6 @@ class ViewerAlertService : Service() {
             getSystemService(NotificationManager::class.java).notify(event.cameraId, ALERT_ID, notification)
         }
     }
-
-    private fun decode(jpeg: ByteArray): Bitmap? =
-        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = 2 })
 
     private fun showState() = getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, ongoing())
 

@@ -2,7 +2,6 @@ package com.perch.cam.ui
 
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -88,12 +87,10 @@ import com.perch.cam.viewer.Day
 import com.perch.cam.viewer.EventKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -307,6 +304,7 @@ private fun EventList(
     player: VoicePlayer, isToday: Boolean, onOpen: (List<CameraEvent>, CameraEvent) -> Unit
 ) {
     val names = links.associateBy { it.id }
+    val cache = remember(links, access, day) { SnapshotCache() }
     var filter by rememberSaveable { mutableStateOf<EventKind?>(null) }
     var hour by rememberSaveable { mutableStateOf<Int?>(null) }
     val timeline = remember(loaded, day, hour, filter) { Timeline(day, loaded?.events.orEmpty(), hour, filter) }
@@ -349,7 +347,7 @@ private fun EventList(
             Note(message, Modifier.padding(16.dp))
         }
         items(shown, key = { it.key }) { e ->
-            EventRow(e, names[e.cameraId], links.size > 1, player, access[e.cameraId] == "owner") { onOpen(shown, e) }
+            EventRow(e, names[e.cameraId], links.size > 1, player, access[e.cameraId] == "owner", cache) { onOpen(shown, e) }
         }
     }
 }
@@ -386,7 +384,10 @@ fun CameraEvent.label(): String = when (kind) {
 }
 
 @Composable
-private fun EventRow(event: CameraEvent, link: CameraLink?, showCamera: Boolean, player: VoicePlayer, owner: Boolean, onClick: () -> Unit) {
+private fun EventRow(
+    event: CameraEvent, link: CameraLink?, showCamera: Boolean, player: VoicePlayer,
+    owner: Boolean, cache: SnapshotCache, onClick: () -> Unit
+) {
     val context = LocalContext.current
     val system = event.kind == EventKind.SYSTEM && !event.hasSnapshot
     val scope = rememberCoroutineScope()
@@ -397,7 +398,9 @@ private fun EventRow(event: CameraEvent, link: CameraLink?, showCamera: Boolean,
         horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically
     ) {
         if (system) Box(Modifier.width(128.dp), contentAlignment = Alignment.Center) { Icon(event.icon(), null, Modifier.size(24.dp), tint = palette.muted) }
-        else Snapshot(event, link)
+        else key(cache, event.key, event.timestamp, event.hasSnapshot, link) {
+            Snapshot(event, link, cache)
+        }
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!system) Icon(event.icon(), null, Modifier.padding(end = 6.dp).size(18.dp), tint = if (strong) palette.accent else palette.muted)
@@ -423,17 +426,18 @@ private fun EventRow(event: CameraEvent, link: CameraLink?, showCamera: Boolean,
     }
 }
 
-private val snapshots = object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
+private class SnapshotCache : LruCache<String, Bitmap>(12 * 1024 * 1024) {
     override fun sizeOf(key: String, value: Bitmap) = value.byteCount
 }
 
 @Composable
-private fun Snapshot(event: CameraEvent, link: CameraLink?) {
-    val picture by produceState(snapshots.get(event.key), event.key) {
-        if (value != null || link == null || !event.hasSnapshot) return@produceState
+private fun Snapshot(event: CameraEvent, link: CameraLink?, cache: SnapshotCache) {
+    val cacheKey = "${event.key}/${event.timestamp}"
+    val cached = if (link != null && event.hasSnapshot) cache.get(cacheKey) else null
+    val picture by produceState<Bitmap?>(cached, cacheKey) {
+        if (link == null || !event.hasSnapshot || value != null) return@produceState
         value = try {
-            val bytes = link.client.snapshot(event.id)
-            withContext(Dispatchers.Default) { thumbnail(bytes) }?.also { snapshots.put(event.key, it) }
+            link.client.snapshotBitmap(event.id, maxEdge = 720)?.also { cache.put(cacheKey, it) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -443,12 +447,4 @@ private fun Snapshot(event: CameraEvent, link: CameraLink?) {
     Box(Modifier.size(128.dp, 72.dp).clip(RoundedCornerShape(12.dp)).background(palette.quiet)) {
         picture?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
     }
-}
-
-private fun thumbnail(jpeg: ByteArray): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
-    var sample = 1
-    while (bounds.outWidth / (sample * 2) >= 360) sample *= 2
-    return BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = sample })
 }

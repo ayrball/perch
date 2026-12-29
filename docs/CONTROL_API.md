@@ -144,6 +144,9 @@ What the visitor said (`audio/mp4`), for an event of type `MESSAGE`.
 
 ### `GET /api/events/{id}/snapshot`
 The event's photo as `image/jpeg`, or `404`.
+The Android beta 26 viewer accepts JPEG snapshots up to 2 MiB.
+It rejects photos above 16 million pixels or 8192 pixels on either side.
+It limits the longest decoded edge to 720 pixels in Day and 960 pixels in alerts.
 
 ### `GET /api/recordings`
 

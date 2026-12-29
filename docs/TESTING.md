@@ -394,3 +394,13 @@ The emulator played synthetic silence from memory and recovered after an invalid
 A loopback server verified that Stop closed a stalled download.
 Tests checked the 1 MiB limit, cancellation, draft isolation, recording and message removal.
 The emulator had audio disabled. We did not verify speaker output or physical phones.
+
+## 2.0.0-beta26 - Event photo memory and time limits
+
+Android passed 469 JVM tests and 118 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+Tests checked 2 MiB responses, missing lengths, truncated JPEGs, tall images and landscape images.
+A loopback server stalled one camera while another returned a photo.
+Two clients for the stalled camera shared a slot. The queued request succeeded after the timeout.
+A separate test checked that cancellation freed a global slot for a third camera.
+No physical phones, screen layout tests or real network measurements were involved.

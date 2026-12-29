@@ -1,8 +1,17 @@
-# Perch 2.0 beta 25
+# Perch 2.0 beta 26
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Event photos
+
+The Android viewer processes up to two event photos at once, one per camera.
+It cancels a stalled photo download after 6 seconds. Time waiting for a slot is separate.
+It limits each download to 2 MiB and scales wide and tall photos to fit.
+The Day screen keeps its photo cache only for the current day and camera access.
+If a photo is too large or invalid, Perch can still show the event and send a text alert.
+These limits do not affect your original recordings.
 
 ## Private playback
 

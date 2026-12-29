@@ -1,5 +1,6 @@
 package com.perch.cam.viewer
 
+import android.graphics.Bitmap
 import com.perch.cam.away.AwayKeys
 import com.perch.cam.away.AwayRoute
 import com.perch.cam.control.FamilyCode
@@ -17,7 +18,10 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -49,17 +53,47 @@ private fun cameraStatusMessage(status: Int): String = when (status) {
 }
 
 private const val MAX_VOICE_BYTES = 1024L * 1024
+internal const val MAX_SNAPSHOT_BYTES = 2L * 1024 * 1024
+private val snapshotPermits = Semaphore(2)
 
-internal fun readVoiceResponse(body: ResponseBody): ByteArray {
+private class CameraSnapshotSlot {
+    val permit = Semaphore(1)
+    var users = 0
+}
+
+private val snapshotSlots = mutableMapOf<String, CameraSnapshotSlot>()
+
+private suspend fun <T> withCameraSnapshotSlot(cameraId: String, action: suspend () -> T): T {
+    // Count waiters too, so a new client cannot bypass an existing queue for this camera.
+    val slot = synchronized(snapshotSlots) {
+        snapshotSlots.getOrPut(cameraId) { CameraSnapshotSlot() }.also { it.users++ }
+    }
+    try {
+        return slot.permit.withPermit { action() }
+    } finally {
+        synchronized(snapshotSlots) {
+            slot.users--
+            if (slot.users == 0) snapshotSlots.remove(cameraId)
+        }
+    }
+}
+
+internal fun readVoiceResponse(body: ResponseBody): ByteArray =
+    readBoundedResponse(body, MAX_VOICE_BYTES, "voice")
+
+internal fun readSnapshotResponse(body: ResponseBody): ByteArray =
+    readBoundedResponse(body, MAX_SNAPSHOT_BYTES, "snapshot")
+
+private fun readBoundedResponse(body: ResponseBody, maxBytes: Long, kind: String): ByteArray {
     val expected = body.contentLength()
-    if (expected == 0L || expected > MAX_VOICE_BYTES) throw IOException("Invalid voice response size")
+    if (expected == 0L || expected > maxBytes) throw IOException("Invalid $kind response size")
 
     val source = body.source()
-    val limit = if (expected < 0) MAX_VOICE_BYTES else expected
+    val limit = if (expected < 0) maxBytes else expected
     // Probe one byte past the limit so an exact fit succeeds only at EOF.
-    if (source.request(limit + 1)) throw IOException("Voice response too large")
+    if (source.request(limit + 1)) throw IOException("${kind.replaceFirstChar { it.uppercaseChar() }} response too large")
     val size = source.buffer.size
-    if (size == 0L || (expected >= 0 && size != expected)) throw IOException("Incomplete voice response")
+    if (size == 0L || (expected >= 0 && size != expected)) throw IOException("Incomplete $kind response")
     return source.readByteArray(size)
 }
 
@@ -376,7 +410,23 @@ class CameraClient(
     suspend fun closeLive(path: String) { request(currentHost(), "DELETE", path) }
 
     suspend fun snapshot(eventId: Long): ByteArray =
-        readGet(currentHost(), "/api/events/$eventId/snapshot") { it.bytes() }
+        readGet(currentHost(), "/api/events/$eventId/snapshot", ::readSnapshotResponse)
+
+    suspend fun snapshotBitmap(eventId: Long, maxEdge: Int): Bitmap? = withContext(Dispatchers.Default) {
+        if (maxEdge <= 0) return@withContext null
+        withCameraSnapshotSlot(camera().id) {
+            snapshotPermits.withPermit {
+                withTimeoutOrNull(6_000L) {
+                    ensureActive()
+                    val jpeg = snapshot(eventId)
+                    ensureActive()
+                    val bitmap = SnapshotDecoder.decode(jpeg, maxEdge)
+                    ensureActive()
+                    bitmap
+                }
+            }
+        }
+    }
 
     suspend fun visitorMessage(eventId: Long): ByteArray =
         readGet(currentHost(), "/api/events/$eventId/audio", ::readVoiceResponse)
