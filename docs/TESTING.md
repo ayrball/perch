@@ -348,3 +348,12 @@ Local servers simulated a failed control request and a publishing error followed
 The tests checked the HTTP response, publisher status and Android logs for synthetic private data.
 They also checked five connection failure messages and cancellation.
 This run did not use a physical phone or a remote media server.
+
+## 2.0.0-beta21 - Camera actions, messages and alerts
+
+Android passed 416 JVM tests and 106 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 4 hints.
+Tests checked local error guidance, unread HTTP error bodies and pairing refusal handling.
+Message tests simulated a full list, overlapping saves and lost replies during list refresh.
+Alert tests checked cancellation, the fallback callback after a database failure and private details in logs.
+These tests did not use physical phones or verify notification display on a lock screen.

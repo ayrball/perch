@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.perch.cam.util.PermissionHelper
 import com.perch.cam.viewer.CameraHttpException
 import com.perch.cam.viewer.CameraLink
+import com.perch.cam.viewer.viewerErrorMessage
 import com.perch.cam.voice.MessageStore
 import com.perch.cam.voice.SavedMessage
 import com.perch.cam.voice.VoiceRecorder
@@ -52,6 +53,56 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+
+internal class MessageListState(private val read: suspend () -> List<SavedMessage>) {
+    var rows by mutableStateOf<List<SavedMessage>?>(null)
+        private set
+    var refreshProblem by mutableStateOf<String?>(null)
+        private set
+    var changing by mutableStateOf(false)
+        private set
+    private var revision = 0
+
+    // Another viewer may have freed space since the last refresh. Never gate writes on this count.
+    val limitNote: String?
+        get() = if (rows.orEmpty().size >= MessageStore.MAX_MESSAGES)
+            "The list holds ${MessageStore.MAX_MESSAGES} messages. Delete one to make room." else null
+
+    suspend fun refresh() {
+        val request = ++revision
+        try {
+            val latest = read()
+            if (request != revision) return
+            rows = latest
+            refreshProblem = null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (request != revision) return
+            refreshProblem = if (rows == null) viewerErrorMessage(e) else "Could not refresh the message list."
+        }
+    }
+
+    suspend fun change(removedId: String?, confirm: (String) -> Unit, write: suspend () -> Unit) {
+        // Main thread: guard before the first suspension, even before the buttons redraw.
+        if (changing) return
+        changing = true
+        try {
+            try {
+                write()
+            } catch (e: CameraHttpException) {
+                // A full list and an invalid message both return 400. Check the count.
+                if (removedId == null && e.status == 400) refresh()
+                throw e
+            }
+            rows = rows.orEmpty().filterNot { it.id == removedId }
+            confirm(if (removedId == null) "Stored." else "Deleted.")
+            refresh()
+        } finally {
+            changing = false
+        }
+    }
+}
 
 @Composable
 fun MessagesScreen(link: CameraLink, onBack: () -> Unit) = Screen {
@@ -70,7 +121,7 @@ fun ColumnScope.MessagesPanel(link: CameraLink) {
     val player = rememberVoicePlayer()
     val recorder = remember { VoiceRecorder(context) }
     val file = remember { File(context.cacheDir, "voice_new.m4a") }
-    var messages by remember(link) { mutableStateOf<List<SavedMessage>?>(null) }
+    val messages = remember(link) { MessageListState(link.client::messages) }
     var text by rememberSaveable { mutableStateOf("") }
     var note by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
@@ -79,34 +130,39 @@ fun ColumnScope.MessagesPanel(link: CameraLink) {
     var naming by remember { mutableStateOf<Int?>(null) }
     var removing by remember { mutableStateOf<SavedMessage?>(null) }
 
-    fun run(done: String? = null, action: suspend () -> Unit) {
+    fun perform(storing: Boolean = false, action: suspend () -> Unit) {
         scope.launch {
             try {
                 action()
-                failed = false
-                note = done
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 failed = true
-                note = if (e is CameraHttpException) e.message else "Can't reach ${link.name}."
+                note = if (storing && e is CameraHttpException && e.status == 400 && messages.limitNote != null)
+                    "The camera rejected the message." else viewerErrorMessage(e)
             }
         }
     }
 
-    WhileVisible(link) {
-        while (messages == null) {
-            try {
-                messages = link.client.messages()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                failed = true
-                note = "Can't reach ${link.name}."
-                delay(3_000)
-            }
+    fun confirmed(message: String?) { failed = false; note = message }
+
+    fun run(done: String? = null, action: suspend () -> Unit) = perform {
+        action()
+        confirmed(done)
+    }
+
+    fun change(removedId: String? = null, write: suspend () -> Unit) = perform(storing = removedId == null) {
+        messages.change(removedId, ::confirmed) {
+            note = null
+            write()
         }
-        if (failed) { failed = false; note = null }
+    }
+
+    WhileVisible(link) {
+        while (messages.rows == null) {
+            messages.refresh()
+            if (messages.rows == null) delay(3_000)
+        }
     }
 
     fun stopRecording() {
@@ -149,8 +205,12 @@ fun ColumnScope.MessagesPanel(link: CameraLink) {
     )
     Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         MainButton("Say it", enabled = text.isNotBlank(), onClick = say)
-        QuietButton("Store it", enabled = text.isNotBlank()) {
-            run("Stored.") { link.client.addTextMessage(text.trim()); text = ""; messages = link.client.messages() }
+        QuietButton("Store it", enabled = text.isNotBlank() && !messages.changing) {
+            val draft = text
+            change {
+                link.client.addTextMessage(draft.trim())
+                if (text == draft) text = ""
+            }
         }
     }
     QuietButton(if (recording) "Stop, $seconds s" else "Record your voice", Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp), danger = recording) {
@@ -160,7 +220,13 @@ fun ColumnScope.MessagesPanel(link: CameraLink) {
     }
     note?.let { Note(it, Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp), danger = failed) }
 
-    messages.orEmpty().forEach { m ->
+    messages.refreshProblem?.let { Note(it, Modifier.padding(horizontal = 16.dp), danger = true) }
+    messages.limitNote?.let { Note(it, Modifier.padding(horizontal = 16.dp)) }
+    QuietButton("Refresh list", Modifier.padding(horizontal = 16.dp)) {
+        scope.launch { messages.refresh() }
+    }
+
+    messages.rows.orEmpty().forEach { m ->
         Line()
         Row(
             Modifier.fillMaxWidth().clickable(onClickLabel = "Say it") { run("${link.name} says it now.") { link.client.playMessage(m.id) } }
@@ -175,13 +241,13 @@ fun ColumnScope.MessagesPanel(link: CameraLink) {
             if (m.isVoice) IconButton({
                 if (player.playing == m.id) player.stop() else run { player.play(m.id, link.client.messageAudio(m.id)) }
             }) { Icon(if (player.playing == m.id) Icons.Outlined.Stop else Icons.Outlined.Hearing, if (player.playing == m.id) "Stop" else "Hear it on this phone") }
-            IconButton({ removing = m }) { Icon(Icons.Outlined.Delete, "Delete ${m.name}", tint = palette.muted) }
+            IconButton({ removing = m }, enabled = !messages.changing) { Icon(Icons.Outlined.Delete, "Delete ${m.name}", tint = palette.muted) }
         }
     }
 
     removing?.let { m ->
         Confirm("Delete this message?", m.name, "Delete", { removing = null }) {
-            run { link.client.removeMessage(m.id); messages = link.client.messages() }
+            change(m.id) { link.client.removeMessage(m.id) }
         }
     }
     naming?.let { length ->
@@ -200,13 +266,12 @@ fun ColumnScope.MessagesPanel(link: CameraLink) {
             },
             confirmButton = {
                 TextButton({
-                    player.stop()
-                    naming = null
-                    run("Stored.") {
+                    change {
+                        player.stop()
+                        naming = null
                         link.client.addVoiceMessage(name.trim().ifEmpty { "Voice message" }, file.readBytes(), length)
-                        messages = link.client.messages()
                     }
-                }) { Text("Store") }
+                }, enabled = !messages.changing) { Text("Store") }
             },
             dismissButton = { TextButton({ player.stop(); naming = null }) { Text("Discard") } }
         )

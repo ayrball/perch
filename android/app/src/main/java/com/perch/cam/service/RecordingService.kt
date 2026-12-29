@@ -321,7 +321,7 @@ class RecordingService : Service() {
             audit = AccessHistory(this)::record
         ) { preferences.settingsFlow.value.controlToken }
         controlServer = ControlServer(api, port, pages = AssetPages(assets)).also {
-            if (!it.start()) Log.e(tag, "Control API could not bind to port $port")
+            if (!it.start()) Log.e(tag, "Control API could not bind")
         }
     }
 
@@ -336,7 +336,7 @@ class RecordingService : Service() {
                     Greeter.directory(this@RecordingService).listFiles()
                         ?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
                 } catch (e: Exception) {
-                    Log.e(tag, "Retention pass failed", e)
+                    Log.e(tag, "Retention pass failed")
                 }
                 delay(RETENTION_INTERVAL_MS)
             }
@@ -364,7 +364,7 @@ class RecordingService : Service() {
                     try {
                         startForegroundServiceWithNotification()
                     } catch (e: Exception) {
-                        Log.e(tag, "Could not enter the foreground; asking the user to resume", e)
+                        Log.e(tag, "Could not enter the foreground; asking the user to resume")
                         ResumeNotifier.notify(this, ResumeNotifier.Reason.RESTART_BLOCKED)
                         if (preferences.settingsFlow.value.autoStartOnBoot) HandsFree.openPerch(this, HandsFree.AFTER_SERVICE_MS)
                         shutdown()
@@ -388,7 +388,7 @@ class RecordingService : Service() {
                     // Perch is on screen now, so Android gives this service the camera and the microphone.
                     reclaimCamera = false
                     ResumeNotifier.cancel(this)
-                    runCatching { startForegroundCompat() }.onFailure { Log.w(tag, "Could not claim the camera again", it) }
+                    runCatching { startForegroundCompat() }.onFailure { Log.w(tag, "Could not claim the camera again") }
                     cameraEngine.restart()
                 }
                 wakeLockManager.acquireWakeLock()
@@ -434,7 +434,7 @@ class RecordingService : Service() {
                 ServiceCompat.startForeground(this, NOTIFICATION_ID, buildOngoingNotification(), both)
                 return
             } catch (e: SecurityException) {
-                Log.w(tag, "The microphone cannot be used from here; going on without it", e)
+                Log.w(tag, "The microphone cannot be used from here; going on without it")
             }
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, buildOngoingNotification(), camera)

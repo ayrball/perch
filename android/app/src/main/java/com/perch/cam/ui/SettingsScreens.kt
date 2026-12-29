@@ -49,10 +49,10 @@ import com.perch.cam.data.VideoQuality
 import com.perch.cam.streaming.StreamState
 import com.perch.cam.util.PermissionHelper
 import com.perch.cam.util.formatBytes
-import com.perch.cam.viewer.CameraHttpException
 import com.perch.cam.viewer.CameraLink
 import com.perch.cam.viewer.LinkState
 import com.perch.cam.viewer.viewerAccess
+import com.perch.cam.viewer.viewerErrorMessage
 import com.perch.cam.voice.MessageStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -159,8 +159,7 @@ fun RemoteSettingsScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                problem = if (e is CameraHttpException && e.status == 401) "${link.name} has a new code. Scan it again."
-                else "Can't reach ${link.name}."
+                problem = viewerErrorMessage(e)
                 delay(5_000)
             }
         }
@@ -184,8 +183,8 @@ fun RemoteSettingsScreen(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        // The rows keep showing the camera's real values.
-                        problem = "Not saved. ${if (e is CameraHttpException) e.message else "Can't reach ${link.name}."}"
+                        // The rows keep showing the last confirmed values.
+                        problem = viewerErrorMessage(e)
                     }
                 }
             }
@@ -198,10 +197,11 @@ fun RemoteSettingsScreen(
                 scope.launch {
                     try {
                         settings = link.client.changeSettings(mapOf("cameraNotifications" to on))
+                        problem = null
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        problem = "Not saved. Can't reach ${link.name}."
+                        problem = viewerErrorMessage(e)
                     }
                 }
             }

@@ -31,7 +31,26 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /** The camera answered, but not with success. */
-class CameraHttpException(val status: Int, message: String) : IOException(message)
+class CameraHttpException(val status: Int) : IOException(cameraStatusMessage(status))
+
+private fun cameraStatusMessage(status: Int): String = when (status) {
+    400 -> "The camera rejected the request. Check your input and try again."
+    401 -> "Scan the camera code again."
+    403 -> "This code does not allow that. Ask the camera owner for access."
+    404, 405 -> "This item or feature is unavailable. Check the camera and its app version."
+    409 -> "Check that the camera is ready and supports this action."
+    413 -> "The request is too large. Try a shorter message."
+    429 -> "Too many requests. Wait a minute and try again."
+    in 500..599 -> "Camera error. Check the camera before trying again."
+    else -> "Check the camera and try again."
+}
+
+internal fun viewerErrorMessage(error: Exception): String = when (error) {
+    is CancellationException -> throw error
+    is CameraHttpException -> cameraStatusMessage(error.status)
+    is IOException -> "Check the camera and your connection before trying again."
+    else -> "Check the camera before trying again."
+}
 
 /**
  * Talks to one paired camera. It can have several addresses (home Wi-Fi, Tailscale), so the first
@@ -174,7 +193,7 @@ class CameraClient(
         val proof = m?.get("proof") as? String
         // Another camera of the same owner can have this address now.
         if (proof == null || m["cameraId"] != camera().id) throw IOException("Not this camera")
-        if (!AwayKeys(token).isProof(proof, challenge)) throw CameraHttpException(401, "The camera has a new code")
+        if (!AwayKeys(token).isProof(proof, challenge)) throw CameraHttpException(401)
     }
 
     private fun java.io.InputStream.readNBytesCompat(limit: Int): String {
@@ -271,14 +290,14 @@ class CameraClient(
      */
     suspend fun watchEvents(onOpen: suspend (Long) -> Unit, onEvent: suspend (CameraEvent) -> Unit) = withContext(Dispatchers.IO) {
         val response = statusResponse()
-        if (response.status.access == "live") throw CameraHttpException(403, "Live video only")
+        if (response.status.access == "live") throw CameraHttpException(403)
         val target = currentHost()
         val request = Request.Builder()
             .url(address(target, "/api/events/stream"))
             .header("Authorization", authorization(target))
             .build()
         executeCancellable(streams, request) { result ->
-            failOnError(result.code, target) { result.body?.string() }
+            failOnError(result, target)
             onOpen(response.timestamp ?: System.currentTimeMillis())
             val body = result.body ?: throw IOException("Missing event stream")
             body.byteStream().bufferedReader().useLines { lines ->
@@ -366,7 +385,7 @@ class CameraClient(
         val auth = authorization(host)
         val request = getBuilder(host, path).header("Authorization", auth).build()
         return executeCancellable(reads(host), request) { result ->
-            failOnError(result.code, host) { result.body?.string() }
+            failOnError(result, host)
             read(result.body ?: throw IOException("Unreadable answer"))
         }
     }
@@ -412,7 +431,7 @@ class CameraClient(
     private fun authorization(host: String): String {
         val token = token
         refusals[host]?.let { r ->
-            if (r.token == token && System.nanoTime() - r.untilNs < 0) throw CameraHttpException(401, "The camera has a new code")
+            if (r.token == token && System.nanoTime() - r.untilNs < 0) throw CameraHttpException(401)
         }
         return "Bearer $token"
     }
@@ -436,13 +455,12 @@ class CameraClient(
         return conn.inputStream.bufferedReader().use { it.readText() }
     }
 
-    private fun failOnError(conn: HttpURLConnection) {
-        failOnError(conn.responseCode, conn.url.host) {
-            conn.errorStream?.bufferedReader()?.use { it.readText() }
-        }
-    }
+    // Check the status before reading any payload. Error bodies are untrusted and can be unbounded.
+    internal fun failOnError(conn: HttpURLConnection) = failOnError(conn.responseCode, conn.url.host)
 
-    private fun failOnError(status: Int, host: String, errorBody: () -> String?) {
+    internal fun failOnError(response: Response, host: String) = failOnError(response.code, host)
+
+    private fun failOnError(status: Int, host: String) {
         if (status in 200..299) {
             refusals.remove(host)
             return
@@ -450,11 +468,9 @@ class CameraClient(
         val refused = status == 401 || (status == 429 && refusals[host]?.token == token)
         if (refused) {
             refusals[host] = Refusal(token, System.nanoTime() + REFUSED_WAIT_NS)
-            throw CameraHttpException(401, "The camera has a new code")
+            throw CameraHttpException(401)
         }
-        val message = errorBody()
-            ?.let(MiniJson::parseObject)?.get("error") as? String
-        throw CameraHttpException(status, message ?: "The camera answered with error $status")
+        throw CameraHttpException(status)
     }
 
     private companion object {

@@ -76,6 +76,7 @@ import com.perch.cam.util.PermissionHelper
 import com.perch.cam.viewer.CameraLink
 import com.perch.cam.viewer.CameraStatus
 import com.perch.cam.viewer.LinkState
+import com.perch.cam.viewer.viewerErrorMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -134,7 +135,7 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
             throw e
         } catch (e: Exception) {
             undo()
-            message = "${link.name} did not do that. ${e.message.orEmpty()}"
+            message = viewerErrorMessage(e)
         }
     }
     LaunchedEffect(message) { if (message != null) { delay(5_000); message = null } }

@@ -16,11 +16,14 @@ import com.perch.cam.data.AlertEvent
 import com.perch.cam.data.AlertType
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.util.formatBytes
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -32,7 +35,6 @@ class AlertManager(
     private val alertDao: AlertDao,
     private val preferences: PerchPreferences = PerchPreferences(context)
 ) {
-    private val tag = "Perch:AlertManager"
     private val coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val motion = Occurrence()
@@ -45,6 +47,22 @@ class AlertManager(
     private var lastStorageAlertTime = 0L
 
     companion object {
+        private const val tag = "Perch:AlertManager"
+
+        /** A database failure still permits a notification. Cancellation stops delivery. */
+        internal suspend fun saveAlert(insert: suspend () -> Long, deliver: (Long?) -> Unit) {
+            val id = try {
+                insert()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Log.e(tag, "Could not save alert")
+                null
+            }
+            currentCoroutineContext().ensureActive()
+            deliver(id)
+        }
+
         private const val STORAGE_ALERT_COOLDOWN_MS = 30 * 60_000L
         private const val ID_MOTION = 1001
         private const val ID_OBJECT = 1002
@@ -167,7 +185,7 @@ class AlertManager(
     private fun takeSnapshot(snapshot: () -> Snapshot?): Snapshot? = try {
         snapshot()
     } catch (e: Exception) {
-        Log.w(tag, "Snapshot failed", e)
+        Log.w(tag, "Snapshot failed")
         null
     }
 
@@ -181,8 +199,10 @@ class AlertManager(
         // Rotating the frame upright is the expensive part; it happens here, on IO.
         val jpeg = snapshot?.let { SnapshotEncoder.upright(it) }
         val stored = event.copy(snapshotPath = jpeg?.let { saveSnapshot(it, event) })
-        saveAlert(stored)?.let { id -> _newEvents.tryEmit(stored.copy(id = id)) }
-        if (!silent) sendNotification(notificationId, event.title, event.description, jpeg, alwaysNotify)
+        saveAlert({ alertDao.insertAlert(stored) }) { id ->
+            if (id != null) _newEvents.tryEmit(stored.copy(id = id))
+            if (!silent) sendNotification(notificationId, event.title, event.description, jpeg, alwaysNotify)
+        }
     }
 
     private fun saveSnapshot(jpeg: ByteArray, event: AlertEvent): String? = try {
@@ -191,15 +211,7 @@ class AlertManager(
             .apply { writeBytes(jpeg) }
             .absolutePath
     } catch (e: Exception) {
-        Log.w(tag, "Could not save snapshot", e)
-        null
-    }
-
-    /** A full disk or locked database must never take the camera service down with it. */
-    private suspend fun saveAlert(event: AlertEvent): Long? = try {
-        alertDao.insertAlert(event)
-    } catch (e: Exception) {
-        Log.e(tag, "Could not save alert", e)
+        Log.w(tag, "Could not save snapshot")
         null
     }
 
