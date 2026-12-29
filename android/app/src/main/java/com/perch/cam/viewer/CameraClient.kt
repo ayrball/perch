@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -380,18 +381,30 @@ class CameraClient(
         val request = Request.Builder()
             .url(address(target, "/api/events/stream"))
             .header("Authorization", authorization(target))
+            .header("Accept-Encoding", "identity")
             .build()
-        executeCancellable(streams, request) { result ->
-            failOnError(result, target)
-            onOpen(response.timestamp ?: System.currentTimeMillis())
-            val body = result.body ?: throw IOException("Missing event stream")
-            body.byteStream().bufferedReader().useLines { lines ->
-                for (line in lines) {
+        val call = streams.newCall(request)
+        try {
+            executeCancellable(call) { result ->
+                failOnError(result, target)
+                if (result.headers.values("Content-Encoding").any { !it.equals("identity", true) }) {
+                    throw IOException()
+                }
+                onOpen(response.timestamp ?: System.currentTimeMillis())
+                val reader = EventLineReader(result.body?.source() ?: throw IOException(), call::cancel)
+                while (true) {
+                    ensureActive()
+                    val line = reader.readLine() ?: break
                     ensureActive()
                     if (!line.startsWith("data: ")) continue
                     MiniJson.parseObject(line.removePrefix("data: "))?.let { CameraEvent.from(camera().id, it) }?.let { onEvent(it.forViewer(isFamily)) }
                 }
             }
+        } catch (e: CameraHttpException) {
+            throw e
+        } catch (_: IOException) {
+            ensureActive()
+            throw IOException("Cannot read event stream")
         }
     }
 
@@ -496,8 +509,9 @@ class CameraClient(
         client: OkHttpClient,
         request: Request,
         read: suspend (Response) -> T
-    ): T = withContext(Dispatchers.IO) {
-        val call = client.newCall(request)
+    ): T = executeCancellable(client.newCall(request), read)
+
+    private suspend fun <T> executeCancellable(call: Call, read: suspend (Response) -> T): T = withContext(Dispatchers.IO) {
         // Arm cancellation before execute() and keep it active through the body read.
         val closer = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
             try { awaitCancellation() } finally { call.cancel() }

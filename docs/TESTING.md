@@ -414,3 +414,11 @@ An emulator server sent a status response one byte per second. The viewer timed 
 A separate alert stream still delivered an event after the status deadline.
 The viewer rejected an oversized status before reading the payload.
 We did not directly test the 25-second tunnel deadline, real networks or physical phones.
+
+### Beta 28 alert stream recovery
+
+Android passed 478 JVM tests and 122 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+Loopback tests covered partial, oversized and compressed streams, then a healthy reconnect.
+A 1-second test deadline stopped trickling bytes and stayed inactive between line reads.
+We did not wait for the full 120-second deadline or test physical phones.

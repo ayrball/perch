@@ -1,8 +1,14 @@
-# Perch 2.0 beta 27
+# Perch 2.0 beta 28
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Alert connection recovery
+
+The Android viewer limits each alert line to 64 KiB and waits up to 120 seconds for a complete line.
+A partial line cannot trigger a notification. Perch reconnects after a broken stream and checks for missed events.
+A healthy stream can stay open for longer than 120 seconds. The camera sends a keepalive every 50 seconds.
 
 ## Recovery from slow responses
 

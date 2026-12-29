@@ -154,6 +154,11 @@ The event happens `timestamp - clipStart` ms into the clip. The other clip field
 ### `GET /api/events/stream`
 Stays open and sends each new event at once, as server-sent events: a line `data: <event object>` and an empty line. The clip fields are not included. A line with only `:` comes about every 50 seconds as a sign of life. A browser's `EventSource` cannot send the token, so read it with `fetch`. At most 8 are open; a new one closes the oldest.
 
+Android beta 28 requests uncompressed streams and rejects compressed responses.
+It reads UTF-8 lines up to 65,536 bytes, excluding LF or CRLF.
+Each line has a separate 120-second deadline. The viewer discards unfinished lines on disconnect.
+Time spent handling an event does not count against the next line.
+
 ### `GET /api/events/{id}/audio`
 What the visitor said (`audio/mp4`), for an event of type `MESSAGE`.
 
