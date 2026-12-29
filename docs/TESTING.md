@@ -366,3 +366,12 @@ The emulator rejected hard links during development. The final build uses file m
 Tests simulated interrupted saves, damaged lists, invalid temporary files and replacement failures.
 They checked that unverified recordings remain untouched and that the API reports failed saves.
 We did not test a physical power cut or a real phone.
+
+## 2.0.0-beta23 - Saved message errors in Android settings
+
+Android passed 443 JVM tests and 109 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+A temporary Android directory simulated first use, damage to the list and recovery after repair.
+Tests checked greeting choices, cancellation and uncertain changes without repeating the write.
+A manual refresh after a storage error now resumes automatic retries if the connection fails.
+These checks cover screen state. They do not cover physical phones or interactive screen layout.

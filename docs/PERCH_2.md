@@ -1,4 +1,4 @@
-# Perch 2.0 beta 22
+# Perch 2.0 beta 23
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
@@ -6,11 +6,13 @@ Android can refuse an older APK after an upgrade. Uninstalling removes local rec
 
 ## Saved message recovery
 
-Install beta 22 on the camera phone. Perch now checks that it saved the message list before it confirms a change.
+Install beta 23 on both phones. Perch now checks that it saved the message list before it confirms a change.
 If replacement fails, Perch keeps the previous list and the original voice recordings.
 If Perch cannot read the list, it refuses changes to protect existing messages.
 Automatic greetings stop while the list is unreadable.
-The camera settings can still show starter messages. They do not mean the old messages were erased.
+Camera settings show a warning if Perch cannot read the list. You can still change other settings.
+Check free space on the camera phone. Do not clear app data.
+Open Messages and tap **Refresh list**. A storage error stops repeated requests on this screen.
 After a failed save, refresh the list before trying again. A final storage check can fail after the list changes.
 The next change checks for unfinished saves. Perch only removes an unfinished recording after verifying file ownership.
 The camera needs private storage that supports atomic file replacement.

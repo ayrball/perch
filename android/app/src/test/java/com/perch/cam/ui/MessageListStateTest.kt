@@ -1,5 +1,6 @@
 package com.perch.cam.ui
 
+import androidx.compose.runtime.snapshots.Snapshot
 import com.perch.cam.viewer.CameraHttpException
 import com.perch.cam.voice.MessageStore
 import com.perch.cam.voice.SavedMessage
@@ -8,7 +9,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -102,6 +105,77 @@ class MessageListStateTest {
         assertFalse(state.changing)
         assertEquals(1, writes)
         assertEquals(1, confirmations)
+    }
+
+    @Test fun unavailableListDropsStaleChoicesAndAllowsManualRecovery() = runBlocking {
+        var failure: Exception? = IOException("private address")
+        val state = MessageListState {
+            failure?.let { throw it }
+            listOf(voice)
+        }
+        state.refresh()
+        assertTrue(state.shouldRetryRead)
+        assertFalse(state.refreshProblem.orEmpty().contains("private address"))
+        failure = null
+        state.refresh()
+        assertEquals(listOf(voice), state.rows)
+        failure = CameraHttpException(500)
+        state.refresh()
+        assertTrue(state.rows.isNullOrEmpty())
+        assertFalse(state.shouldRetryRead)
+        assertTrue(state.refreshProblem.orEmpty().contains("storage", ignoreCase = true))
+        failure = null
+        state.refresh()
+        assertEquals(listOf(voice), state.rows)
+        assertNull(state.refreshProblem)
+        assertFalse(state.shouldRetryRead)
+    }
+
+    @Test fun manualRetryAfterStorageFailureCanRecoverFromNetworkLoss() = runBlocking {
+        var reads = 0
+        val recovered = CompletableDeferred<Unit>()
+        val state = MessageListState {
+            when (++reads) {
+                1 -> throw CameraHttpException(500)
+                2 -> throw IOException("offline")
+                else -> {
+                    recovered.complete(Unit)
+                    listOf(voice)
+                }
+            }
+        }
+        val watching = launch(start = CoroutineStart.UNDISPATCHED) { state.watch(10) }
+        try {
+            delay(60)
+            assertEquals(1, reads)
+            state.refresh()
+            Snapshot.sendApplyNotifications()
+            withTimeout(3000) { recovered.await() }
+            assertEquals(3, reads)
+            assertEquals(listOf(voice), state.rows)
+        } finally {
+            watching.cancelAndJoin()
+        }
+    }
+
+    @Test fun storageErrorNeverConfirmsOrRepeatsAnUncertainChange() = runBlocking {
+        for (id in listOf(null, voice.id)) {
+            var writes = 0
+            val state = MessageListState { listOf(voice) }
+            state.refresh()
+            try {
+                state.change(id, { error("Unexpected confirmation") }) {
+                    writes++
+                    throw CameraHttpException(500)
+                }
+                error("Expected storage error")
+            } catch (failure: CameraHttpException) {
+                assertTrue(messageChangeError(failure).contains("refresh", ignoreCase = true))
+            }
+            assertEquals(1, writes)
+            assertFalse(state.changing)
+        }
+        assertFalse(messageChangeError(IOException("private address")).contains("private address"))
     }
 
     @Test fun cancellationReleasesTheGuard() = runBlocking {

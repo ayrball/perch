@@ -138,7 +138,7 @@ fun RemoteSettingsScreen(
     var settings by remember(link) { mutableStateOf<RemoteSettings?>(null) }
     var problem by remember(link) { mutableStateOf<String?>(null) }
     var askRemove by remember { mutableStateOf(false) }
-    var messages by remember(link) { mutableStateOf<List<SavedMessage>>(emptyList()) }
+    val messages = remember(link) { SettingsMessages { link.client.messages() } }
 
     val status = (state as? LinkState.Online)?.status
     val access = viewerAccess(status?.access, link.client.isFamily)
@@ -153,7 +153,6 @@ fun RemoteSettingsScreen(
         while (true) {
             try {
                 settings = link.client.settings()
-                messages = link.client.messages()
                 problem = null
                 break
             } catch (e: CancellationException) {
@@ -214,11 +213,35 @@ fun RemoteSettingsScreen(
     )
 }
 
+internal class SettingsMessages(private val read: suspend () -> List<SavedMessage>) {
+    var rows by mutableStateOf<List<SavedMessage>?>(null)
+        private set
+    var failed by mutableStateOf(false)
+        private set
+
+    fun canToggleGreeting(enabled: Boolean) = enabled || !rows.isNullOrEmpty()
+
+    suspend fun refresh() {
+        rows = null
+        failed = false
+        try {
+            rows = read()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+}
+
 /** The settings that a camera phone and its viewers can both change. */
 @Composable
 private fun SharedSettings(
-    remote: RemoteSettings, supported: List<String>, messages: List<SavedMessage>, onMessages: () -> Unit, onChange: (PerchSettings) -> Unit
+    remote: RemoteSettings, supported: List<String>, messages: SettingsMessages, onMessages: () -> Unit, onChange: (PerchSettings) -> Unit
 ) {
+    var retry by remember(messages) { mutableStateOf(0) }
+    WhileVisible(messages, retry) { messages.refresh() }
+    val rows = messages.rows
     val s = remote.values
     var askSound by remember { mutableStateOf(false) }
     TextRow(
@@ -259,14 +282,21 @@ private fun SharedSettings(
     SwitchRow("Light for people", s.nightLight, "In the dark, the flashlight goes on while a person is in view.") { onChange(s.copy(nightLight = it)) }
 
     GroupTitle("Greeting")
-    SwitchRow("Speak to people who stay", s.greetingEnabled) { onChange(s.copy(greetingEnabled = it)) }
+    if (messages.canToggleGreeting(s.greetingEnabled)) {
+        SwitchRow("Speak to people who stay", s.greetingEnabled) { onChange(s.copy(greetingEnabled = it)) }
+    } else {
+        ValueRow("Speak to people who stay", "Off", enabled = false)
+    }
     if (s.greetingEnabled) {
         Line()
         val delays = listOf(5, 10, 15, 30, 60, 120)
         ChoiceRow("After", delays.map { it to seconds(it) }, s.greetingDelaySeconds, shown = seconds(s.greetingDelaySeconds)) { onChange(s.copy(greetingDelaySeconds = it)) }
-        Line()
-        ChoiceRow("It says", messages.map { it.id to it.name }, s.greetingMessageId, shown = messages.firstOrNull { it.id == s.greetingMessageId }?.name ?: "Choose") {
-            onChange(s.copy(greetingMessageId = it))
+        if (!rows.isNullOrEmpty()) {
+            Line()
+            val selected = rows.firstOrNull { it.id == s.greetingMessageId }
+            ChoiceRow("It says", rows.map { it.id to it.name }, s.greetingMessageId, shown = selected?.name ?: "Choose") {
+                onChange(s.copy(greetingMessageId = it))
+            }
         }
         Line()
         SwitchRow(
@@ -275,7 +305,16 @@ private fun SharedSettings(
         ) { onChange(s.copy(takeMessages = it)) }
     }
     Line()
-    ValueRow("Stored messages", if (messages.isEmpty()) "Open" else "${messages.size}", onClick = onMessages)
+    if (messages.failed) {
+        Note("Could not load saved messages.", Modifier.padding(horizontal = 16.dp), danger = true)
+        QuietButton("Retry", Modifier.padding(horizontal = 16.dp)) { retry++ }
+    }
+    val count = when {
+        messages.failed -> "Unavailable"
+        rows == null -> "Loading"
+        else -> rows.size.toString()
+    }
+    ValueRow("Stored messages", count, onClick = onMessages)
 
     GroupTitle("Sound")
     if (!remote.micAllowed) Note("The microphone is not allowed on the camera phone, so it cannot send or record sound.", Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp), danger = true)
@@ -322,7 +361,9 @@ fun CameraSettingsScreen(
     val s by prefs.settingsFlow.collectAsState()
     var askViewer by remember { mutableStateOf(false) }
     var micAllowed by remember { mutableStateOf(PermissionHelper.hasAudioPermission(context)) }
-    var messages by remember { mutableStateOf<List<SavedMessage>>(emptyList()) }
+    val messages = remember(context) {
+        SettingsMessages { withContext(Dispatchers.IO) { MessageStore.of(context).checkedMessages() } }
+    }
     var advanced by remember { mutableStateOf(false) }
     val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         micAllowed = ok
@@ -335,7 +376,6 @@ fun CameraSettingsScreen(
         unrestricted = isUnrestricted(context)
         opensItself = HandsFree.isAllowed(context)
         micAllowed = PermissionHelper.hasAudioPermission(context)
-        messages = withContext(Dispatchers.IO) { MessageStore.of(context).all() }
     }
 
     TopBar("Settings", onBack)

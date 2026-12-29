@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -51,8 +52,14 @@ import com.perch.cam.voice.SavedMessage
 import com.perch.cam.voice.VoiceRecorder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
+
+internal fun messageChangeError(e: Exception): String =
+    if (e is CameraHttpException && e.status == 500)
+        "The camera may have saved the change. Refresh the list before trying again."
+    else viewerErrorMessage(e)
 
 internal class MessageListState(private val read: suspend () -> List<SavedMessage>) {
     var rows by mutableStateOf<List<SavedMessage>?>(null)
@@ -62,11 +69,22 @@ internal class MessageListState(private val read: suspend () -> List<SavedMessag
     var changing by mutableStateOf(false)
         private set
     private var revision = 0
+    private var storageError by mutableStateOf(false)
+    val shouldRetryRead: Boolean get() = rows == null && !storageError
 
     // Another viewer may have freed space since the last refresh. Never gate writes on this count.
     val limitNote: String?
         get() = if (rows.orEmpty().size >= MessageStore.MAX_MESSAGES)
             "The list holds ${MessageStore.MAX_MESSAGES} messages. Delete one to make room." else null
+
+    suspend fun watch(retryMs: Long = 3000L) {
+        if (rows == null) refresh()
+        while (true) {
+            snapshotFlow { shouldRetryRead }.first { it }
+            delay(retryMs)
+            if (shouldRetryRead) refresh()
+        }
+    }
 
     suspend fun refresh() {
         val request = ++revision
@@ -74,12 +92,19 @@ internal class MessageListState(private val read: suspend () -> List<SavedMessag
             val latest = read()
             if (request != revision) return
             rows = latest
+            storageError = false
             refreshProblem = null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (request != revision) return
-            refreshProblem = if (rows == null) viewerErrorMessage(e) else "Could not refresh the message list."
+            storageError = e is CameraHttpException && e.status == 500
+            if (storageError) {
+                rows = null
+                refreshProblem = "Check storage on the camera phone. Then tap Refresh list. Do not clear app data."
+            } else {
+                refreshProblem = if (rows == null) viewerErrorMessage(e) else "Could not refresh the message list."
+            }
         }
     }
 
@@ -130,7 +155,7 @@ fun ColumnScope.MessagesPanel(link: CameraLink) {
     var naming by remember { mutableStateOf<Int?>(null) }
     var removing by remember { mutableStateOf<SavedMessage?>(null) }
 
-    fun perform(storing: Boolean = false, action: suspend () -> Unit) {
+    fun perform(errorMessage: (Exception) -> String = ::viewerErrorMessage, action: suspend () -> Unit) {
         scope.launch {
             try {
                 action()
@@ -138,8 +163,7 @@ fun ColumnScope.MessagesPanel(link: CameraLink) {
                 throw e
             } catch (e: Exception) {
                 failed = true
-                note = if (storing && e is CameraHttpException && e.status == 400 && messages.limitNote != null)
-                    "The camera rejected the message." else viewerErrorMessage(e)
+                note = errorMessage(e)
             }
         }
     }
@@ -151,19 +175,17 @@ fun ColumnScope.MessagesPanel(link: CameraLink) {
         confirmed(done)
     }
 
-    fun change(removedId: String? = null, write: suspend () -> Unit) = perform(storing = removedId == null) {
+    fun change(removedId: String? = null, write: suspend () -> Unit) = perform({ e ->
+        if (removedId == null && e is CameraHttpException && e.status == 400 && messages.limitNote != null)
+            "The camera rejected the message." else messageChangeError(e)
+    }) {
         messages.change(removedId, ::confirmed) {
             note = null
             write()
         }
     }
 
-    WhileVisible(link) {
-        while (messages.rows == null) {
-            messages.refresh()
-            if (messages.rows == null) delay(3_000)
-        }
-    }
+    WhileVisible(link) { messages.watch() }
 
     fun stopRecording() {
         val length = recorder.seconds

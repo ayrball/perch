@@ -2,6 +2,8 @@ package com.perch.cam.voice
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.perch.cam.ui.SettingsMessages
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,6 +36,28 @@ class MessageStorageInstrumentedTest {
         assertFalse(pending.exists())
         assertArrayEquals(audio, reopened.audio(old.id)!!.readBytes())
         assertEquals(text, MessageStore(directory).find(text.id))
+    }
+
+    @Test fun cameraSettingsDistinguishFirstUseFromDamagedStorage() = runBlocking {
+        val directory = folder.newFolder("settings")
+        val store = MessageStore(directory)
+        val choices = SettingsMessages { store.checkedMessages() }
+        choices.refresh()
+        assertEquals(MessageStore.STARTERS, choices.rows)
+        val custom = store.addText("Custom test greeting")!!
+        val index = directory.resolve("messages.json")
+        val saved = index.readBytes()
+        index.writeText("{")
+        choices.refresh()
+        assertTrue(choices.failed)
+        assertNull(choices.rows)
+        assertFalse(choices.canToggleGreeting(false))
+        assertTrue(choices.canToggleGreeting(true))
+        assertEquals("{", index.readText())
+        index.writeBytes(saved)
+        choices.refresh()
+        assertFalse(choices.failed)
+        assertEquals(custom, choices.rows!!.last())
     }
 
     @Test fun voiceSurvivesRejectedChangeAndNextSuccessfulReplacement() {
