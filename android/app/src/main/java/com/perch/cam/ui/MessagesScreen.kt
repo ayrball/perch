@@ -52,7 +52,7 @@ import com.perch.cam.voice.MessageStore
 import com.perch.cam.voice.SavedMessage
 import com.perch.cam.voice.VoiceRecorder
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -66,9 +66,32 @@ internal fun messageChangeError(e: Exception): String =
         "The camera may have saved the change. Refresh the list before trying again."
     else viewerErrorMessage(e)
 
-internal class MessageListState(private val read: suspend () -> List<SavedMessage>) {
+// SavedMessage.ID excludes colons. "new" itself is a valid saved message ID.
+internal const val DRAFT_VOICE_KEY = "draft:voice"
+
+internal class MessageListState(
+    private val player: VoicePlayer = VoicePlayer(),
+    private val read: suspend () -> List<SavedMessage>
+) {
     var rows by mutableStateOf<List<SavedMessage>?>(null)
         private set
+
+    private fun hasAudio(key: String): Boolean =
+        key == DRAFT_VOICE_KEY || rows.orEmpty().any { it.id == key && it.isVoice }
+
+    fun canPlay(key: String, recording: Boolean): Boolean = !recording && hasAudio(key)
+
+    suspend fun playIfAllowed(key: String, recording: Boolean, load: suspend () -> ByteArray) {
+        if (canPlay(key, recording)) player.play(key, load)
+    }
+
+    private fun updateRows(latest: List<SavedMessage>?) {
+        rows = latest
+        // Stop immediately, even if the refresh after a deletion is still pending.
+        val key = player.playing ?: return
+        if (!hasAudio(key)) player.stop()
+    }
+
     var refreshProblem by mutableStateOf<String?>(null)
         private set
     var changing by mutableStateOf(false)
@@ -96,7 +119,7 @@ internal class MessageListState(private val read: suspend () -> List<SavedMessag
         try {
             val latest = read()
             if (request != revision) return
-            rows = latest
+            updateRows(latest)
             storageError = false
             refreshProblem = null
         } catch (e: CancellationException) {
@@ -105,7 +128,7 @@ internal class MessageListState(private val read: suspend () -> List<SavedMessag
             if (request != revision) return
             storageError = e is CameraHttpException && e.status == 500
             if (storageError) {
-                rows = null
+                updateRows(null)
                 refreshProblem = "Check storage on the camera phone. Then tap Refresh list. Do not clear app data."
             } else {
                 refreshProblem = if (rows == null) viewerErrorMessage(e) else "Could not refresh the message list."
@@ -156,7 +179,7 @@ internal class MessageListState(private val read: suspend () -> List<SavedMessag
                 if (removedId == null && e.status == 400) refresh()
                 throw e
             }
-            rows = rows.orEmpty().filterNot { it.id == removedId }
+            updateRows(rows.orEmpty().filterNot { it.id == removedId })
             confirm(if (removedId == null) "Stored." else "Deleted.")
             refresh()
         } finally {
@@ -187,7 +210,7 @@ private fun ColumnScope.LinkedMessagesPanel(link: CameraLink) {
     val player = rememberVoicePlayer()
     val recorder = remember { VoiceRecorder(context) }
     val file = remember { File(context.cacheDir, "voice_new.m4a") }
-    val messages = remember(link) { MessageListState(link.client::messages) }
+    val messages = remember(link, player) { MessageListState(player, link.client::messages) }
     var text by rememberSaveable { mutableStateOf("") }
     var note by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
@@ -207,6 +230,23 @@ private fun ColumnScope.LinkedMessagesPanel(link: CameraLink) {
                 note = errorMessage(e)
             }
         }
+
+    fun play(key: String, onError: (String) -> Unit, load: suspend () -> ByteArray) {
+        if (!messages.canPlay(key, recording)) return
+        if (player.playing == key) {
+            player.stop()
+            return
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                messages.playIfAllowed(key, recording, load)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onError(if (e is VoicePlaybackException) "The message can't be played now." else viewerErrorMessage(e))
+            }
+        }
+    }
 
     fun confirmed(message: String?) { failed = false; note = message }
 
@@ -326,8 +366,10 @@ private fun ColumnScope.LinkedMessagesPanel(link: CameraLink) {
                 if (m.isVoice) Note("Your voice, ${m.seconds} s")
             }
             if (m.isVoice) IconButton({
-                if (player.playing == m.id) player.stop() else run { player.play(m.id, link.client.messageAudio(m.id)) }
-            }) { Icon(if (player.playing == m.id) Icons.Outlined.Stop else Icons.Outlined.Hearing, if (player.playing == m.id) "Stop" else "Hear it on this phone") }
+                if (recording) return@IconButton
+                note = null
+                play(m.id, { failed = true; note = it }) { link.client.messageAudio(m.id) }
+            }, enabled = !recording) { Icon(if (player.playing == m.id) Icons.Outlined.Stop else Icons.Outlined.Hearing, if (player.playing == m.id) "Stop" else "Hear it on this phone") }
             IconButton({ removing = m }, enabled = !messages.changing) { Icon(Icons.Outlined.Delete, "Delete ${m.name}", tint = palette.muted) }
         }
     }
@@ -344,17 +386,12 @@ private fun ColumnScope.LinkedMessagesPanel(link: CameraLink) {
     }
     val draft = voice ?: return
     val editor = draft.editor ?: return
-    var preview by remember(draft) { mutableStateOf<Job?>(null) }
+    var previewProblem by remember(editor) { mutableStateOf<String?>(null) }
     var warn by remember(editor) { mutableStateOf(false) }
-
-    fun stopPreview() {
-        preview?.cancel()
-        player.stop()
-    }
 
     fun backToList() {
         if (draft.editor !== editor || draft.saving) return
-        stopPreview()
+        player.stop()
         draft.hide(editor)
     }
 
@@ -364,7 +401,7 @@ private fun ColumnScope.LinkedMessagesPanel(link: CameraLink) {
                 voice = null
                 confirmed(it)
             }) { name, audio, length ->
-                stopPreview()
+                player.stop()
                 note = null
                 link.client.addVoiceMessage(name, audio, length)
             }
@@ -388,10 +425,11 @@ private fun ColumnScope.LinkedMessagesPanel(link: CameraLink) {
                     singleLine = true, shape = RoundedCornerShape(16.dp), placeholder = { Text("Name, such as Come in") })
                 TextButton({
                     if (draft.editor === editor && !draft.saving) {
-                        if (player.playing == "new") stopPreview()
-                        else if (preview?.isActive != true) preview = perform { player.play("new", draft.audio) }
+                        previewProblem = null
+                        play(DRAFT_VOICE_KEY, { previewProblem = it }) { draft.audio }
                     }
-                }, enabled = !draft.saving) { Text(if (player.playing == "new") "Stop" else "Listen first") }
+                }, enabled = !draft.saving) { Text(if (player.playing == DRAFT_VOICE_KEY) "Stop" else "Listen first") }
+                previewProblem?.let { Note(it, danger = true) }
                 draft.problem?.let { Note(it, danger = true) }
                 if (draft.uncertain) Note("The camera may have saved this message. Refresh the list before retrying.", danger = true)
                 TextButton(::backToList, enabled = !draft.saving) { Text("Back to list") }
@@ -405,7 +443,7 @@ private fun ColumnScope.LinkedMessagesPanel(link: CameraLink) {
         dismissButton = {
             TextButton({
                 if (draft.editor === editor && !draft.saving) {
-                    stopPreview()
+                    player.stop()
                     draft.dispose()
                     voice = null
                 }

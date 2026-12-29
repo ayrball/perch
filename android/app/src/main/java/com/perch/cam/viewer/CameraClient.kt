@@ -48,6 +48,21 @@ private fun cameraStatusMessage(status: Int): String = when (status) {
     else -> "Check the camera and try again."
 }
 
+private const val MAX_VOICE_BYTES = 1024L * 1024
+
+internal fun readVoiceResponse(body: ResponseBody): ByteArray {
+    val expected = body.contentLength()
+    if (expected == 0L || expected > MAX_VOICE_BYTES) throw IOException("Invalid voice response size")
+
+    val source = body.source()
+    val limit = if (expected < 0) MAX_VOICE_BYTES else expected
+    // Probe one byte past the limit so an exact fit succeeds only at EOF.
+    if (source.request(limit + 1)) throw IOException("Voice response too large")
+    val size = source.buffer.size
+    if (size == 0L || (expected >= 0 && size != expected)) throw IOException("Incomplete voice response")
+    return source.readByteArray(size)
+}
+
 internal fun viewerErrorMessage(error: Exception): String = when (error) {
     is CancellationException -> throw error
     is CameraHttpException -> cameraStatusMessage(error.status)
@@ -363,18 +378,11 @@ class CameraClient(
     suspend fun snapshot(eventId: Long): ByteArray =
         readGet(currentHost(), "/api/events/$eventId/snapshot") { it.bytes() }
 
-    suspend fun visitorMessage(eventId: Long): ByteArray = bytes("/api/events/$eventId/audio")
-    suspend fun messageAudio(id: String): ByteArray = bytes("/api/messages/$id/audio")
+    suspend fun visitorMessage(eventId: Long): ByteArray =
+        readGet(currentHost(), "/api/events/$eventId/audio", ::readVoiceResponse)
 
-    private suspend fun bytes(path: String): ByteArray = withContext(Dispatchers.IO) {
-        val conn = open(currentHost(), "GET", path)
-        try {
-            failOnError(conn)
-            conn.inputStream.use { it.readBytes() }
-        } finally {
-            conn.disconnect()
-        }
-    }
+    suspend fun messageAudio(id: String): ByteArray =
+        readGet(currentHost(), "/api/messages/$id/audio", ::readVoiceResponse)
 
     suspend fun downloadClip(clipId: Long, out: OutputStream) = withContext(Dispatchers.IO) {
         val conn = open(currentHost(), "GET", "/api/clips/$clipId/video")

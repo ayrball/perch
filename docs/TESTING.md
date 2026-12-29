@@ -385,3 +385,12 @@ It then returned HTTP 503 with Retry-After 0, HTTP 200 and HTTP 201 on separate 
 The viewer sent each creation request once. Only HTTP 201 confirmed storage.
 Tests checked rejection, full lists, late callbacks, duplicate warnings and owner access changes.
 These checks used synthetic audio. They did not test physical microphones or screen layout.
+
+## 2.0.0-beta25 - Private voice playback
+
+Android passed 463 JVM tests and 114 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+The emulator played synthetic silence from memory and recovered after an invalid recording.
+A loopback server verified that Stop closed a stalled download.
+Tests checked the 1 MiB limit, cancellation, draft isolation, recording and message removal.
+The emulator had audio disabled. We did not verify speaker output or physical phones.

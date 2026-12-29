@@ -51,6 +51,7 @@ import com.perch.cam.viewer.ClipState
 import com.perch.cam.viewer.EventKind
 import com.perch.cam.viewer.LinkState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -67,8 +68,6 @@ fun ClipScreen(
     Screen(video = true) {
         KeepScreenOn()
         val context = LocalContext.current
-        val voice = rememberVoicePlayer()
-        val voiceScope = rememberCoroutineScope()
         val playable = remember(events, library) {
             if (library) events else events.filter { it.kind != EventKind.SYSTEM }
         }
@@ -137,11 +136,13 @@ fun ClipScreen(
                 Modifier.weight(1f), color = palette.muted, fontSize = 15.sp
             )
             if (event.kind == EventKind.MESSAGE && link != null && !family) {
+                val voice = rememberVoicePlayer(link, event.key, event.clipId)
+                val voiceScope = rememberCoroutineScope()
                 val playing = voice.playing == event.key
                 QuietButton(if (playing) "Stop" else "Hear message") {
-                    if (playing) voice.stop() else voiceScope.launch {
+                    if (voice.playing == event.key) voice.stop() else voiceScope.launch(start = CoroutineStart.UNDISPATCHED) {
                         try {
-                            voice.play(event.key, link.client.visitorMessage(event.id))
+                            voice.play(event.key) { link.client.visitorMessage(event.id) }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {

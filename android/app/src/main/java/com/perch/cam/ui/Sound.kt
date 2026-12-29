@@ -2,6 +2,7 @@ package com.perch.cam.ui
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.MediaDataSource
 import android.media.MediaPlayer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -10,14 +11,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.perch.cam.viewer.CameraHttpException
 import com.perch.cam.viewer.CameraLink
 import com.perch.cam.viewer.TalkConnection
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.io.File
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 
 /** Live sound with the camera on screen. Off until somebody asks for it. */
 class LiveSound {
@@ -89,41 +97,124 @@ fun rememberLiveSound(link: CameraLink): LiveSound {
     return sound
 }
 
-/** Plays a short recording that came from a camera. */
-class VoicePlayer(private val context: Context) {
-    private var player: MediaPlayer? = null
+/** Borrow the recording. Closing the source must leave a draft available for saving. */
+internal class VoiceMediaDataSource(audio: ByteArray) : MediaDataSource() {
+    @Volatile private var bytes: ByteArray? = audio
 
-    /** What is playing now, as the caller named it. */
+    override fun getSize(): Long = bytes?.size?.toLong() ?: 0L
+
+    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+        if (size == 0) return 0
+        val data = bytes ?: return -1
+        if (position < 0 || position >= data.size) return -1
+        val start = position.toInt()
+        val count = minOf(size, data.size - start)
+        data.copyInto(buffer, offset, start, start + count)
+        return count
+    }
+
+    override fun close() { bytes = null }
+}
+
+internal class VoicePlaybackException(cause: Exception) : Exception("The message can't be played now.", cause)
+
+/** Main-thread only. Each play owns a child job, even when replaying the same key. */
+class VoicePlayer {
+    private var request: Job? = null
+    private var player: MediaPlayer? = null
+    private var source: VoiceMediaDataSource? = null
+
     var playing by mutableStateOf<String?>(null)
         private set
 
-    suspend fun play(key: String, audio: ByteArray) {
+    /** Stay suspended through completion so cancellation also stops preparation and playback. */
+    suspend fun play(key: String, load: suspend () -> ByteArray): Unit = coroutineScope {
+        ensureActive()
         stop()
-        val file = withContext(Dispatchers.IO) { File(context.cacheDir, "voice_playing.m4a").apply { writeBytes(audio) } }
-        player = MediaPlayer().apply {
-            setAudioAttributes(
-                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
-            )
-            setDataSource(file.path)
-            setOnCompletionListener { this@VoicePlayer.stop() }
-            setOnErrorListener { _, _, _ -> this@VoicePlayer.stop(); true }
-            prepare()
-            start()
-        }
+        val owner = coroutineContext.job
+        request = owner
         playing = key
+        try {
+            val audio = load()
+            owner.ensureActive()
+            try {
+                playAudio(owner, audio)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw VoicePlaybackException(e)
+            }
+        } catch (e: Exception) {
+            // A cancelled network call can still finish with an IOException.
+            owner.ensureActive()
+            throw e
+        } finally {
+            if (request === owner) release()
+        }
+    }
+
+    private suspend fun playAudio(owner: Job, audio: ByteArray) {
+        val finished = CompletableDeferred<Exception?>()
+        val media = MediaPlayer()
+        player = media
+        media.setAudioAttributes(
+            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+        )
+        media.setDataSource(VoiceMediaDataSource(audio).also { source = it })
+        media.setOnPreparedListener {
+            if (request === owner && owner.isActive && !finished.isCompleted) {
+                try {
+                    it.start()
+                } catch (e: Exception) {
+                    finished.complete(e)
+                }
+            }
+        }
+        media.setOnCompletionListener { finished.complete(null) }
+        media.setOnErrorListener { _, what, extra ->
+            finished.complete(IllegalStateException("MediaPlayer error $what ($extra)"))
+            true
+        }
+        media.prepareAsync()
+        finished.await()?.let { throw it }
     }
 
     fun stop() {
-        player?.release()
-        player = null
+        val owner = request ?: return
+        try {
+            release()
+        } finally {
+            owner.cancel()
+        }
+    }
+
+    private fun release() {
+        request = null
         playing = null
+        val media = player
+        player = null
+        try {
+            media?.release()
+        } finally {
+            source?.close()
+            source = null
+        }
     }
 }
 
 @Composable
-fun rememberVoicePlayer(): VoicePlayer {
-    val context = LocalContext.current
-    val player = remember { VoicePlayer(context) }
-    DisposableEffect(player) { onDispose { player.stop() } }
+fun rememberVoicePlayer(vararg keys: Any?): VoicePlayer {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val player = remember(lifecycle, *keys) { VoicePlayer() }
+    DisposableEffect(lifecycle, player) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) player.stop()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            player.stop()
+        }
+    }
     return player
 }

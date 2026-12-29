@@ -87,6 +87,7 @@ import com.perch.cam.viewer.CameraLink
 import com.perch.cam.viewer.Day
 import com.perch.cam.viewer.EventKind
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -178,7 +179,7 @@ fun ColumnScope.DayView(
         Column(m) {
             DayHeader(dayName(day.date, today), canGoForward = daysBack > 0, onBack = { daysBack++ }, onForward = { daysBack-- })
             key(day, access, dayRequestGeneration) {
-                EventList(links, access, loaded, day, daysBack == 0, onOpen)
+                EventList(links, access, loaded, day, rememberVoicePlayer(selected, links), daysBack == 0, onOpen)
             }
         }
     }
@@ -303,10 +304,9 @@ private fun HourBars(timeline: Timeline, selected: Int?, onPick: (Int?) -> Unit)
 @Composable
 private fun EventList(
     links: List<CameraLink>, access: Map<String, String?>, loaded: DayEvents?, day: Day,
-    isToday: Boolean, onOpen: (List<CameraEvent>, CameraEvent) -> Unit
+    player: VoicePlayer, isToday: Boolean, onOpen: (List<CameraEvent>, CameraEvent) -> Unit
 ) {
     val names = links.associateBy { it.id }
-    val player = rememberVoicePlayer()
     var filter by rememberSaveable { mutableStateOf<EventKind?>(null) }
     var hour by rememberSaveable { mutableStateOf<Int?>(null) }
     val timeline = remember(loaded, day, hour, filter) { Timeline(day, loaded?.events.orEmpty(), hour, filter) }
@@ -409,9 +409,9 @@ private fun EventRow(event: CameraEvent, link: CameraLink?, showCamera: Boolean,
         if (owner && event.kind == EventKind.MESSAGE && link != null) {
             val playing = player.playing == event.key
             IconButton({
-                if (playing) player.stop() else scope.launch {
+                if (player.playing == event.key) player.stop() else scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
-                        player.play(event.key, link.client.visitorMessage(event.id))
+                        player.play(event.key) { link.client.visitorMessage(event.id) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {

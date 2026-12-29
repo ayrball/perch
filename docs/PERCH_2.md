@@ -1,8 +1,15 @@
-# Perch 2.0 beta 24
+# Perch 2.0 beta 25
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Private playback
+
+The Android viewer now plays voice previews and visitor messages from memory.
+It no longer writes a shared playback file. Older versions may have left one in the app cache.
+The viewer limits downloaded voice messages to 1 MiB. This does not change video downloads.
+Tap **Stop** to cancel a pending voice request. Selecting another message cancels the previous one.
 
 ## Voice drafts
 
