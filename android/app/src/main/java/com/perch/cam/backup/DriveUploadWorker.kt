@@ -29,8 +29,6 @@ class DriveUploadWorker(
     private val tag = "Perch:DriveUploadWorker"
 
     companion object {
-        private const val MAX_ATTEMPTS = 8
-
         // The immediate and the periodic worker have different unique names, so serialize them
         // here instead of letting two runs upload the same file twice.
         private val runLock = Mutex()
@@ -41,15 +39,8 @@ class DriveUploadWorker(
     }
 
     private suspend fun upload(): Result {
-        val recordingDao = PerchApp.instance.database.recordingDao()
-        // A previous run may have drained every queued clip while this job waited for runLock.
-        if (shouldSkipImmediateBackup(tags, runAttemptCount, recordingDao::countByStatus)) {
-            return Result.success()
-        }
-
         val prefs = PerchPreferences(applicationContext)
         val settings = prefs.settingsFlow.value
-        val status = BackupStatusStore.get(applicationContext)
 
         // A brief interruption must also stop the quota retry and the rest of this run.
         val interrupted = AtomicBoolean(false)
@@ -61,6 +52,32 @@ class DriveUploadWorker(
             return !interrupted.get()
         }
 
+        fun canClaim(): Boolean {
+            if (!BackupRunPolicy.matches(settings, prefs.settingsFlow.value)) interrupted.set(true)
+            return !interrupted.get()
+        }
+
+        return withBackupDatabaseRecovery(
+            runAttemptCount, ::current,
+            status = { BackupStatusStore.get(applicationContext) }
+        ) {
+            uploadQueue(prefs, settings, ::current, ::canClaim)
+        }
+    }
+
+    private suspend fun uploadQueue(
+        prefs: PerchPreferences,
+        settings: PerchSettings,
+        current: () -> Boolean,
+        canClaim: () -> Boolean
+    ): Result {
+        val recordingDao = PerchApp.instance.database.recordingDao()
+        // A previous run may have drained every queued clip while this job waited for runLock.
+        if (shouldSkipImmediateBackup(tags, runAttemptCount, recordingDao::countByStatus)) {
+            return Result.success()
+        }
+
+        val status = BackupStatusStore.get(applicationContext)
         if (!current()) return Result.success()
 
         // A kill mid-upload leaves rows in UPLOADING forever; nothing else is uploading now.
@@ -80,19 +97,16 @@ class DriveUploadWorker(
             if (!current()) return Result.success()
             val file = JavaFile(item.filePath)
             suspend fun send() = drive.uploadVideoFile(file, settings.cameraId, settings.cameraName,
-                item.fileSizeBytes, settings.driveMaxGb, current = ::current)
+                item.fileSizeBytes, settings.driveMaxGb, current = current)
             val result = runUploadAttempt(
                 recordingDao, item,
                 // The row claim holds the storage lock. Check the network outside it in send.
-                current = {
-                    if (!BackupRunPolicy.matches(settings, prefs.settingsFlow.value)) interrupted.set(true)
-                    !interrupted.get()
-                },
+                current = canClaim,
                 send = {
                     if (!current()) return@runUploadAttempt DriveResult.Failed("Backup interrupted")
                     val first = send()
                     if (first is DriveResult.QuotaExceeded && first.payloadBytes != null &&
-                        current() && clean(drive, settings, ::current, first.payloadBytes) && current()
+                        current() && clean(drive, settings, current, first.payloadBytes) && current()
                     ) {
                         currentCoroutineContext().ensureActive()
                         send()
@@ -131,7 +145,7 @@ class DriveUploadWorker(
         }
 
         if (!current()) return Result.success()
-        val failed = uploadFailed || !clean(drive, settings, ::current)
+        val failed = uploadFailed || !clean(drive, settings, current)
         if (!current()) return Result.success()
         if (uploadFailed) status.recordError() else status.recordCleanup(success = !failed)
         if (!current()) return Result.success()
@@ -139,11 +153,7 @@ class DriveUploadWorker(
         if (!current()) return Result.success()
         if (quota is DriveResult.Success) status.recordQuota(quota.value)
 
-        return when {
-            !failed -> Result.success()
-            runAttemptCount >= MAX_ATTEMPTS -> Result.success() // the periodic job tries again later
-            else -> Result.retry()
-        }
+        return if (failed) boundedBackupRetry(runAttemptCount) else Result.success()
     }
 
     private fun activeNetworkUnmetered(): Boolean? {

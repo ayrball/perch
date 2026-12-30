@@ -534,3 +534,14 @@ A desktop SQLite comparison used 20,000 synthetic uploaded rows and five runs pe
 Median time was 37.79 ms for Python row filtering and 2.31 ms for the conditional update.
 This comparison excluded summary refreshes. It does not measure Android or Google Drive performance.
 We used no live Drive accounts, real recordings or physical phones.
+
+### Beta 41 backup recovery
+
+Android passed 566 JVM tests and 152 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+Run BackupDatabaseRecoveryTest and BackupDatabaseRecoveryInstrumentedTest to repeat the failure cases.
+Simulated database failures stopped the current pass. A later healthy cleanup cleared the temporary warning.
+Tests covered the retry limit, partial cleanup, account changes, network loss and cancellation.
+The ARM debug APK passed signature, alignment, version, asset and library checks.
+We used fake Drive operations. We did not test physical phones or live accounts.
+The web viewer and service did not change. We skipped their suites.
