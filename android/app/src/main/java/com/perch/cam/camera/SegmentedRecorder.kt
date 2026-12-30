@@ -8,9 +8,11 @@ import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.RecordingItem
 import com.perch.cam.data.UploadStatus
 import com.perch.cam.storage.RetentionManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
@@ -76,23 +78,34 @@ class SegmentedRecorder(
         Log.d(tag, "Saving recording segment")
 
         coroutineScope.launch {
-            // A full disk or locked database must not crash the recorder: the file stays on
-            // disk, and retention only treats an unindexed file as an orphan after two hours.
-            try {
-                val database = PerchApp.instance.database
-                database.recordingDao().insertRecording(recordingItem)
+            val indexed = indexSegment(
+                insert = { PerchApp.instance.database.recordingDao().insertRecording(recordingItem) },
+                known = { PerchApp.instance.database.recordingDao().confirmRecordingPath(recordingItem.filePath) },
+                delay = { delay(it) }
+            )
+            if (!indexed) {
+                // Leave the file on disk for orphan recovery.
+                Log.e(tag, "Could not index segment")
+                return@launch
+            }
 
-                val prefs = PerchPreferences(context)
-                // Trigger immediate cloud backup worker if enabled and an account is connected
-                val settings = prefs.settingsFlow.value
+            try {
+                val settings = PerchPreferences(context).settingsFlow.value
                 if (settings.autoUpload && settings.googleDriveConnected) {
                     backupScheduler.scheduleImmediateBackup()
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Log.w(tag, "Could not schedule backup")
+            }
 
-                // Keep the phone from filling up, whether or not backup is working.
+            try {
                 retention.enforce()
-            } catch (e: Exception) {
-                Log.e(tag, "Could not index segment")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Log.w(tag, "Could not enforce retention")
             }
         }
     }

@@ -475,3 +475,12 @@ Lint reported 0 errors, 90 warnings and 5 hints.
 Tests covered repeated start failures, camera rebinds, pause, stop and late completion after a failed resume.
 The emulator used CameraX file options with an invalid duration and a 100 ms retry on the main thread.
 The test simulated audio rejection and recording startup. It did not exercise physical camera or microphone failures.
+
+### Beta 35 recording list recovery
+
+Android passed 532 JVM tests and 134 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+Tests covered retry delays, cancellation, uncertain results and failed lookups.
+An in-memory SQLite test ignored the first insert and simulated a lost reply after the second insert.
+The camera found one row and refreshed the list. A later list error did not hide the confirmed row.
+These tests did not use Google Drive or a physical phone.

@@ -89,6 +89,11 @@ private fun RecordingItem.toValues() = ContentValues().apply {
     put("startedAtTimestamp", startedAtTimestamp)
 }
 
+internal fun SQLiteDatabase.containsRecordingPath(path: String): Boolean =
+    rawQuery("SELECT 1 FROM recordings WHERE filePath = ? LIMIT 1", arrayOf(path)).use {
+        it.moveToFirst()
+    }
+
 internal class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : RecordingDao {
 
     private val _recordingsFlow = MutableStateFlow<List<RecordingItem>>(emptyList())
@@ -222,6 +227,21 @@ internal class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : Reco
     override suspend fun deleteRecording(item: RecordingItem): Unit = withContext(Dispatchers.IO) {
         dbHelper.writableDatabase.delete("recordings", "id = ?", arrayOf(item.id.toString()))
         refreshFlow()
+    }
+
+    override suspend fun confirmRecordingPath(path: String): Boolean = withContext(Dispatchers.IO) {
+        val found = dbHelper.readableDatabase.containsRecordingPath(path)
+        // The insert may have committed before its UI refresh failed.
+        if (found) {
+            try {
+                refreshFlow()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // A failed UI reload must not prevent backup of a confirmed recording.
+            }
+        }
+        found
     }
 
     override suspend fun allFilePaths(): Set<String> = withContext(Dispatchers.IO) {

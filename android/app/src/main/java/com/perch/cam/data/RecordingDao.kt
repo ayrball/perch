@@ -41,6 +41,8 @@ interface RecordingDao {
     /** Every file path the database knows about, whether or not the file still exists. */
     suspend fun allFilePaths(): Set<String>
 
+    suspend fun confirmRecordingPath(path: String): Boolean = path in allFilePaths()
+
     /** Bytes of recordings still on the phone, summed over every row (not just the listed ones). */
     suspend fun localBytesUsed(): Long
 
