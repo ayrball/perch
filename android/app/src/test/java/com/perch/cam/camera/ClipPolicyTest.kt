@@ -4,6 +4,8 @@ import com.perch.cam.backup.DriveClip
 import com.perch.cam.backup.DriveJanitor
 import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.RecordMode
+import com.perch.cam.data.UploadStatus
+import com.perch.cam.storage.orphanUploadStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -12,7 +14,7 @@ import org.junit.Test
 
 class ClipPolicyTest {
     private fun roll(s: Segment<String>, seconds: Long, now: Long, mode: RecordMode = RecordMode.MOTION) =
-        ClipPolicy.shouldRollOver(mode, s, seconds, maxSeconds = 300, nowMs = now)
+        ClipPolicy.shouldRollOver(mode, mode, s, seconds, maxSeconds = 300, nowMs = now)
 
     @Test
     fun aQuietFileEndsAfterHalfAMinute() {
@@ -51,10 +53,23 @@ class ClipPolicyTest {
 
     @Test
     fun aRepeatedClockReadingCannotReuseTheRecordingPath() {
-        val names = List(100) { recordingFileName(1_700_000_000_000L) }
-        assertEquals(100, names.toSet().size)
-        assertTrue(names.all { it.startsWith("PERCH_") && it.endsWith(".mp4") })
-        assertEquals(1, names.map { it.substringBeforeLast('_') }.toSet().size)
+        for (mode in RecordMode.entries) {
+            val names = List(100) { recordingFileName(1_700_000_000_000L, mode) }
+            assertEquals(100, names.toSet().size)
+            val prefix = if (mode == RecordMode.MOTION) "PERCH_MOTION_" else "PERCH_"
+            assertTrue(names.all { it.startsWith(prefix) && it[prefix.length].isDigit() && it.endsWith(".mp4") })
+            assertEquals(1, names.map { it.substringBeforeLast('_') }.toSet().size)
+        }
+    }
+
+    @Test
+    fun onlyNewMotionOrphansStayLocalWithoutADiscardDecision() {
+        val motion = recordingFileName(0L, RecordMode.MOTION)
+        val continuous = recordingFileName(0L, RecordMode.CONTINUOUS)
+        assertEquals(UploadStatus.PRIVATE_LOCAL, orphanUploadStatus(motion))
+        for (name in listOf(continuous, "PERCH_20260101_000000.mp4", "old_$motion", "PERCH_MOTION.mp4")) {
+            assertEquals(UploadStatus.PENDING, orphanUploadStatus(name))
+        }
     }
 
     @Test
@@ -97,9 +112,54 @@ class IdleHoldTest {
     }
 
     @Test
-    fun switchingToContinuousKeepsTheHeldFile() {
-        finish("a", 0)
-        assertEquals(listOf("a", "b") to emptyList<String>(), finish("b", 30_000, mode = RecordMode.CONTINUOUS))
+    fun continuousToMotionEndsOnFirstStatusAndKeepsTheContinuousFile() {
+        val segment = Segment("continuous", 0, 0)
+        assertTrue(ClipPolicy.shouldRollOver(RecordMode.CONTINUOUS, RecordMode.MOTION, segment, 0, 300, 100))
+        val result = hold.onFinished(segment, RecordMode.CONTINUOUS)
+        assertEquals(listOf(segment), result.save)
+        assertTrue(result.discard.isEmpty())
+        assertEquals(emptyList<String>() to emptyList<String>(), finish("quiet", 200))
+        assertEquals("quiet", hold.flush()?.file)
+    }
+
+    @Test
+    fun motionToContinuousEndsOnFirstStatusWithoutSavingExtraQuietFiles() {
+        finish("previous", 0)
+        val quiet = Segment("quiet", 30_000, 30_000)
+        assertTrue(ClipPolicy.shouldRollOver(RecordMode.MOTION, RecordMode.CONTINUOUS, quiet, 0, 300, 30_100))
+        val result = hold.onFinished(quiet, RecordMode.MOTION)
+        assertTrue(result.save.isEmpty())
+        assertEquals(listOf("previous"), result.discard.map { it.file })
+        assertEquals(
+            listOf("continuous") to listOf("quiet"),
+            finish("continuous", 30_200, mode = RecordMode.CONTINUOUS)
+        )
+        assertNull(hold.flush())
+    }
+
+    @Test
+    fun switchingAfterEarlyMotionKeepsTheLeadInAndEachActiveFileOnce() {
+        finish("previous", 0)
+        val active = Segment("active", 30_000, 30_000).apply { onMotion(30_050) }
+        assertTrue(ClipPolicy.shouldRollOver(RecordMode.MOTION, RecordMode.CONTINUOUS, active, 0, 300, 30_100))
+        val result = hold.onFinished(active, RecordMode.MOTION)
+        assertEquals(listOf("previous", "active"), result.save.map { it.file })
+        assertTrue(result.discard.isEmpty())
+        assertEquals(
+            listOf("continuous") to emptyList<String>(),
+            finish("continuous", 30_200, mode = RecordMode.CONTINUOUS)
+        )
+        assertNull(hold.flush())
+    }
+
+    @Test
+    fun earlyActivityInTheFirstContinuousFileStillKeepsItsLeadIn() {
+        finish("quiet", 0)
+        assertEquals(
+            listOf("quiet", "continuous") to emptyList<String>(),
+            finish("continuous", 30_000, motionAt = 30_500, mode = RecordMode.CONTINUOUS)
+        )
+        assertNull(hold.flush())
     }
 
     @Test

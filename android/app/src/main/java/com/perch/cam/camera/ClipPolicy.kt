@@ -53,9 +53,17 @@ object ClipPolicy {
     fun effectiveMode(s: PerchSettings): RecordMode =
         if (s.motionDetectionEnabled || s.objectDetectionEnabled) s.recordMode else RecordMode.CONTINUOUS
 
-    fun shouldRollOver(mode: RecordMode, segment: Segment<*>, seconds: Long, maxSeconds: Long, nowMs: Long): Boolean {
-        if (seconds >= maxSeconds) return true
-        if (mode == RecordMode.CONTINUOUS) return false
+    fun shouldRollOver(
+        startMode: RecordMode,
+        currentMode: RecordMode,
+        segment: Segment<*>,
+        seconds: Long,
+        maxSeconds: Long,
+        nowMs: Long
+    ): Boolean {
+        // The filename and save decision belong to the same mode, even during a settings change.
+        if (startMode != currentMode || seconds >= maxSeconds) return true
+        if (startMode == RecordMode.CONTINUOUS) return false
         val last = segment.lastActivityMs ?: return seconds >= IDLE_SECONDS
         return nowMs - last >= QUIET_MS
     }
@@ -75,8 +83,8 @@ class IdleHold<F> {
         return if (awaitingFinalFile) null else flush()
     }
 
-    fun onFinished(segment: Segment<F>, mode: RecordMode): Decision<F> {
-        val keep = segment.hadActivity || mode == RecordMode.CONTINUOUS
+    fun onFinished(segment: Segment<F>, startMode: RecordMode): Decision<F> {
+        val keep = segment.hadActivity || startMode == RecordMode.CONTINUOUS
         if (segment.startedElapsedMs < latestFinishedStartMs) {
             return if (keep) Decision(listOf(segment), emptyList())
             else Decision(emptyList(), listOf(segment))
@@ -91,7 +99,8 @@ class IdleHold<F> {
             val showsTheStart = first != null && first - segment.startedElapsedMs in 0L..ClipPolicy.PREROLL_MS
             val gap = segment.startedElapsedMs - previous.startedElapsedMs - previous.durationMs
             val follows = gap in 0L..ClipPolicy.MAX_GAP_MS
-            (if (follows && (showsTheStart || mode == RecordMode.CONTINUOUS)) save else discard).add(previous)
+            // Starting continuous recording alone cannot authorize saving earlier quiet footage.
+            (if (follows && showsTheStart) save else discard).add(previous)
         }
         when {
             keep -> save.add(segment)

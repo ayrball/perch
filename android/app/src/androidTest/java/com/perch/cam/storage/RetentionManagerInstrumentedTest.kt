@@ -278,6 +278,44 @@ class RetentionManagerInstrumentedTest {
     }
 
     @Test
+    fun interruptedMotionDecisionNeverQueuesAnAutomaticUpload() = runBlocking {
+        settings { it.copy(maxStorageGb = 8) }
+        val age = TimeUnit.HOURS.toMillis(3)
+        val undecided = file("PERCH_MOTION_20261101_120000_123_5f912f41-fab4-4210-a312-9719caa5fbcb.mp4", age)
+        val normal = file("PERCH_20261101_120000_123_5f912f41-fab4-4210-a312-9719caa5fbca.mp4", age)
+        manager.enforce()
+        RetentionManager(dao, prefs, dir).enforce()
+        assertEquals(normal.absolutePath, dao.getRecordingsByStatus(UploadStatus.PENDING).single().filePath)
+        val local = dao.getRecordingsByStatus(UploadStatus.PRIVATE_LOCAL).single()
+        assertEquals(undecided.absolutePath, local.filePath)
+        assertTrue(local.localAvailable && local.recovered)
+        assertEquals("video", undecided.readText())
+    }
+
+    @Test
+    fun failedQuietDeletionStaysOutOfBackupAcrossRetentionInstances() = runBlocking {
+        settings { it.copy(maxStorageGb = 8) }
+        val markers = File(dir, "private-markers")
+        val stale = TimeUnit.HOURS.toMillis(3)
+        val quiet = file("quiet.mp4", ageMs = stale)
+        val interrupted = file("quiet-2.mp4", ageMs = stale)
+        val guard = QuietDiscard({ markers }, {}, delete = { false })
+        guard.register(quiet)
+        // The service and backup worker can start retention before the discard job runs.
+        RetentionManager(dao, prefs, dir, markers).enforce()
+        assertEquals(interrupted.absolutePath, dao.rows.value.single().filePath)
+        guard.finish(quiet)
+        val marker = guard.markerFor(quiet)
+        assertTrue(marker.isFile)
+        assertEquals(0L, marker.length())
+        // A new manager must honor the marker after the in-memory guard clears.
+        RetentionManager(dao, prefs, dir, markers).enforce()
+        assertEquals("video", quiet.readText())
+        assertEquals(interrupted.absolutePath, dao.getRecordingsByStatus(UploadStatus.PENDING).single().filePath)
+        assertTrue(dao.rows.value.single().recovered)
+    }
+
+    @Test
     fun staleUnindexedSegmentsAreRecoveredNotDeleted() = runBlocking {
         settings { it.copy(maxStorageGb = 8) }
         val indexed = recording("indexed.mp4", UploadStatus.PENDING)

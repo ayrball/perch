@@ -4,7 +4,9 @@ import android.content.Context
 import android.util.Log
 import com.perch.cam.PerchApp
 import com.perch.cam.backup.BackupScheduler
+import com.perch.cam.data.MOTION_RECORDING_PREFIX
 import com.perch.cam.data.PerchPreferences
+import com.perch.cam.data.RecordMode
 import com.perch.cam.data.RecordingItem
 import com.perch.cam.data.UploadStatus
 import com.perch.cam.storage.RetentionManager
@@ -20,9 +22,13 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-internal fun recordingFileName(startedAtMs: Long): String {
+internal fun recordingFileName(startedAtMs: Long, mode: RecordMode): String {
+    val prefix = when (mode) {
+        RecordMode.MOTION -> MOTION_RECORDING_PREFIX
+        RecordMode.CONTINUOUS -> "PERCH_"
+    }
     val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date(startedAtMs))
-    return "PERCH_${timestamp}_${UUID.randomUUID()}.mp4"
+    return "${prefix}${timestamp}_${UUID.randomUUID()}.mp4"
 }
 
 class SegmentedRecorder(
@@ -48,8 +54,8 @@ class SegmentedRecorder(
         }
     }
 
-    fun createNextRecordingFile(startedAtMs: Long): File =
-        File(recordingDir, recordingFileName(startedAtMs))
+    fun createNextRecordingFile(startedAtMs: Long, mode: RecordMode): File =
+        File(recordingDir, recordingFileName(startedAtMs, mode))
 
     fun onSegmentCompleted(
         file: File,
@@ -110,11 +116,10 @@ class SegmentedRecorder(
         }
     }
 
-    /** Removes a quiet file. It must leave the disk, or recovery would later index and upload it. */
+    /** Block recovery immediately, then remove the quiet file under the retention lock. */
     fun discard(file: File) {
-        coroutineScope.launch {
-            if (file.exists() && !file.delete()) Log.w(tag, "Could not delete segment")
-        }
+        RetentionManager.registerQuiet(file)
+        coroutineScope.launch { RetentionManager.discardQuiet(file) }
     }
 
     fun getRecordingsDirectory(): File = recordingDir

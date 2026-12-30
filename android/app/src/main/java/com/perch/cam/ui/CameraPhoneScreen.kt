@@ -131,8 +131,7 @@ fun CameraPhoneScreen(
                 backup.driveFull -> "Drive is full"
                 !s.autoUpload -> "Off"
                 backup.lastError != null -> "Check backup"
-                clips.waiting > 0 -> "${clips.waiting} to save"
-                else -> "All saved"
+                else -> clips.backupLabel
             },
             icon = Icons.Outlined.Cloud, onClick = onSettings
         )
@@ -178,10 +177,25 @@ fun CameraPhoneScreen(
     )
 }
 
-private data class ClipSummary(val lastEnded: Long? = null, val waiting: Int = 0) {
+internal data class ClipSummary(
+    val lastEnded: Long? = null,
+    val waiting: Int = 0,
+    val localOnly: Int = 0
+) {
+    val backupLabel: String
+        get() = when {
+            waiting > 0 -> "$waiting to save"
+            localOnly > 0 -> "$localOnly local only"
+            else -> "All saved"
+        }
+
     companion object {
         fun of(items: List<RecordingItem>) = ClipSummary(
-            items.maxOfOrNull { it.endedAt }, items.count { it.localAvailable && it.uploadStatus != UploadStatus.UPLOADED }
+            lastEnded = items.maxOfOrNull { it.endedAt },
+            waiting = items.count {
+                it.localAvailable && it.uploadStatus != UploadStatus.UPLOADED && it.uploadStatus != UploadStatus.PRIVATE_LOCAL
+            },
+            localOnly = items.count { it.localAvailable && it.uploadStatus == UploadStatus.PRIVATE_LOCAL }
         )
     }
 }

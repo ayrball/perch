@@ -38,7 +38,12 @@ object RetentionPlanner {
         var freed = toDelete.sumOf { it.fileSizeBytes }
 
         val evictionOrder = candidates.filter { it.uploadStatus == UploadStatus.UPLOADED } +
-            candidates.filter { it.uploadStatus == UploadStatus.FAILED || it.uploadStatus == UploadStatus.PENDING }
+            candidates.filter {
+                when (it.uploadStatus) {
+                    UploadStatus.FAILED, UploadStatus.PENDING, UploadStatus.PRIVATE_LOCAL -> true
+                    UploadStatus.UPLOADED, UploadStatus.UPLOADING -> false
+                }
+            }
 
         for (item in evictionOrder) {
             if (freed >= target) break

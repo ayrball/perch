@@ -484,3 +484,12 @@ Tests covered retry delays, cancellation, uncertain results and failed lookups.
 An in-memory SQLite test ignored the first insert and simulated a lost reply after the second insert.
 The camera found one row and refreshed the list. A later list error did not hide the confirmed row.
 These tests did not use Google Drive or a physical phone.
+
+### Beta 36 quiet recording privacy
+
+Android passed 548 JVM tests and 136 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+Tests covered failed deletes, marker errors, file collisions, mode changes and owner versus family access.
+The emulator used synthetic files to simulate a lost save decision and a failed deletion.
+A second retention manager skipped the marked file and recovered a normal interrupted recording.
+The unconfirmed motion recording stayed local. Tests did not use real footage, Google Drive or a physical phone.

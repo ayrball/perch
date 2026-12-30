@@ -81,6 +81,19 @@ class RetentionPlannerTest {
     }
 
     @Test
+    fun privateLocalSharesLastResortOrderWithFailedClips() {
+        val items = listOf(
+            rec(1, 100, UploadStatus.FAILED),
+            rec(2, 100, UploadStatus.PRIVATE_LOCAL),
+            rec(3, 100, UploadStatus.FAILED),
+            rec(4, 100, UploadStatus.UPLOADED)
+        )
+        assertEquals(listOf(4L), ids(RetentionPlanner.plan(items, 0, policy(400, deleteAfterUpload = true))))
+        assertEquals(listOf(4L, 1L, 2L), ids(RetentionPlanner.plan(items, 0, policy(100))))
+        assertEquals(listOf(4L, 1L, 2L), ids(RetentionPlanner.plan(items, 0, policy(400, minFreeMb = 300))))
+    }
+
+    @Test
     fun neverTouchesAnUploadInProgress() {
         val items = listOf(rec(1, 500, UploadStatus.UPLOADING), rec(2, 10, UploadStatus.PENDING))
         val plan = RetentionPlanner.plan(items, 10_000 * mb, policy(1))

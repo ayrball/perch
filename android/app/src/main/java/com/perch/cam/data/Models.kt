@@ -4,8 +4,12 @@ enum class UploadStatus {
     PENDING,
     UPLOADING,
     UPLOADED,
-    FAILED
+    FAILED,
+    /** Recovered motion footage without a confirmed save decision. Never queue for backup. */
+    PRIVATE_LOCAL
 }
+
+internal const val MOTION_RECORDING_PREFIX = "PERCH_MOTION_"
 
 enum class AlertType {
     MOTION,

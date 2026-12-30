@@ -4,6 +4,7 @@ import com.perch.cam.data.AlertEvent
 import com.perch.cam.data.CLIP_RANGE_LIMIT
 import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.RecordingItem
+import com.perch.cam.data.UploadStatus
 import com.perch.cam.away.AwayKeys
 import com.perch.cam.streaming.BadOfferException
 import com.perch.cam.streaming.TooManyViewersException
@@ -310,7 +311,7 @@ class ControlApi(
             }
             parts.size == 3 && parts[0] == "clips" && parts[2] == "video" -> allow(method, "GET") {
                 val clip = parts[1].toLongOrNull()?.let { backend.clip(it) }
-                file(clip?.takeIf { it.localAvailable }?.filePath, "video/mp4")
+                file(clip?.takeIf { it.localAvailable && (guest == null || it.visibleToFamily()) }?.filePath, "video/mp4")
             }
             else -> error(404, "Not found")
         }
@@ -363,6 +364,8 @@ class ControlApi(
         }
     }
 
+    private fun RecordingItem.visibleToFamily() = uploadStatus != UploadStatus.PRIVATE_LOCAL
+
     private suspend fun eventsWithClips(limit: Int, from: Long, to: Long, family: Boolean): List<Map<String, Any?>> {
         val events = backend.events(limit, from, to)
         if (events.isEmpty()) return emptyList()
@@ -373,7 +376,8 @@ class ControlApi(
         suspend fun window(start: Long, end: Long): ClipMatcher? {
             val clips = backend.clips(start, end + 1)
             if (start != end && clips.size >= CLIP_RANGE_LIMIT) return null
-            return ClipMatcher(clips, current, now)
+            val visible = if (family) clips.filter { it.visibleToFamily() } else clips
+            return ClipMatcher(visible, current, now)
         }
         val ordered = events.sortedBy { it.timestamp }
         val matches = mutableMapOf<AlertEvent, ClipMatcher.Match>()

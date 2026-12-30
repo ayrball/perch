@@ -1,8 +1,21 @@
-# Perch 2.0 beta 35
+# Perch 2.0 beta 36
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Quiet clips
+
+When Perch cannot delete a quiet clip, it saves a private marker to exclude that clip from backup.
+If it cannot save the marker, it tries to move the clip outside the recording list.
+The file can still use phone storage.
+If Android stops Perch before it finishes, recovery keeps unconfirmed motion clips on the camera.
+Only the owner can view these recovered clips. Perch excludes them from automatic Drive backup.
+This also applies if a motion clip loses its database entry. The normal storage limit still applies.
+This change applies to new discard decisions. It does not identify older quiet clips.
+Changing modes ends the current clip at the next recording status update.
+Perch uses the starting mode to decide whether to keep that clip.
+Switching to continuous recording no longer saves earlier quiet footage unless it shows the start of activity.
 
 ## Recording list recovery
 

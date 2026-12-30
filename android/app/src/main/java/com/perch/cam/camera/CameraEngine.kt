@@ -844,11 +844,12 @@ class CameraEngine(
             return
         }
 
+        val startMode = ClipPolicy.effectiveMode(settings)
         val session = idleHold
         val finalFile = CameraLifetime.FinalFile()
         val segment by lazy(LazyThreadSafetyMode.NONE) {
             val now = System.currentTimeMillis()
-            Segment(segmentedRecorder.createNextRecordingFile(now), now, SystemClock.elapsedRealtime())
+            Segment(segmentedRecorder.createNextRecordingFile(now, startMode), now, SystemClock.elapsedRealtime())
         }
         var enableAudio = false
         var recordingHandle: Recording? = null
@@ -874,8 +875,8 @@ class CameraEngine(
                     progress.onStatus(event.recordingStats.recordedDurationNanos, now)
                     _engineState.update { it.copy(currentRecordingSeconds = durationSeconds) }
 
-                    val mode = ClipPolicy.effectiveMode(preferences.settingsFlow.value)
-                    if (ClipPolicy.shouldRollOver(mode, segment, durationSeconds, plan.durationSeconds, now)) {
+                    val currentMode = ClipPolicy.effectiveMode(preferences.settingsFlow.value)
+                    if (ClipPolicy.shouldRollOver(startMode, currentMode, segment, durationSeconds, plan.durationSeconds, now)) {
                         Log.d(tag, "Recording segment rolling over")
                         try {
                             rollingOver = true
@@ -898,10 +899,10 @@ class CameraEngine(
                     // still leave a playable file; onSegmentCompleted skips empty/missing ones.
                     Log.d(tag, "Recording segment finalized")
                     if (lifetime.released && currentFinalFile === finalFile) {
-                        finalFile.onFinalize { forceKeep -> keepOrDiscard(segment, session, forceKeep) }
+                        finalFile.onFinalize { forceKeep -> keepOrDiscard(segment, session, startMode, forceKeep) }
                         return
                     }
-                    keepOrDiscard(segment, session)
+                    keepOrDiscard(segment, session, startMode)
                     if (lifetime.released || currentSegment !== segment) return
                     clearRecording()
 
@@ -970,7 +971,7 @@ class CameraEngine(
         currentSegment = segment
         recordingHandle = newRecording
         activeRecording = newRecording
-        _engineState.update { it.copy(isSavingClip = ClipPolicy.effectiveMode(settings) == RecordMode.CONTINUOUS) }
+        _engineState.update { it.copy(isSavingClip = startMode == RecordMode.CONTINUOUS) }
     }
 
     private fun clearRecording() {
@@ -982,8 +983,13 @@ class CameraEngine(
         }
     }
 
-    private fun keepOrDiscard(segment: Segment<File>, session: IdleHold<File>, forceKeep: Boolean = false) {
-        val decision = session.onFinished(segment, ClipPolicy.effectiveMode(preferences.settingsFlow.value))
+    private fun keepOrDiscard(
+        segment: Segment<File>,
+        session: IdleHold<File>,
+        startMode: RecordMode,
+        forceKeep: Boolean = false
+    ) {
+        val decision = session.onFinished(segment, startMode)
         // A timeout leaves activity unknown. Preserve only this file and its actual detection flags.
         fun save(clip: Segment<File>) {
             segmentedRecorder.onSegmentCompleted(clip.file, clip.durationSeconds, clip.hadMotion, clip.hadPerson, clip.startedAtMs)

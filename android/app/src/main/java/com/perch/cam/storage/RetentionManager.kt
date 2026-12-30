@@ -1,6 +1,8 @@
 package com.perch.cam.storage
 
 import android.util.Log
+import com.perch.cam.PerchApp
+import com.perch.cam.data.MOTION_RECORDING_PREFIX
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.RecordingDao
 import com.perch.cam.data.RecordingItem
@@ -13,6 +15,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.TimeUnit
 
+// A crash or concurrent scan can precede quiet discard registration. Only a normal
+// completion can authorize backup of a segment started in motion mode.
+internal fun orphanUploadStatus(fileName: String): UploadStatus =
+    if (fileName.startsWith(MOTION_RECORDING_PREFIX)) UploadStatus.PRIVATE_LOCAL else UploadStatus.PENDING
+
 /**
  * Keeps the recordings folder inside the configured size budget so a 24/7 camera never fills
  * the phone. Safe to call often and from several places; runs are serialized.
@@ -20,11 +27,30 @@ import java.util.concurrent.TimeUnit
 class RetentionManager(
     private val recordingDao: RecordingDao,
     private val preferences: PerchPreferences,
-    private val recordingDir: File
+    private val recordingDir: File,
+    markerDir: File? = null
 ) {
     private val tag = "Perch:Retention"
 
+    private val exclusions = if (markerDir == null) defaultExclusions else quietDiscard { markerDir }
+
     companion object {
+        private fun quietDiscard(directory: () -> File) = QuietDiscard(
+            markerDir = directory,
+            warn = { Log.w("Perch:Retention", it) }
+        )
+
+        // Resolve Android storage only inside the IO worker, never during registration.
+        private val defaultExclusions = quietDiscard {
+            File(checkNotNull(PerchApp.instance.noBackupFilesDir), "quiet-discard")
+        }
+
+        internal fun registerQuiet(file: File) = defaultExclusions.register(file)
+
+        internal suspend fun discardQuiet(file: File) = withContext(Dispatchers.IO + NonCancellable) {
+            mutex.withLock { defaultExclusions.finish(file) }
+        }
+
         // One lock for every instance: the service, each finished segment and the upload worker
         // all create their own RetentionManager and must not act on stale snapshots in parallel.
         private val mutex = Mutex()
@@ -115,7 +141,7 @@ class RetentionManager(
     /**
      * Segments without a database row (the app was killed mid-segment, or indexing failed) used to
      * be deleted. They can hold the only footage of whatever happened, so they are indexed as
-     * "recovered" instead and handled like any other recording (upload, retention). Empty files
+     * "recovered" instead. New motion orphans stay local and count toward the cap. Empty files
      * carry nothing and are removed. Files younger than [ORPHAN_MIN_AGE_MS] are skipped: one of
      * them is the segment being written right now.
      */
@@ -126,6 +152,7 @@ class RetentionManager(
             ?.filter { it.absolutePath !in known && it.lastModified() < cutoff }
             .orEmpty()
         for (file in orphans) {
+            if (exclusions.excludes(file)) continue
             if (file.length() == 0L) {
                 if (file.delete()) Log.d(tag, "Removed empty orphan")
                 continue
@@ -138,6 +165,7 @@ class RetentionManager(
                     durationSeconds = file.length() * 8 / bitrate.coerceAtLeast(1),
                     fileSizeBytes = file.length(),
                     createdAtTimestamp = file.lastModified(),
+                    uploadStatus = orphanUploadStatus(file.name),
                     recovered = true
                 )
             )
