@@ -567,3 +567,15 @@ Lint reported 0 errors, 90 warnings and 5 hints.
 The ARM debug APK passed signature, alignment, version, asset and library checks.
 We did not test real phones, Google accounts or a live role switch during backup.
 The web viewer and service did not change. We skipped their suites.
+
+### Beta 44 Drive settings in viewer mode
+
+Run AlertNavigationTest and BackupRunPolicyTest with synthetic settings.
+These check warning destinations, Back, saved requests and backup scheduling decisions.
+To try it on a former camera with Drive connected, select Drive on this phone in viewer Settings.
+With zero paired cameras, use the same button on the camera setup screen.
+All 588 JVM tests and 153 Android 15 PerchTest emulator tests passed.
+Lint reported 0 errors, 90 warnings and 5 hints.
+The ARM debug APK passed signature, alignment, version, asset and library checks.
+We did not test the Drive screen end to end, real sign-in, physical phones or live transfers.
+The web viewer and service did not change. We skipped their suites.

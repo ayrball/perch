@@ -1,10 +1,16 @@
-# Perch 2.0 beta 43
+# Perch 2.0 beta 44
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
 
 ## Viewer and Backup Notifications
+
+Tap a Drive warning to open Drive settings for this phone. Unlock the viewer first if prompted.
+You can also select **Drive on this phone** in viewer Settings or on the first camera setup screen.
+Use **Sign in again** or **Disconnect Drive** without switching roles. Paired cameras keep their own settings.
+Turning on uploads or changing the network rule while uploads are on schedules another check for queued clips.
+Perch waits for an unmetered network when **Only on Wi-Fi** is on.
 
 After you switch to viewer mode, Perch can show the viewer status and a Drive warning together.
 Updating or stopping viewer alerts keeps the Drive warning visible. Clearing the warning keeps the viewer status visible.

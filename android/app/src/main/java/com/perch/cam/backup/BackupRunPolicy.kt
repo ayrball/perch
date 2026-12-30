@@ -3,8 +3,11 @@ package com.perch.cam.backup
 import com.perch.cam.data.PerchSettings
 
 internal object BackupRunPolicy {
+    fun enabled(settings: PerchSettings): Boolean =
+        settings.autoUpload && settings.googleDriveConnected && settings.googleDriveAccount.isNotBlank()
+
     fun matches(start: PerchSettings, latest: PerchSettings): Boolean =
-        latest.autoUpload && latest.googleDriveConnected && latest.googleDriveAccount.isNotBlank() &&
+        enabled(latest) &&
             latest.googleDriveAccount == start.googleDriveAccount &&
             latest.cameraId == start.cameraId && latest.cameraName == start.cameraName &&
             latest.driveKeepDays == start.driveKeepDays && latest.driveMaxGb == start.driveMaxGb

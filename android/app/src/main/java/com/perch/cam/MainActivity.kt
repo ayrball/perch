@@ -24,10 +24,33 @@ import com.perch.cam.receiver.HandsFree
 import com.perch.cam.service.RecordingService
 import com.perch.cam.ui.LocalViewer
 import com.perch.cam.ui.OpenCamera
+import com.perch.cam.ui.OpenRequest
+import com.perch.cam.ui.OpenSettings
 import com.perch.cam.ui.PerchUi
 import com.perch.cam.ui.PhoneActions
 import com.perch.cam.ui.ViewerSession
 import com.perch.cam.util.PermissionHelper
+
+internal fun OpenRequest?.savePendingCamera(
+    putString: (String, String) -> Unit,
+    putBoolean: (String, Boolean) -> Unit,
+    putLong: (String, Long) -> Unit
+) {
+    if (this !is OpenCamera) return
+    putString(MainActivity.EXTRA_CAMERA_ID, id)
+    putBoolean(MainActivity.EXTRA_SHOW_DAY, day)
+    putLong(MainActivity.EXTRA_EVENT_TIMESTAMP, timestamp)
+}
+
+internal fun restorePendingCamera(
+    getString: (String) -> String?,
+    getBoolean: (String, Boolean) -> Boolean,
+    getLong: (String) -> Long
+): OpenCamera? {
+    val id = getString(MainActivity.EXTRA_CAMERA_ID) ?: return null
+    // Older saved states only stored day alerts.
+    return OpenCamera(id, getBoolean(MainActivity.EXTRA_SHOW_DAY, true), getLong(MainActivity.EXTRA_EVENT_TIMESTAMP))
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -61,8 +84,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // Set when a notification asks to open Settings (e.g. "Google Drive needs you to sign in").
-    private val openSettingsRequest = mutableStateOf(false)
+    // Only the latest notification tap waits for viewer unlock.
+    private val pending = mutableStateOf<OpenRequest?>(null)
 
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -77,13 +100,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // Set when an alert is tapped: the camera, and whether to show its day instead of its picture.
-    private val openCameraRequest = mutableStateOf<OpenCamera?>(null)
-
     private fun readRequest(intent: Intent) {
-        if (intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) openSettingsRequest.value = true
-        intent.getStringExtra(EXTRA_CAMERA_ID)?.let { id ->
-            openCameraRequest.value = OpenCamera(
+        if (intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {
+            pending.value = OpenSettings
+        } else intent.getStringExtra(EXTRA_CAMERA_ID)?.let { id ->
+            pending.value = OpenCamera(
                 id, intent.getBooleanExtra(EXTRA_SHOW_DAY, false), intent.getLongExtra(EXTRA_EVENT_TIMESTAMP, 0L)
             )
         }
@@ -98,22 +119,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        openCameraRequest.value?.takeIf { it.day }?.let {
-            outState.putString(EXTRA_CAMERA_ID, it.id)
-            outState.putLong(EXTRA_EVENT_TIMESTAMP, it.timestamp)
-        }
+        if (pending.value == OpenSettings) outState.putBoolean(EXTRA_OPEN_SETTINGS, true)
+        pending.value.savePendingCamera(outState::putString, outState::putBoolean, outState::putLong)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         openedItself = HandsFree.onActivityOpened(this, cameraRuns = false)
-        // Restore only a pending day request. Replaying the intent would undo manual selections.
+        // Restore only pending requests. Replaying the intent would undo manual selections.
         if (savedInstanceState == null) {
             intent?.let(::readRequest)
+        } else if (savedInstanceState.getBoolean(EXTRA_OPEN_SETTINGS)) {
+            pending.value = OpenSettings
         } else {
-            savedInstanceState.getString(EXTRA_CAMERA_ID)?.let { id ->
-                openCameraRequest.value = OpenCamera(id, day = true, timestamp = savedInstanceState.getLong(EXTRA_EVENT_TIMESTAMP))
-            }
+            pending.value = restorePendingCamera(
+                savedInstanceState::getString, savedInstanceState::getBoolean, savedInstanceState::getLong
+            )
         }
 
         preferences = PerchPreferences(this)
@@ -132,15 +153,14 @@ class MainActivity : ComponentActivity() {
         val session = viewer
         setContent {
             CompositionLocalProvider(LocalViewer provides session) {
+                val request = pending.value
                 PerchUi(
                     prefs = preferences,
                     service = recordingService.value,
                     stopped = monitoringStopped.value,
                     hasCamera = hasCamera.value,
-                    openSettings = openSettingsRequest.value,
-                    onSettingsOpened = { openSettingsRequest.value = false },
-                    openCamera = openCameraRequest.value,
-                    onCameraOpened = { openCameraRequest.value = null },
+                    request = request,
+                    onOpened = { if (pending.value === request) pending.value = null },
                     appScope = lifecycleScope,
                     actions = actions
                 )

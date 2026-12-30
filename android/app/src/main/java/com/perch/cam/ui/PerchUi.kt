@@ -5,6 +5,8 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -15,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -39,7 +42,8 @@ import com.perch.cam.viewer.CameraStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.map
 
-private sealed interface Page {
+internal sealed interface Page {
+    object LocalDrive : Page
     object Settings : Page
     object ShowCode : Page
     object AddCamera : Page
@@ -51,8 +55,41 @@ private sealed interface Page {
     data class Clip(val events: List<CameraEvent>, val event: CameraEvent) : Page
 }
 
+// Save destinations only. The viewer must unlock before the Drive page can read the account.
+internal enum class SavedSettings {
+    CAMERA, DRIVE, DRIVE_FROM_SETTINGS;
+
+    fun restore(role: PhoneRole, driveConnected: Boolean, keyguardClear: Boolean): List<Page>? = when {
+        this == CAMERA -> if (role == PhoneRole.CAMERA && keyguardClear) listOf(Page.Settings) else null
+        role != PhoneRole.VIEWER || !driveConnected -> null
+        this == DRIVE_FROM_SETTINGS -> listOf(Page.Settings, Page.LocalDrive)
+        else -> listOf(Page.LocalDrive)
+    }
+}
+
+internal fun List<Page>.savedSettings(role: PhoneRole): SavedSettings? = when {
+    role == PhoneRole.CAMERA && lastOrNull() == Page.Settings -> SavedSettings.CAMERA
+    role == PhoneRole.VIEWER && lastOrNull() == Page.LocalDrive ->
+        if (getOrNull(lastIndex - 1) == Page.Settings) SavedSettings.DRIVE_FROM_SETTINGS else SavedSettings.DRIVE
+    else -> null
+}
+
+sealed interface OpenRequest
+object OpenSettings : OpenRequest
+
+/** A notification replaces the stack so Back returns home, even without paired cameras. */
+internal fun MutableList<Page>.openSettingsWarning(role: PhoneRole, driveConnected: Boolean) {
+    val destination = when (role) {
+        PhoneRole.CAMERA -> Page.Settings
+        PhoneRole.VIEWER -> if (driveConnected) Page.LocalDrive else return
+        PhoneRole.UNSET -> return
+    }
+    clear()
+    add(destination)
+}
+
 /** Which camera a tapped alert is about. [day] shows what happened instead of the live picture. */
-data class OpenCamera(val id: String, val day: Boolean, val timestamp: Long = 0L)
+data class OpenCamera(val id: String, val day: Boolean, val timestamp: Long = 0L) : OpenRequest
 
 /** What the screens need from the activity. */
 class PhoneActions(
@@ -67,25 +104,27 @@ fun PerchUi(
     service: RecordingService?,
     stopped: Boolean,
     hasCamera: Boolean,
-    openSettings: Boolean,
-    onSettingsOpened: () -> Unit,
-    openCamera: OpenCamera?,
-    onCameraOpened: () -> Unit,
+    request: OpenRequest?,
+    onOpened: () -> Unit,
     appScope: CoroutineScope,
     actions: PhoneActions
 ) {
     val context = LocalContext.current
     val currentSettings by prefs.settingsFlow.collectAsState()
     val role = currentSettings.role
-    // Save only whether camera settings is on top. Hands-free starts can appear over the lock screen.
-    val pages = rememberSaveable(role, saver = Saver<SnapshotStateList<Page>, Boolean>(
-        save = { role == PhoneRole.CAMERA && it.lastOrNull() == Page.Settings },
-        restore = { settings ->
-            if (settings && role == PhoneRole.CAMERA &&
+    val pages = rememberSaveable(role, saver = Saver<SnapshotStateList<Page>, SavedSettings>(
+        save = { it.savedSettings(role) },
+        restore = { saved ->
+            // Hands-free camera starts can appear over the lock screen.
+            val keyguardClear = role == PhoneRole.CAMERA &&
                 context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
-            ) mutableStateListOf<Page>(Page.Settings) else null
+            saved.restore(role, currentSettings.googleDriveConnected, keyguardClear)?.let {
+                mutableStateListOf<Page>().apply { addAll(it) }
+            }
         }
     )) { mutableStateListOf<Page>() }
+    // Keep the consent launcher's registration key while the viewer hides the page on lock.
+    val driveState = if (pages.lastOrNull() == Page.LocalDrive) rememberSaveableStateHolder() else null
     val viewer = LocalViewer.current
     if (role == PhoneRole.VIEWER && viewer.lockEnabled) {
         SecureViewer()
@@ -104,24 +143,22 @@ fun PerchUi(
     val back: () -> Unit = { pages.removeLastOrNull() }
     BackHandler(pages.isNotEmpty()) { back() }
 
-    LaunchedEffect(openSettings, role) {
-        if (openSettings && role == PhoneRole.CAMERA) {
-            pages.clear()
-            pages.add(Page.Settings)
-            onSettingsOpened()
+    val openCamera = request as? OpenCamera
+    LaunchedEffect(request, role) {
+        if (request == OpenSettings) {
+            pages.openSettingsWarning(role, currentSettings.googleDriveConnected)
+            onOpened()
+            return@LaunchedEffect
         }
-    }
-
-    LaunchedEffect(openCamera, role) {
         if (openCamera == null || role != PhoneRole.VIEWER) return@LaunchedEffect
         pages.clear()
         if (openCamera.day) {
             prefs.updateSettings { it.copy(viewerMode = ViewerMode.DAY) }
             // DayView consumes the request once it appears. With no cameras it cannot appear.
-            if (links.isEmpty()) onCameraOpened()
+            if (links.isEmpty()) onOpened()
         } else {
             pages.add(Page.Live(openCamera.id))
-            onCameraOpened()
+            onOpened()
         }
     }
 
@@ -187,8 +224,12 @@ fun PerchUi(
         }
 
         PhoneRole.VIEWER -> when (val page = pages.lastOrNull()) {
+            Page.LocalDrive -> if (currentSettings.googleDriveConnected) {
+                driveState!!.SaveableStateProvider("drive") { LocalDriveScreen(prefs, currentSettings, back) }
+            } else LaunchedEffect(page) { back() }
             Page.Settings -> ViewerSettingsScreen(
-                prefs, links, { pages.add(Page.CameraSettings(it.id)) }, { pages.add(Page.AddCamera) }, becomeCamera, back
+                prefs, links, { pages.add(Page.CameraSettings(it.id)) }, { pages.add(Page.AddCamera) },
+                { pages.add(Page.LocalDrive) }, becomeCamera, back
             )
             Page.AddCamera -> AddCameraScreen({ store.add(it); back() }, back)
             is Page.CameraSettings -> links.firstOrNull { it.id == page.id }
@@ -206,10 +247,13 @@ fun PerchUi(
             is Page.Messages -> links.firstOrNull { it.id == page.id }?.let { MessagesScreen(it, back) } ?: LaunchedEffect(page) { back() }
             is Page.Live -> links.firstOrNull { it.id == page.id }?.let { LiveScreen(it, { pages.add(Page.CameraSettings(page.id)) }, back) } ?: LaunchedEffect(page) { back() }
             is Page.Clip -> ClipScreen(links, page.events, page.event, appScope, back)
-            else -> if (links.isEmpty()) NoCameras({ pages.add(Page.AddCamera) }) {
+            else -> if (links.isEmpty()) NoCameras(
+                onAdd = { pages.add(Page.AddCamera) },
+                onDrive = if (currentSettings.googleDriveConnected) ({ pages.add(Page.LocalDrive) }) else null
+            ) {
                 viewer.lock()
                 prefs.updateSettings { it.copy(role = PhoneRole.UNSET) }
-            } else ViewerHome(prefs, links, openCamera?.takeIf { it.day }, onCameraOpened, pages::add)
+            } else ViewerHome(prefs, links, openCamera?.takeIf { it.day }, onOpened, pages::add)
         }
     }
 }
@@ -246,15 +290,16 @@ private fun ViewerHome(
 }
 
 @Composable
-private fun NoCameras(onAdd: () -> Unit, onBack: () -> Unit) = Screen {
+private fun NoCameras(onAdd: () -> Unit, onDrive: (() -> Unit)?, onBack: () -> Unit) = Screen {
     BackHandler(onBack = onBack)
     TopBar("", onBack)
-    Column(Modifier.weight(1f).padding(horizontal = 20.dp)) {
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Text("Add your first camera", fontSize = 28.sp, fontWeight = FontWeight.Medium)
         Text(
             "Set up Perch on the phone that will be the camera. Then add it here with its code.",
             Modifier.padding(top = 12.dp, bottom = 24.dp), color = palette.muted, fontSize = 16.sp, lineHeight = 23.sp
         )
         MainButton("Add a camera", onClick = onAdd)
+        if (onDrive != null) QuietButton("Drive on this phone", Modifier.padding(top = 12.dp), onClick = onDrive)
     }
 }

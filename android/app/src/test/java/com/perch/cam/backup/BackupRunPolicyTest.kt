@@ -1,6 +1,8 @@
 package com.perch.cam.backup
 
 import com.perch.cam.data.PerchSettings
+import com.perch.cam.data.PhoneRole
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -11,6 +13,36 @@ class BackupRunPolicyTest {
         cameraId = "camera", cameraName = "Porch",
         driveKeepDays = 10, driveMaxGb = 5, wifiOnly = true
     )
+
+    private fun viewerJobs(settings: PerchSettings) = buildList<String> {
+        applyViewerBackupPolicy(
+            settings,
+            updatePeriodic = { add("update") },
+            enqueueIndependent = { add("independent") },
+            cancel = { add("cancel") }
+        )
+    }
+
+    @Test fun enablingViewerUploadsAndChangingNetworkStartIndependentWorkWithoutCancelling() {
+        val disabled = start.copy(role = PhoneRole.VIEWER, autoUpload = false)
+        val enabled = disabled.copy(autoUpload = true)
+        val unrestricted = enabled.copy(wifiOnly = false)
+        val expected = listOf("update", "independent")
+        assertEquals(expected, viewerJobs(enabled))
+        assertEquals(expected, viewerJobs(unrestricted))
+        assertTrue(BackupRunPolicy.allows(enabled, unrestricted, false))
+        assertFalse(BackupRunPolicy.allows(unrestricted, enabled, null))
+        assertFalse(BackupRunPolicy.allows(unrestricted, enabled, false))
+    }
+
+    @Test fun viewerChangesCannotScheduleDisabledOrDisconnectedBackupOrChangeCameraJobs() {
+        val viewer = start.copy(role = PhoneRole.VIEWER)
+        assertEquals(listOf("cancel"), viewerJobs(viewer.copy(autoUpload = false, wifiOnly = false)))
+        assertEquals(listOf("cancel"), viewerJobs(viewer.copy(googleDriveConnected = false)))
+        assertEquals(listOf("cancel"), viewerJobs(viewer.copy(googleDriveAccount = "")))
+        assertTrue(viewerJobs(start.copy(role = PhoneRole.CAMERA)).isEmpty())
+        assertTrue(viewerJobs(start.copy(role = PhoneRole.UNSET)).isEmpty())
+    }
 
     @Test fun onlyOnWifiRequiresKnownUnmeteredNetworkAtStartAndDuringRun() {
         assertFalse(BackupRunPolicy.allows(start, start, false))

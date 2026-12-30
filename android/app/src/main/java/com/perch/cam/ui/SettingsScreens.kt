@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import com.perch.cam.PerchApp
 import com.perch.cam.away.PerchService
 import com.perch.cam.receiver.HandsFree
+import com.perch.cam.backup.BackupScheduler
 import com.perch.cam.backup.BackupStatusStore
 import com.perch.cam.backup.ConnectOutcome
 import com.perch.cam.backup.DriveApiHelper
@@ -66,7 +66,8 @@ import kotlin.math.roundToInt
 /** Settings on a viewer phone: the cameras. */
 @Composable
 fun ViewerSettingsScreen(
-    prefs: PerchPreferences, links: List<CameraLink>, onCamera: (CameraLink) -> Unit, onAdd: () -> Unit, onBecomeCamera: () -> Unit, onBack: () -> Unit
+    prefs: PerchPreferences, links: List<CameraLink>, onCamera: (CameraLink) -> Unit, onAdd: () -> Unit,
+    onDrive: () -> Unit, onBecomeCamera: () -> Unit, onBack: () -> Unit
 ) = Screen {
     val context = LocalContext.current
     val s by prefs.settingsFlow.collectAsState()
@@ -80,6 +81,7 @@ fun ViewerSettingsScreen(
     }
     TopBar("Settings", onBack)
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        if (s.googleDriveConnected) QuietButton("Drive on this phone", Modifier.padding(16.dp), onClick = onDrive)
         GroupTitle("Cameras")
         links.forEach { link ->
             val state by link.state.whileVisible()
@@ -449,7 +451,16 @@ fun CameraSettingsScreen(
 }
 
 @Composable
-private fun DriveSection(prefs: PerchPreferences, s: PerchSettings) {
+internal fun LocalDriveScreen(prefs: PerchPreferences, s: PerchSettings, onBack: () -> Unit) = Screen {
+    TopBar("Drive on this phone", onBack)
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        Note("These settings only affect clips stored on this phone. Paired cameras keep their own settings.", Modifier.padding(16.dp))
+        DriveSection(prefs, s, viewer = true)
+    }
+}
+
+@Composable
+private fun DriveSection(prefs: PerchPreferences, s: PerchSettings, viewer: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val connector = remember { DriveConnector(context) }
@@ -459,30 +470,29 @@ private fun DriveSection(prefs: PerchPreferences, s: PerchSettings) {
     var account by remember { mutableStateOf<String?>(null) }
     var askDisconnect by remember { mutableStateOf(false) }
     // The launchers call back into connect(), which in turn launches them.
-    val connect = remember { mutableStateOf<(String) -> Unit>({}) }
+    lateinit var connect: (String) -> Unit
 
     val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        val a = account
-        if (r.resultCode == Activity.RESULT_OK && a != null) connect.value(a) else {
+        // After viewer unlock, read the existing account again. Never save its name in UI state.
+        val a = if (viewer) s.googleDriveAccount.takeIf { it.isNotBlank() } else account
+        if (r.resultCode == Activity.RESULT_OK && a != null) connect(a) else {
             busy = false
             error = "Google Drive access was not allowed."
         }
     }
     val choose = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val a = r.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
-        if (r.resultCode == Activity.RESULT_OK && !a.isNullOrBlank()) connect.value(a)
+        if (r.resultCode == Activity.RESULT_OK && !a.isNullOrBlank()) connect(a)
     }
-    SideEffect {
-        connect.value = { a ->
-            busy = true
-            error = null
-            account = a
-            scope.launch {
-                when (val outcome = connector.connect(a)) {
-                    is ConnectOutcome.Connected -> busy = false
-                    is ConnectOutcome.NeedsConsent -> consent.launch(outcome.intent)
-                    is ConnectOutcome.Error -> { busy = false; error = outcome.message }
-                }
+    connect = { a ->
+        busy = true
+        error = null
+        account = a
+        scope.launch {
+            when (val outcome = connector.connect(a)) {
+                is ConnectOutcome.Connected -> busy = false
+                is ConnectOutcome.NeedsConsent -> consent.launch(outcome.intent)
+                is ConnectOutcome.Error -> { busy = false; error = outcome.message }
             }
         }
     }
@@ -500,14 +510,22 @@ private fun DriveSection(prefs: PerchPreferences, s: PerchSettings) {
             ValueRow("Drive space used", if (total != null && total > 0) "${formatBytes(used)} of ${formatBytes(total)}" else formatBytes(used))
             Line()
         }
-        SwitchRow("Save clips to Drive", s.autoUpload) { on -> prefs.updateSettings { it.copy(autoUpload = on) } }
+        fun updateBackup(change: (PerchSettings) -> PerchSettings) {
+            prefs.updateSettings(change)
+            if (viewer) BackupScheduler(context.applicationContext).onViewerBackupChanged()
+        }
+        SwitchRow("Save clips to Drive", s.autoUpload) { on -> updateBackup { it.copy(autoUpload = on) } }
         Line()
-        SwitchRow("Only on Wi-Fi", s.wifiOnly) { on -> prefs.updateSettings { it.copy(wifiOnly = on) } }
+        SwitchRow("Only on Wi-Fi", s.wifiOnly) { on -> updateBackup { it.copy(wifiOnly = on) } }
         Line()
-        if (backup.driveFull) Note("Your Google Drive is full. Delete files there, or set a lower space limit above.", Modifier.padding(16.dp), danger = true)
+        if (backup.driveFull) Note(
+            if (viewer) "Your Google Drive is full. Free up space in Google Drive."
+            else "Your Google Drive is full. Delete files there, or set a lower space limit above.",
+            Modifier.padding(16.dp), danger = true
+        )
         Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (backup.needsAuth) MainButton(if (busy) "Connecting" else "Sign in again", enabled = !busy) { connect.value(s.googleDriveAccount) }
-            QuietButton("Disconnect Drive") { askDisconnect = true }
+            if (viewer || backup.needsAuth) MainButton(if (busy) "Connecting" else "Sign in again", enabled = !busy) { connect(s.googleDriveAccount) }
+            QuietButton("Disconnect Drive", enabled = !viewer || !busy) { askDisconnect = true }
         }
     }
     error?.let { Note(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), danger = true) }
