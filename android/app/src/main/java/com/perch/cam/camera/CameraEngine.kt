@@ -200,7 +200,7 @@ class CameraEngine(
     private val scheduler = AnalysisScheduler()
 
     // Recording waits while retention frees space for the next segment.
-    private val recordingDeferred: Boolean get() = lifetime.storagePending || lifetime.retryPending
+    private val recordingDeferred: Boolean get() = lifetime.recordingDeferred
     private val storageBackoff = RestartBackoff(baseMs = 30_000L, maxMs = 10 * 60_000L)
 
     private val motionDetector = MotionDetector()
@@ -390,12 +390,18 @@ class CameraEngine(
             }
             forgetScene()
             useCasesBound = true
+            lifetime.cancelBindRetry()
             applyZoom()
             applyExposure()
             Log.d(tag, "Camera use cases bound (front=$front, wanted=${effectiveQuality().label}, bound=${bound.label})")
         } catch (e: Exception) {
-            Log.e(tag, "Use case binding failed; will retry in ${BIND_RETRY_MS / 1000}s")
-            scheduleBindRetry()
+            Log.e(tag, "Camera setup failed")
+            if (!useCasesBound) {
+                lifetime.scheduleBindRetry {
+                    lifetime.requestRebind()
+                    rebindAndResumeIfRequested()
+                }
+            }
         }
     }
 
@@ -445,22 +451,6 @@ class CameraEngine(
             }
         }
         throw last ?: IllegalStateException("No recording quality works")
-    }
-
-    /**
-     * A failed bind (camera busy, unsupported combination) must not leave a "recording" service
-     * that records nothing: keep retrying, and resume recording once the camera comes back.
-     */
-    private fun scheduleBindRetry() {
-        coroutineScope.launch {
-            delay(BIND_RETRY_MS)
-            if (lifetime.released || useCasesBound) return@launch
-            lifetime.requestRebind()
-            rebindIfPending()
-            if (useCasesBound && lifetime.recordingRequested && activeRecording == null) {
-                startContinuousRecording()
-            }
-        }
     }
 
     private fun startWatchdog() {
@@ -518,8 +508,7 @@ class CameraEngine(
         }
         clearRecording()
         lifetime.requestRebind()
-        rebindIfPending()
-        if (useCasesBound && lifetime.recordingRequested && !recordingDeferred) startContinuousRecording()
+        rebindAndResumeIfRequested()
     }
 
     /**
@@ -536,13 +525,23 @@ class CameraEngine(
                 } catch (e: Exception) {
                     Log.e(tag, "Error stopping segment for re-bind")
                     clearRecording()
-                    rebindIfPending()
-                    if (useCasesBound && lifetime.recordingRequested) startContinuousRecording()
+                    rebindAndResumeIfRequested()
                 }
             } else {
-                rebindIfPending()
+                rebindAndResumeIfRequested()
             }
         }
+    }
+
+    private fun rebindAndResumeIfRequested() {
+        lifetime.rebindAndResumeIfRequested(
+            rebind = {
+                rebindIfPending()
+                useCasesBound
+            },
+            recordingActive = { activeRecording != null },
+            start = ::startContinuousRecording
+        )
     }
 
     private fun rebindIfPending() {
@@ -1134,7 +1133,6 @@ class CameraEngine(
 
     private companion object {
         const val DETECTOR_FAILURE_LIMIT = 20
-        const val BIND_RETRY_MS = 5_000L
         const val WATCHDOG_INTERVAL_MS = 5_000L
 
         // CameraState.StateError: MAX_CAMERAS_IN_USE, CAMERA_IN_USE, OTHER_RECOVERABLE_ERROR

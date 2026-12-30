@@ -43,6 +43,27 @@ internal class CameraLifetime(
         var cancel: (() -> Unit)? = null
     }
 
+    // Preview recovery continues while recording is paused. Keep the first deadline.
+    private var bindRetry: Retry? = null
+
+    fun scheduleBindRetry(rebind: () -> Unit) {
+        if (released || bindRetry != null) return
+        val owner = Retry()
+        bindRetry = owner
+        owner.cancel = schedule(5_000L) {
+            if (bindRetry === owner && !released) {
+                bindRetry = null
+                rebind()
+            }
+        }
+    }
+
+    fun cancelBindRetry() {
+        val pending = bindRetry
+        bindRetry = null
+        pending?.cancel?.invoke()
+    }
+
     private var retry: Retry? = null
     val retryPending: Boolean get() = retry != null
 
@@ -83,6 +104,18 @@ internal class CameraLifetime(
         return true
     }
 
+    val recordingDeferred: Boolean get() = storagePending || retryPending
+
+    fun rebindAndResumeIfRequested(
+        rebind: () -> Boolean,
+        recordingActive: () -> Boolean,
+        start: () -> Unit
+    ) {
+        // Binding can change the recording state. Check it after preview recovery.
+        if (released || !rebind()) return
+        if (recordingRequested && !recordingDeferred && !recordingActive()) start()
+    }
+
     fun resume() {
         if (!released) recordingRequested = true
     }
@@ -114,6 +147,7 @@ internal class CameraLifetime(
     fun release(): Boolean {
         if (released) return false
         released = true
+        cancelBindRetry()
         rebindPending = false
         pause()
         return true

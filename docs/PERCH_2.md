@@ -1,4 +1,4 @@
-# Perch 2.0 beta 50
+# Perch 2.0 beta 51
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
@@ -93,6 +93,24 @@ Switching to continuous recording no longer saves earlier quiet footage unless i
 If the camera cannot confirm a new clip in the database, it checks the exact file path.
 It retries after 1, 3 and 10 seconds. A confirmed entry can trigger immediate backup.
 The camera leaves unconfirmed files for later recovery. Closing the app ends these short retries.
+
+## Camera recovery
+
+Perch binds the camera when it connects the preview, recording and analysis functions to the camera.
+Only binding failures use this 5-second retry timer.
+Restarting or switching cameras tries immediately. A failed attempt keeps the original retry time.
+Opening the camera or stopping the camera service cancels the retry.
+While recording is paused, Perch still restores the preview. Recording stays paused.
+
+### Test Restart and Switch on a Phone
+
+1. Use a viewer paired with the owner code. Open the live picture. Select **More**.
+2. With recording on, select **Camera > Restart**. Confirm **Restart**.
+3. Check that the picture returns and recording continues.
+4. Select **Front or back camera > Switch**. Check that the picture changes and recording continues.
+5. Select **Recording > Pause**. Restart the camera again. Then switch cameras again.
+6. Check that the picture returns after each action and recording stays paused.
+7. Select **Recording > Paused. Resume**. Check that recording resumes.
 
 ## Recording startup recovery
 

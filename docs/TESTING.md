@@ -648,3 +648,12 @@ A failed recording status update must allow another attempt.
 626 JVM tests and 156 Android 15 PerchTest tests passed. Lint reported 0 errors, 90 warnings and 5 hints.
 The ARM APK passed signature, alignment, version and asset checks.
 We skipped physical phones, live accounts and the unchanged Drive layout, web and service suites.
+
+### Beta 51 camera binding recovery
+
+CameraLifetimeTest simulates repeated failures and verifies a single 5-second retry deadline.
+It checks late callbacks, pause, release and the recording decision after a manual or automatic retry.
+634 JVM tests and 156 Android 15 PerchTest tests passed. Lint reported 0 errors, 90 warnings and 5 hints.
+The ARM APK passed signature, alignment, version and asset checks.
+Physical camera switching and hardware failures need a phone. See PERCH_2.md for the manual checks.
+We skipped the unchanged Drive layout, web and service suites.

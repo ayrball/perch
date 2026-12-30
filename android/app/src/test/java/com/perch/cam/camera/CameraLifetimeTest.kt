@@ -18,6 +18,110 @@ class CameraLifetimeTest {
         cancel
     }
 
+    private var binds = 0
+
+    private fun manualRebind(bound: Boolean = true, active: Boolean = false) {
+        life.rebindAndResumeIfRequested(
+            rebind = {
+                binds++
+                bound
+            },
+            recordingActive = { active },
+            start = { starts++ }
+        )
+    }
+
+    @Test fun manualRebindWhilePausedRestoresOnlyPreview() {
+        life.resume()
+        life.pause()
+        manualRebind()
+        assertEquals(1, binds)
+        assertEquals(0, starts)
+    }
+
+    @Test fun manualRebindRespectsRecordingRetryAndStorageWait() {
+        life.resume()
+        life.scheduleRetry(1000) { error("unexpected retry") }
+        manualRebind()
+        life.pause()
+        life.resume()
+        life.startStorage { { } }
+        manualRebind()
+        assertEquals(2, binds)
+        assertEquals(0, starts)
+    }
+
+    @Test fun manualRebindDoesNotDuplicateActiveRecording() {
+        life.resume()
+        manualRebind(active = true)
+        assertEquals(1, binds)
+        assertEquals(0, starts)
+    }
+
+    @Test fun manualRebindStartsRecordingOnlyAfterSuccess() {
+        life.resume()
+        manualRebind(bound = false)
+        assertEquals(0, starts)
+        manualRebind()
+        assertEquals(2, binds)
+        assertEquals(1, starts)
+    }
+
+    @Test fun repeatedBindFailuresKeepOneDeadlinePerAttempt() {
+        var attempts = 0
+        fun failBind() {
+            life.scheduleBindRetry {
+                attempts++
+                failBind()
+            }
+        }
+        repeat(3) { round ->
+            repeat(10) { failBind() }
+            assertEquals(List(round + 1) { 5_000L }, delays)
+            val retry = tasks.last()
+            retry()
+            retry() // A late duplicate cannot take the next attempt.
+            assertEquals(round + 1, attempts)
+        }
+        assertEquals(4, tasks.size)
+        assertEquals(0, cancelled)
+    }
+
+    @Test fun successfulBindCancelsOnlyTheOldRetry() {
+        life.scheduleBindRetry { error("stale bind") }
+        life.cancelBindRetry()
+        assertEquals(1, cancelled)
+        life.scheduleBindRetry { starts++ }
+        tasks.first().invoke()
+        assertEquals(0, starts)
+        tasks.last().invoke()
+        assertEquals(1, starts)
+        assertEquals(listOf(5_000L, 5_000L), delays)
+    }
+
+    @Test fun pauseKeepsPreviewRecoveryAndCancelsRecordingRetry() {
+        life.resume()
+        var previews = 0
+        life.scheduleBindRetry {
+            previews++
+            assertFalse(life.recordingRequested)
+        }
+        life.scheduleRetry(1000) { error("paused recording") }
+        life.pause()
+        assertEquals(1, cancelled)
+        assertEquals(2, tasks.size)
+        tasks.forEach { it() }
+        assertEquals(1, previews)
+    }
+
+    @Test fun releaseCancelsBindRetryAndRejectsLaterFailures() {
+        life.scheduleBindRetry { error("released camera") }
+        life.release()
+        life.scheduleBindRetry { error("new retry after release") }
+        assertEquals(1, cancelled)
+        tasks.single().invoke()
+    }
+
     @Test fun pausedRetryCannotStealNextAttemptEvenIfItRunsLate() {
         life.resume()
         life.scheduleRetry(30_000) { starts++ }
