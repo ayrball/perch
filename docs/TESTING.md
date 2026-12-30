@@ -686,3 +686,12 @@ Server release removed the session and both microphone references. The incoming 
 669 JVM tests and 157 Android 15 PerchTest tests passed. Lint reported 0 errors, 90 warnings and 5 hints.
 The ARM APK passed signature, alignment, version and asset checks.
 The emulator ran without host audio. We skipped physical microphones, live accounts and unchanged web, service and Drive layout tests.
+
+### Beta 55 speaker volume and call interruptions
+
+SpeakerVolumeTest uses simulated volume controls. It checks failed reads and writes, mute, manual changes and overlapping users.
+PlaybackTest checks interrupted preparation, rapid call replacement and delayed speech callbacks.
+690 JVM tests and 157 Android 15 PerchTest tests passed. Lint reported 0 errors, 90 warnings and 5 hints.
+The ARM APK passed signature, alignment, version and asset checks.
+The emulator ran without host audio. Actual loudness and Android audio routing still need a phone.
+We skipped live accounts and the unchanged web, service and Drive layout suites.

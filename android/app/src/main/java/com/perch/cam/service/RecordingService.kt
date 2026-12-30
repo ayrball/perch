@@ -146,7 +146,7 @@ class RecordingService : Service() {
             preferences.settingsFlow.value.viewersCanHear && PermissionHelper.hasAudioPermission(this)
         }
         volume = SpeakerVolume(this) { preferences.settingsFlow.value.speakerVolume }
-        speaker = Speaker(this, volume)
+        speaker = Speaker(this, volume) { whep.callSession.value }
         messages = MessageStore.of(this)
         greeter = Greeter(this, serviceScope, preferences, messages, speaker, alertManager) {
             siren.active.value || whep.callCount.value > 0
@@ -242,15 +242,9 @@ class RecordingService : Service() {
             }
         }
 
-        // Somebody listens or talks: they must be heard, and Perch itself keeps quiet.
+        // Stop earlier playback, but let the owner request playback during this call.
         serviceScope.launch {
-            whep.callCount.map { it > 0 }.distinctUntilChanged().drop(1).collect { inCall ->
-                if (inCall) {
-                    speaker.stop()
-                    volume.raise()
-                } else volume.lower()
-                updateNotification()
-            }
+            volume.followCalls(whep.callSession, speaker::onCallStarted) { updateNotification() }
         }
 
         // Muting takes effect for those who listen now, too.

@@ -39,6 +39,18 @@ class TooManyViewersException : IOException("Too many people are watching")
 /** The offer was not something this phone can answer. */
 class BadOfferException(message: String) : IOException(message)
 
+/** Updated under the viewer mutex. Overlapping listeners share one session. */
+internal class CallSessions {
+    private var nextId = 0L
+    private val active = MutableStateFlow<Long?>(null)
+    val id = active.asStateFlow()
+
+    fun update(count: Int) {
+        if (count == 0) active.value = null
+        else if (active.value == null) active.value = ++nextId
+    }
+}
+
 /**
  * Serves live video straight from the phone: each viewer sends a WebRTC offer (WHEP) and gets the
  * camera over its own peer connection, so no media server is needed. All viewers share one video
@@ -87,9 +99,14 @@ class WhepServer(
     /** Viewers who listen or talk now. */
     val callCount: StateFlow<Int> = _callCount.asStateFlow()
 
+    private val sessions = CallSessions()
+    internal val callSession = sessions.id
+
     private fun count() {
         _viewerCount.value = viewers.values.count { !it.isCall }
-        _callCount.value = viewers.values.count { it.isCall }
+        val calls = viewers.values.count { it.isCall }
+        sessions.update(calls)
+        _callCount.value = calls
     }
 
     fun setFrameRateLimit(fps: Int) = limiter.setFps(fps)

@@ -1,8 +1,24 @@
-# Perch 2.0 beta 54
+# Perch 2.0 beta 55
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Speaker Volume
+
+Calls and announcements continue if Android refuses access to media volume or reports an invalid range.
+Perch leaves muted media alone. It rounds half steps up. For example, 58% of 25 gives level 15.
+If Android fails to confirm the new level because of a read error, Perch retries the read once.
+Overlapping listeners share one call and one volume setting.
+When the last one ends or the service stops, Perch checks the volume again.
+It restores the previous level only if it confirmed the change and the volume still matches its setting.
+If you change the volume to a different level, Perch keeps your change.
+
+When listening or talking starts, Perch interrupts earlier playback and blocks automatic announcements.
+It checks queued requests before preparation and checks again before speech or recorded audio starts.
+You can still use **Say** or **Play** while listening. That permission applies only to the current call.
+When a new call replaces the previous call, Perch stops playback from the previous call.
+Perch ignores delayed speech completion and error reports from earlier requests.
 
 ## Camera Notifications
 

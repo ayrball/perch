@@ -173,7 +173,10 @@ class ServiceControlBackend(
     override fun removeMessage(id: String): Boolean = messageStore.remove(id)
     override fun messageAudio(id: String): File? = messageStore.audio(id)
 
-    override fun play(message: SavedMessage) { scope.launch { greeter.speak(message) } }
+    override fun play(message: SavedMessage) {
+        val requestedDuring = whep.callSession.value
+        scope.launch { greeter.speak(message, requestedDuring) }
+    }
 
     override fun visitorMessage(event: AlertEvent): File? =
         event.takeIf { it.type == AlertType.MESSAGE }?.let {

@@ -92,8 +92,9 @@ class Greeter(
         }
     }
 
-    suspend fun speak(message: SavedMessage): Boolean =
-        message.text?.let { speaker.say(it) } ?: messages.audio(message.id)?.let { speaker.play(it) } ?: false
+    suspend fun speak(message: SavedMessage, requestedDuring: Long? = null): Boolean =
+        message.text?.let { speaker.say(it, requestedDuring) }
+            ?: messages.audio(message.id)?.let { speaker.play(it, requestedDuring) } ?: false
 
     private fun allowed(zones: Int): Boolean {
         val live = preferences.settingsFlow.value

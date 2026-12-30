@@ -17,7 +17,7 @@ class SirenPlayer(context: Context) {
 
     private val tag = "Perch:Siren"
     private val appContext = context.applicationContext
-    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val audioManager by lazy { appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     private val handler = Handler(Looper.getMainLooper())
 
     private var player: MediaPlayer? = null
