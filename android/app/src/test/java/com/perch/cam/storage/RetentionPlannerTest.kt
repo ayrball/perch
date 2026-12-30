@@ -18,6 +18,7 @@ class RetentionPlannerTest {
         fileSizeBytes = sizeMb * mb,
         createdAtTimestamp = id, // id doubles as age: lower id = older
         uploadStatus = status,
+        driveFileId = if (status == UploadStatus.UPLOADED) "drive_$id" else null,
         localAvailable = local
     )
 
@@ -53,6 +54,35 @@ class RetentionPlannerTest {
         )
         val plan = RetentionPlanner.plan(items, 10_000 * mb, policy(10_000, deleteAfterUpload = true))
         assertEquals(listOf(1L, 3L), ids(plan))
+    }
+
+    @Test
+    fun deleteAfterUploadRequiresUploadedStatusAndValidDriveId() {
+        val uploaded = rec(1, 10, UploadStatus.UPLOADED)
+        val items = listOf(
+            uploaded.copy(driveFileId = null),
+            uploaded.copy(id = 2, driveFileId = ""),
+            uploaded.copy(id = 3, driveFileId = "bad/id"),
+            uploaded.copy(id = 4, driveFileId = "a".repeat(201)),
+            uploaded.copy(id = 5, uploadStatus = UploadStatus.FAILED),
+            uploaded.copy(id = 6, driveFileId = "-"),
+            uploaded.copy(id = 7, driveFileId = "A_09".repeat(50))
+        )
+        assertEquals(listOf(6L, 7L), ids(RetentionPlanner.plan(items, 0, policy(100, deleteAfterUpload = true))))
+    }
+
+    @Test
+    fun missingAndMalformedDriveIdsShareUnbackedAgeOrderUnderBothLimits() {
+        val items = listOf(
+            rec(1, 100, UploadStatus.PENDING),
+            rec(2, 100, UploadStatus.UPLOADED).copy(driveFileId = null),
+            rec(3, 100, UploadStatus.UPLOADED).copy(driveFileId = " invalid "),
+            rec(4, 100, UploadStatus.FAILED),
+            rec(5, 100, UploadStatus.UPLOADED)
+        )
+        val expected = listOf(5L, 1L, 2L, 3L)
+        assertEquals(expected, ids(RetentionPlanner.plan(items, 0, policy(100))))
+        assertEquals(expected, ids(RetentionPlanner.plan(items, 0, policy(500, minFreeMb = 400))))
     }
 
     @Test

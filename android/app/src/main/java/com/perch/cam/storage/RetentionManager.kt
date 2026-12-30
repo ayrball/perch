@@ -111,7 +111,7 @@ class RetentionManager(
                 recordingDao.markLocalDeleted(item.id)
                 deleted++
                 freed += item.fileSizeBytes
-                if (item.uploadStatus != UploadStatus.UPLOADED) {
+                if (!item.hasDriveCopy) {
                     Log.w(tag, "Storage limit reached. Removed a recording before backup")
                 }
             }

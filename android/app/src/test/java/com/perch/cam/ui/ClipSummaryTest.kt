@@ -23,14 +23,14 @@ class ClipSummaryTest {
         val items = recent + older + older.copy(id = 1001L, uploadStatus = UploadStatus.PRIVATE_LOCAL) +
             older.copy(id = 1002L, uploadStatus = UploadStatus.UPLOADING)
         val summary = RecordingSummary.of(items)
-        assertEquals(RecordingSummary(120_000L, 2, 1, 9_000_100_000L), summary)
-        assertEquals("2 to save", summary.backupLabel)
+        assertEquals(RecordingSummary(120_000L, 1, 2, 9_000_100_000L, uploaded = 1000), summary)
+        assertEquals("1 to save", summary.backupLabel)
     }
 
     @Test fun missingLegacyClipStillSetsLastEndButAddsNoBytesOrWaiting() {
         val missing = clip(UploadStatus.PENDING).copy(localAvailable = false)
         val uploaded = clip(UploadStatus.UPLOADED).copy(startedAtTimestamp = 1_000L)
-        assertEquals(RecordingSummary(50_000L, 0, 0, 100L), RecordingSummary.of(listOf(missing, uploaded)))
+        assertEquals(RecordingSummary(50_000L, 0, 0, 100L, uploaded = 1), RecordingSummary.of(listOf(missing, uploaded)))
     }
 
     private fun clip(status: UploadStatus) = RecordingItem(
@@ -39,8 +39,33 @@ class ClipSummaryTest {
         durationSeconds = 30,
         fileSizeBytes = 100,
         createdAtTimestamp = 50_000L,
+        driveFileId = if (status == UploadStatus.UPLOADED) "Drive_1-ok" else null,
         uploadStatus = status
     )
+
+    @Test fun retiredFailuresAndInvalidDriveCopiesStayLocalOnly() {
+        val uploaded = clip(UploadStatus.UPLOADED)
+        val invalid = listOf(null, "", "bad/id", "id\u0000suffix", "a".repeat(201))
+        val local = invalid.map { uploaded.copy(driveFileId = it) } + clip(UploadStatus.FAILED)
+        val valid = listOf(uploaded.copy(driveFileId = "x"), uploaded.copy(driveFileId = "a".repeat(200)))
+        val summary = RecordingSummary.of(local + valid)
+        assertEquals(RecordingSummary(50_000L, 0, 6, 800L, uploaded = 2), summary)
+        assertEquals("6 local only", summary.backupLabel)
+    }
+
+    @Test fun validDriveCopiesStillCountAfterLocalRemoval() {
+        val remote = clip(UploadStatus.UPLOADED).copy(localAvailable = false)
+        val invalid = remote.copy(driveFileId = "id\u0000suffix")
+        val failed = remote.copy(uploadStatus = UploadStatus.FAILED)
+        val summary = RecordingSummary.of(listOf(remote, invalid, failed))
+        assertEquals(RecordingSummary(50_000L, 0, 0, 0L, uploaded = 1), summary)
+        assertEquals("All saved", summary.backupLabel)
+    }
+
+    @Test fun missingFilesNeverCountAsWaitingOrLocalOnly() {
+        val missing = UploadStatus.values().map { clip(it).copy(localAvailable = false, driveFileId = null) }
+        assertEquals(RecordingSummary(50_000L, 0, 0, 0L), RecordingSummary.of(missing))
+    }
 
     @Test fun privateClipsDoNotWaitForBackup() {
         val privateClip = clip(UploadStatus.PRIVATE_LOCAL)

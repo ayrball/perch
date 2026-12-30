@@ -513,3 +513,12 @@ A separate desktop SQLite comparison used 100,000 synthetic rows and 10,000 loca
 Median time over five runs was 59.8 ms for the old list and size queries and 10.6 ms for the new summary.
 The summary still scans all rows. The desktop comparison does not measure phone performance.
 No physical phone or Google Drive account was involved.
+
+### Beta 39 Drive retirement and local retention
+
+Android passed 558 JVM tests and 139 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+SQLite tests checked backup counts before and after upload, Drive retirement and local removal.
+Missing and malformed IDs included an embedded NUL and an ID longer than 200 characters.
+A synthetic file survived delete-after-upload when its Drive ID was missing.
+The tests did not use Google Drive, a physical phone or existing recordings.

@@ -7,23 +7,27 @@ data class RecordingSummary(
     val lastEnded: Long?,
     val waiting: Int,
     val localOnly: Int,
-    val bytes: Long
+    val bytes: Long,
+    val uploaded: Int = 0
 ) {
     companion object {
         fun of(items: List<RecordingItem>): RecordingSummary {
             var waiting = 0
             var localOnly = 0
             var bytes = 0L
+            var uploaded = 0
             for (item in items) {
+                val hasDriveCopy = item.hasDriveCopy
+                if (hasDriveCopy) uploaded++
                 if (!item.localAvailable) continue
                 bytes += item.fileSizeBytes
                 when (item.uploadStatus) {
-                    UploadStatus.UPLOADED -> Unit
-                    UploadStatus.PRIVATE_LOCAL -> localOnly++
-                    else -> waiting++
+                    UploadStatus.PENDING, UploadStatus.UPLOADING -> waiting++
+                    UploadStatus.FAILED, UploadStatus.PRIVATE_LOCAL -> localOnly++
+                    UploadStatus.UPLOADED -> if (!hasDriveCopy) localOnly++
                 }
             }
-            return RecordingSummary(items.maxOfOrNull { it.endedAt }, waiting, localOnly, bytes)
+            return RecordingSummary(items.maxOfOrNull { it.endedAt }, waiting, localOnly, bytes, uploaded)
         }
     }
 }

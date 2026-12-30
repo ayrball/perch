@@ -15,19 +15,18 @@ data class RetentionPolicy(
 /**
  * Pure decision logic for which local recordings to delete.
  *
- * Order of preference: already-uploaded copies first (they are safe in the cloud), then the
- * oldest recordings that never made it to the cloud. A recording that is being uploaded right
- * now is never touched. Deleting un-backed-up footage is the last resort, because the
- * alternative is a full disk and no recording at all.
+ * Remove recordings with Drive copies first. If storage limits still require space,
+ * remove unbacked recordings oldest first. Never remove an upload in progress.
  */
 object RetentionPlanner {
 
     fun plan(local: List<RecordingItem>, freeBytes: Long, policy: RetentionPolicy): List<RecordingItem> {
         val candidates = local.filter { it.localAvailable }.sortedBy { it.createdAtTimestamp }
+        val (backedUp, unbacked) = candidates.partition { it.hasDriveCopy }
         val toDelete = LinkedHashSet<RecordingItem>()
 
         if (policy.deleteAfterUpload) {
-            candidates.filterTo(toDelete) { it.uploadStatus == UploadStatus.UPLOADED }
+            toDelete.addAll(backedUp)
         }
 
         // Every removed byte counts toward both targets. Avoid rescanning all clips per eviction.
@@ -37,13 +36,7 @@ object RetentionPlanner {
         )
         var freed = toDelete.sumOf { it.fileSizeBytes }
 
-        val evictionOrder = candidates.filter { it.uploadStatus == UploadStatus.UPLOADED } +
-            candidates.filter {
-                when (it.uploadStatus) {
-                    UploadStatus.FAILED, UploadStatus.PENDING, UploadStatus.PRIVATE_LOCAL -> true
-                    UploadStatus.UPLOADED, UploadStatus.UPLOADING -> false
-                }
-            }
+        val evictionOrder = backedUp + unbacked.filter { it.uploadStatus != UploadStatus.UPLOADING }
 
         for (item in evictionOrder) {
             if (freed >= target) break

@@ -96,6 +96,11 @@ internal fun SQLiteDatabase.containsRecordingPath(path: String): Boolean =
         it.moveToFirst()
     }
 
+// Match RecordingItem.hasDriveCopy. GLOB alone stops at an embedded NUL.
+// The explicit null check also makes NOT (...) true for missing IDs.
+private const val VALID_DRIVE_ID = "(driveFileId IS NOT NULL AND length(driveFileId) BETWEEN 1 AND 200 " +
+    "AND instr(driveFileId, char(0)) = 0 AND driveFileId NOT GLOB '*[^A-Za-z0-9_-]*')"
+
 internal class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : RecordingDao {
 
     private val generation = MutableStateFlow(0L)
@@ -117,20 +122,27 @@ internal class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : Reco
         val sql = """
             SELECT MAX(CASE WHEN startedAtTimestamp > 0 THEN startedAtTimestamp + durationSeconds * 1000
                             ELSE createdAtTimestamp END),
-                   COUNT(CASE WHEN localAvailable = 1 AND uploadStatus NOT IN (?, ?) THEN 1 END),
-                   COUNT(CASE WHEN localAvailable = 1 AND uploadStatus = ? THEN 1 END),
-                   COALESCE(SUM(CASE WHEN localAvailable = 1 THEN fileSizeBytes END), 0)
+                   COUNT(CASE WHEN localAvailable = 1 AND uploadStatus IN (?, ?) THEN 1 END),
+                   COUNT(CASE WHEN localAvailable = 1 AND (
+                       uploadStatus IN (?, ?) OR (uploadStatus = ? AND NOT $VALID_DRIVE_ID)
+                   ) THEN 1 END),
+                   COALESCE(SUM(CASE WHEN localAvailable = 1 THEN fileSizeBytes END), 0),
+                   COUNT(CASE WHEN uploadStatus = ? AND $VALID_DRIVE_ID THEN 1 END)
             FROM recordings
         """.trimIndent()
-        val privateStatus = UploadStatus.PRIVATE_LOCAL.name
-        val args = arrayOf(UploadStatus.UPLOADED.name, privateStatus, privateStatus)
+        val args = arrayOf(
+            UploadStatus.PENDING.name, UploadStatus.UPLOADING.name,
+            UploadStatus.FAILED.name, UploadStatus.PRIVATE_LOCAL.name, UploadStatus.UPLOADED.name,
+            UploadStatus.UPLOADED.name
+        )
         return dbHelper.readableDatabase.rawQuery(sql, args).use { c ->
             check(c.moveToFirst())
             RecordingSummary(
                 lastEnded = if (c.isNull(0)) null else c.getLong(0),
                 waiting = c.getInt(1),
                 localOnly = c.getInt(2),
-                bytes = c.getLong(3)
+                bytes = c.getLong(3),
+                uploaded = c.getInt(4)
             )
         }
     }
@@ -172,14 +184,9 @@ internal class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : Reco
     override suspend fun availableRecordings(before: Long?, limit: Int): List<RecordingItem> = withContext(Dispatchers.IO) {
         require(limit in 1..101) // Up to 100 items plus one to detect another page.
         val cursor = if (before == null) "" else "id < ? AND "
-        // Match the viewer's Drive ID rule before LIMIT. GLOB alone stops at an embedded NUL.
         val sql = """
             SELECT * FROM recordings
-            WHERE $cursor(localAvailable = 1 OR (
-                length(driveFileId) BETWEEN 1 AND 200
-                AND instr(driveFileId, char(0)) = 0
-                AND driveFileId NOT GLOB '*[^A-Za-z0-9_-]*'
-            ))
+            WHERE $cursor(localAvailable = 1 OR $VALID_DRIVE_ID)
             AND (uploadStatus <> '${UploadStatus.PRIVATE_LOCAL.name}' OR (
                 recovered = 1 AND localAvailable = 1 AND driveFileId IS NULL
             ))

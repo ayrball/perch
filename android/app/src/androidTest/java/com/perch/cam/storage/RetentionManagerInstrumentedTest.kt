@@ -111,13 +111,15 @@ class RetentionManagerInstrumentedTest {
         status: UploadStatus,
         sizeMb: Long = 10,
         createdAt: Long = now,
-        withFile: Boolean = true
+        withFile: Boolean = true,
+        driveFileId: String? = if (status == UploadStatus.UPLOADED) name.substringBeforeLast('.') else null
     ): RecordingItem {
         val f = if (withFile) file(name) else File(dir, name)
         return dao.add(
             RecordingItem(
                 filePath = f.absolutePath, fileName = name, durationSeconds = 300,
-                fileSizeBytes = sizeMb * mb, createdAtTimestamp = createdAt, uploadStatus = status
+                fileSizeBytes = sizeMb * mb, createdAtTimestamp = createdAt, uploadStatus = status,
+                driveFileId = driveFileId
             )
         )
     }
@@ -210,6 +212,19 @@ class RetentionManagerInstrumentedTest {
         assertFalse(dao.get(uploaded.id).localAvailable)
         assertTrue("not-yet-uploaded footage must survive", File(pending.filePath).exists())
         assertTrue(dao.get(pending.id).localAvailable)
+    }
+
+    @Test
+    fun deleteAfterUploadKeepsLocalFileWhenDriveIdIsMissing() = runBlocking {
+        settings { it.copy(googleDriveConnected = true, googleDriveAccount = "a@b.c", deleteAfterUpload = true, maxStorageGb = 8) }
+        val onlyCopy = recording("forgotten.mp4", UploadStatus.UPLOADED, driveFileId = null)
+        val volume = object : File(dir.absolutePath) {
+            override fun getUsableSpace() = 4 * gb
+        }
+
+        assertEquals(0, RetentionManager(dao, prefs, volume).enforce().deletedFiles)
+        assertTrue(File(onlyCopy.filePath).exists())
+        assertTrue(dao.get(onlyCopy.id).localAvailable)
     }
 
     @Test
@@ -350,7 +365,7 @@ class RetentionManagerInstrumentedTest {
         dao.add(
             RecordingItem(
                 filePath = f.absolutePath, fileName = f.name, durationSeconds = 1, fileSizeBytes = 5,
-                createdAtTimestamp = now, uploadStatus = UploadStatus.UPLOADED, localAvailable = false
+                createdAtTimestamp = now, uploadStatus = UploadStatus.UPLOADED, driveFileId = "uploaded", localAvailable = false
             )
         )
         manager.enforce()
@@ -371,7 +386,7 @@ class RetentionManagerInstrumentedTest {
             RecordingItem(
                 filePath = "/x/old.mp4", fileName = "old.mp4", durationSeconds = 1, fileSizeBytes = 1,
                 createdAtTimestamp = now - TimeUnit.DAYS.toMillis(100), uploadStatus = UploadStatus.UPLOADED,
-                localAvailable = false
+                driveFileId = "old", localAvailable = false
             )
         )
         val recent = dao.add(old.copy(id = 0, createdAtTimestamp = now - TimeUnit.DAYS.toMillis(10)))

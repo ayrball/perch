@@ -111,6 +111,9 @@ These deadlines do not apply to the ongoing alert stream, video, voice, photos o
 - `canHear`: live sound is available. `inCall`: a viewer listens or talks now. `speaking`: the phone says a message now.
 - `streamState`: `IDLE`, `CONNECTING`, `LIVE` or `RECONNECTING`.
 - `throttled`: the phone is hot and running at reduced quality.
+- `backup.pending` counts local recordings queued for upload or uploading now.
+- `backup.uploaded` counts uploaded rows with valid Drive IDs, including copies removed from the phone.
+  Both counts use one database snapshot. They do not check the current contents of Google Drive.
 - `backup.state`: `disconnected`, `connected` or `needs_auth` (Drive sign-in expired).
 - `quotaUsedBytes` / `quotaTotalBytes` are `null` until the first successful backup check; `quotaTotalBytes` is also `null` for unlimited accounts.
 

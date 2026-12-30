@@ -2,7 +2,6 @@ package com.perch.cam.control
 
 import android.content.Context
 import android.os.Build
-import android.os.SystemClock
 import com.perch.cam.backup.BackupStatusStore
 import com.perch.cam.away.PerchService
 import com.perch.cam.camera.CameraEngine
@@ -14,7 +13,6 @@ import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.RecordingDao
 import com.perch.cam.data.RecordingItem
-import com.perch.cam.data.UploadStatus
 import com.perch.cam.streaming.WhepAnswer
 import com.perch.cam.streaming.WhepServer
 import com.perch.cam.util.BatteryStatus
@@ -49,12 +47,6 @@ class ServiceControlBackend(
     private val backupStore = BackupStatusStore.get(context)
     private val recordingDir = SegmentedRecorder.recordingDirectory(context)
 
-    // Counting rows on every 2 s poll is wasteful on a phone that never sleeps; cache briefly.
-    private data class DbCounts(val usedBytes: Long, val pending: Int, val uploaded: Int, val at: Long)
-
-    @Volatile
-    private var cachedCounts: DbCounts? = null
-
     override fun accessHistory() = AccessHistory(context).rows()
 
     override fun revokeFamily(id: String): Boolean {
@@ -73,7 +65,7 @@ class ServiceControlBackend(
         val settings = preferences.settingsFlow.value
         val bat = battery.value
         val backup = backupStore.status.value
-        val counts = counts()
+        val summary = recordingDao.recordingSummary().first()
 
         val backupState = when {
             !settings.googleDriveConnected -> "disconnected"
@@ -88,7 +80,7 @@ class ServiceControlBackend(
             hosts = LocalNetwork.addresses(),
             recordMode = settings.recordMode.name,
             savingClip = engine.isSavingClip,
-            lastClipAt = recordingDao.recordingSummary().first().lastEnded,
+            lastClipAt = summary.lastEnded,
             viewers = whep.viewerCount.value,
             timestamp = System.currentTimeMillis(),
             recording = engine.isRecording,
@@ -116,7 +108,7 @@ class ServiceControlBackend(
             sirenActive = siren.active.value,
             battery = BatteryInfo(bat.levelPercentage, bat.isPluggedIn, bat.temperatureCelsius),
             storage = StorageInfo(
-                usedBytes = counts.usedBytes,
+                usedBytes = summary.bytes,
                 limitBytes = settings.maxStorageGb * 1024L * 1024L * 1024L,
                 freeBytes = recordingDir.usableSpace
             ),
@@ -125,8 +117,8 @@ class ServiceControlBackend(
                 account = settings.googleDriveAccount,
                 autoUpload = settings.autoUpload,
                 intervalMinutes = settings.uploadIntervalMinutes,
-                pending = counts.pending,
-                uploaded = counts.uploaded,
+                pending = summary.waiting,
+                uploaded = summary.uploaded,
                 quotaUsedBytes = backup.quotaUsedBytes,
                 quotaTotalBytes = backup.quotaTotalBytes,
                 issue = when {
@@ -138,19 +130,6 @@ class ServiceControlBackend(
             ),
             service = PerchService.of(settings)
         )
-    }
-
-    private suspend fun counts(): DbCounts {
-        val now = SystemClock.elapsedRealtime()
-        cachedCounts?.takeIf { now - it.at < COUNTS_TTL_MS }?.let { return it }
-        val fresh = DbCounts(
-            usedBytes = recordingDao.localBytesUsed(),
-            pending = recordingDao.countByStatus(UploadStatus.PENDING) + recordingDao.countByStatus(UploadStatus.UPLOADING),
-            uploaded = recordingDao.countByStatus(UploadStatus.UPLOADED),
-            at = now
-        )
-        cachedCounts = fresh
-        return fresh
     }
 
     override suspend fun events(limit: Int, from: Long, to: Long): List<AlertEvent> = alertDao.alertsBetween(from, to, limit)
@@ -217,8 +196,4 @@ class ServiceControlBackend(
     override fun stopSiren() = siren.stop()
 
     override fun flipCamera() = cameraEngine.switchCamera()
-
-    private companion object {
-        const val COUNTS_TTL_MS = 5_000L
-    }
 }
