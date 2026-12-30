@@ -23,6 +23,17 @@ internal class CameraLifetime(
         private var complete: Boolean? = null
         private var finish: ((Boolean) -> Unit)? = null
         private var finalized = false
+        var stopFailed = false
+            private set
+
+        // Pause can clear the recording handle before shutdown sees this file.
+        fun tryStop(stop: () -> Unit): Boolean = try {
+            stop()
+            true
+        } catch (_: Exception) {
+            stopFailed = true
+            false
+        }
 
         fun onFinalize(saveOrDiscard: (forceKeep: Boolean) -> Unit) {
             if (finalized) return
@@ -41,7 +52,7 @@ internal class CameraLifetime(
             val drained = complete ?: return
             val action = finish ?: return
             finish = null
-            action(!drained)
+            action(stopFailed || !drained)
         }
     }
 

@@ -1,4 +1,4 @@
-# Perch 2.0 beta 52
+# Perch 2.0 beta 53
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
@@ -255,7 +255,13 @@ This list only covers indexed videos. It cannot browse other folders or delete f
 Stopping the camera cancels pending recording retries.
 A delayed camera startup cannot reopen a stopped session or interrupt the next session.
 Perch still processes the final clip when Android finishes writing it.
-If detection cannot finish during shutdown, Perch keeps the last clip even without confirmed motion.
+If Android reports a camera shutdown error, Perch continues cleanup so the service can release its wake lock.
+The wake lock keeps the phone awake during recording.
+Perch remembers a failed stop during a pause or camera restart until Android finishes that clip.
+A later recording cannot use a private clip as shared footage before motion.
+If stopping or checking the last clip fails, Perch keeps footage it would otherwise discard.
+Only the owner can view that recovered clip. Perch skips automatic backup for it.
+Normal saves, including footage just before motion, keep their usual sharing and backup settings.
 Pausing cancels the scheduled retry for low storage. Resuming checks available space again.
 
 ## Camera recovery and remote control

@@ -666,3 +666,13 @@ It checks that rapid Resume and Pause commands cannot leave recording enabled af
 The ARM APK passed signature, alignment, version and asset checks.
 We did not simulate a real CameraX failure during full service startup or use a physical phone.
 We skipped the unchanged Drive layout, web and service suites.
+
+### Beta 53 camera shutdown and private recovery
+
+CameraReleaseTest uses simulated recording, observer, camera and worker failures during shutdown.
+It checks cleanup order, interrupted waits, repeated release and late finalization.
+ClipPolicyTest checks that uncertain quiet clips stay private and skip automatic backup.
+Normal motion and pre-motion clips still use the existing backup rules.
+657 JVM tests and 156 Android 15 PerchTest tests passed. Lint reported 0 errors, 90 warnings and 5 hints.
+The ARM APK passed signature, alignment, version and asset checks.
+We skipped physical camera failures, live accounts and the unchanged Drive layout, web and service suites.

@@ -2,6 +2,7 @@ package com.perch.cam.camera
 
 import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.RecordMode
+import com.perch.cam.data.UploadStatus
 
 /** One recording file and what happened in it. Each file has its own, so late events never mix. */
 class Segment<F>(val file: F, val startedAtMs: Long, val startedElapsedMs: Long) {
@@ -71,7 +72,21 @@ object ClipPolicy {
 
 /** Holds the last quiet file until the next one shows whether it is needed. Main thread only. */
 class IdleHold<F> {
-    data class Decision<F>(val save: List<Segment<F>>, val discard: List<Segment<F>>)
+    data class Decision<F>(
+        val save: List<Segment<F>>,
+        val discard: List<Segment<F>>,
+        val privateLocal: Segment<F>? = null
+    ) {
+        internal fun applyToFiles(
+            save: (Segment<F>, UploadStatus) -> Unit,
+            discard: (F) -> Unit
+        ) {
+            // A confirmed save, including pre-motion footage, always follows normal backup rules.
+            this.save.forEach { save(it, UploadStatus.PENDING) }
+            privateLocal?.let { save(it, UploadStatus.PRIVATE_LOCAL) }
+            this.discard.forEach { discard(it.file) }
+        }
+    }
 
     private var held: Segment<F>? = null
     private var latestFinishedStartMs = -1L
@@ -83,11 +98,14 @@ class IdleHold<F> {
         return if (awaitingFinalFile) null else flush()
     }
 
-    fun onFinished(segment: Segment<F>, startMode: RecordMode): Decision<F> {
+    fun onFinished(segment: Segment<F>, startMode: RecordMode, forceKeep: Boolean = false): Decision<F> {
         val keep = segment.hadActivity || startMode == RecordMode.CONTINUOUS
         if (segment.startedElapsedMs < latestFinishedStartMs) {
-            return if (keep) Decision(listOf(segment), emptyList())
-            else Decision(emptyList(), listOf(segment))
+            return when {
+                keep -> Decision(listOf(segment), emptyList())
+                forceKeep -> Decision(emptyList(), emptyList(), segment)
+                else -> Decision(emptyList(), listOf(segment))
+            }
         }
         latestFinishedStartMs = segment.startedElapsedMs
         val previous = held
@@ -104,6 +122,8 @@ class IdleHold<F> {
         }
         when {
             keep -> save.add(segment)
+            // A failed rebind stop can finish in a live session. Never offer it as shared pre-motion.
+            forceKeep -> return Decision(save, discard, privateLocal = segment)
             stopped -> discard.add(segment)
             else -> held = segment
         }

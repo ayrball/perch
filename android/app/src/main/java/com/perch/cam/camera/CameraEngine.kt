@@ -80,7 +80,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.time.LocalTime
-import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -170,6 +169,7 @@ class CameraEngine(
     private var cameraRetrying = false
     private var cameraStateLive: LiveData<CameraState>? = null
     private val cameraStateObserver = Observer<CameraState> { state ->
+        if (lifetime.released) return@Observer
         val open = state.type == CameraState.Type.OPEN
         if (open != cameraOpen) {
             cameraOpen = open
@@ -512,11 +512,7 @@ class CameraEngine(
      */
     private fun forceRebind() {
         if (lifetime.released) return
-        try {
-            activeRecording?.stop()
-        } catch (e: Exception) {
-            Log.w(tag, "Stopping stalled recording failed")
-        }
+        if (!tryStopRecording()) Log.w(tag, "Stopping stalled recording failed")
         clearRecording()
         lifetime.requestRebind()
         rebindAndResumeIfRequested()
@@ -529,18 +525,12 @@ class CameraEngine(
     private fun requestRebind() {
         coroutineScope.launch {
             lifetime.requestRebind()
-            val recording = activeRecording
-            if (recording != null) {
-                try {
-                    recording.stop()
-                } catch (e: Exception) {
-                    Log.e(tag, "Error stopping segment for re-bind")
-                    clearRecording()
-                    rebindAndResumeIfRequested()
-                }
-            } else {
-                rebindAndResumeIfRequested()
+            if (activeRecording != null) {
+                if (tryStopRecording()) return@launch // Finalize will rebind.
+                Log.e(tag, "Error stopping segment for re-bind")
+                clearRecording()
             }
+            rebindAndResumeIfRequested()
         }
     }
 
@@ -843,7 +833,7 @@ class CameraEngine(
                     Log.e(tag, "Could not start recording after settings update")
                 }
             },
-            stop = ::stopRecording
+            stop = { stopRecording() }
         )
     }
 
@@ -903,6 +893,7 @@ class CameraEngine(
                             rollingOver = true
                             recordingHandle?.stop()
                         } catch (e: Exception) {
+                            // We still own this recording. The next status can retry the rollover.
                             rollingOver = false
                             Log.e(tag, "Error stopping segment for rollover")
                         }
@@ -923,7 +914,7 @@ class CameraEngine(
                         finalFile.onFinalize { forceKeep -> keepOrDiscard(segment, session, startMode, forceKeep) }
                         return
                     }
-                    keepOrDiscard(segment, session, startMode)
+                    keepOrDiscard(segment, session, startMode, finalFile.stopFailed)
                     if (lifetime.released || currentSegment !== segment) return
                     clearRecording()
 
@@ -1008,17 +999,12 @@ class CameraEngine(
         segment: Segment<File>,
         session: IdleHold<File>,
         startMode: RecordMode,
-        forceKeep: Boolean = false
+        forceKeep: Boolean
     ) {
-        val decision = session.onFinished(segment, startMode)
-        // A timeout leaves activity unknown. Preserve only this file and its actual detection flags.
-        fun save(clip: Segment<File>) {
-            segmentedRecorder.onSegmentCompleted(clip.file, clip.durationSeconds, clip.hadMotion, clip.hadPerson, clip.startedAtMs)
-        }
-        decision.save.forEach(::save)
-        decision.discard.forEach {
-            if (forceKeep && it === segment) save(it) else segmentedRecorder.discard(it.file)
-        }
+        session.onFinished(segment, startMode, forceKeep).applyToFiles(
+            save = segmentedRecorder::onSegmentCompleted,
+            discard = segmentedRecorder::discard
+        )
     }
 
     private fun makeRoomThenRecord(required: Long) {
@@ -1053,13 +1039,17 @@ class CameraEngine(
         if (lifetime.finishStorage(owner) && activeRecording == null) startRecordingIfRequested()
     }
 
-    private fun stopRecording() {
+    // A rebind can clear both engine fields before the old file's Finalize arrives.
+    private fun tryStopRecording(): Boolean =
+        currentFinalFile?.tryStop { activeRecording?.stop() } ?: true
+
+    private fun stopRecording(): Boolean {
         idleHold.stop(awaitingFinalFile = activeRecording != null)?.let { segmentedRecorder.discard(it.file) }
         idleHold = IdleHold()
         try {
-            activeRecording?.stop()
-        } catch (e: Exception) {
-            Log.e(tag, "Error stopping recording")
+            val stopped = tryStopRecording()
+            if (!stopped) Log.e(tag, "Error stopping recording")
+            return stopped
         } finally {
             activeRecording = null
             _engineState.update { it.copy(isRecording = false, currentRecordingSeconds = 0L) }
@@ -1110,46 +1100,37 @@ class CameraEngine(
     }
 
     fun release() {
-        if (!lifetime.release()) return
-        coroutineScope.cancel()
-        useCasesBound = false
-        boundLifecycleOwner = null
-        pendingSurfaceProvider = null
-        stopRecording()
-        onPeople = null
-        // Order matters: nothing may still be handing frames to native code (the stream's
-        // converter, the detector) when the caller frees it, so unbind and drain the analysis
-        // thread before returning.
-        frameSink = null
-        cameraStateLive?.removeObserver(cameraStateObserver)
-        cameraStateLive = null
-        cameraProvider?.unbindAll()
-        cameraProvider = null
-        camera = null
-        previewUseCase = null
-        videoCapture = null
-        cameraOpen = false
-        cameraRetrying = false
-        // Analysis can submit detection work. Give each executor a bounded wait in that order.
-        val analysisDone = drain(analysisExecutor)
-        val detectionDone = drain(detectionExecutor)
-        val complete = analysisDone && detectionDone
-        if (!complete) Log.w(tag, "Camera drain timed out; keeping the last segment")
-        currentSegment = null
-        _engineState.value = CameraEngineState(isMotionDetectionActive = false, isObjectDetectionActive = false)
-        // Keep the handoff available for a Finalize event that arrives after release returns.
-        currentFinalFile?.onDrained(complete)
-    }
-
-    private fun drain(executor: ExecutorService): Boolean {
-        executor.shutdown()
-        try {
-            if (executor.awaitTermination(2, TimeUnit.SECONDS)) return true
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
-        executor.shutdownNow()
-        return false
+        lifetime.shutdownCamera(
+            finalFile = currentFinalFile,
+            detach = {
+                frameSink = null
+                onPeople = null
+                useCasesBound = false
+                boundLifecycleOwner = null
+                pendingSurfaceProvider = null
+                coroutineScope.cancel()
+            },
+            stopRecording = ::stopRecording,
+            removeObserver = { cameraStateLive?.removeObserver(cameraStateObserver) },
+            unbind = { cameraProvider?.unbindAll() },
+            clearReferences = {
+                cameraStateLive = null
+                cameraProvider = null
+                camera = null
+                previewUseCase = null
+                videoCapture = null
+                activeRecording = null
+                cameraOpen = false
+                cameraRetrying = false
+            },
+            analysis = analysisExecutor,
+            detection = detectionExecutor,
+            resetState = {
+                currentSegment = null
+                _engineState.value = CameraEngineState(isMotionDetectionActive = false, isObjectDetectionActive = false)
+            },
+            warn = { step -> Log.w(tag, "Camera shutdown failed at $step") }
+        )
     }
 
     private companion object {

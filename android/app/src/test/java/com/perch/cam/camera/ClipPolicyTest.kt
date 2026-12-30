@@ -6,6 +6,7 @@ import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.RecordMode
 import com.perch.cam.data.UploadStatus
 import com.perch.cam.storage.orphanUploadStatus
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -85,6 +86,62 @@ class IdleHoldTest {
     private fun finish(name: String, start: Long, motionAt: Long? = null, mode: RecordMode = RecordMode.MOTION) =
         hold.onFinished(Segment(name, start, start).apply { noteDuration(30_000_000_000L); motionAt?.let(::onMotion) }, mode)
             .let { d -> d.save.map { it.file } to d.discard.map { it.file } }
+
+    @Test fun onlyForcedDiscardStaysPrivateAndSkipsImmediateBackup() {
+        val session = IdleHold<File>()
+        val previous = Segment(File("previous.mp4"), 0, 0)
+        session.onFinished(previous, RecordMode.MOTION)
+        session.stop(awaitingFinalFile = true)
+        val last = Segment(File("last.mp4"), 30_000, 30_000)
+        val saved = mutableListOf<File>()
+        val discarded = mutableListOf<File>()
+        session.onFinished(last, RecordMode.MOTION, forceKeep = true).applyToFiles(
+            save = { clip, status ->
+                val item = clip.recordingItem(status)
+                assertEquals(UploadStatus.PRIVATE_LOCAL, item.uploadStatus)
+                assertTrue(item.recovered)
+                assertFalse(item.hasMotion || item.hasFace)
+                item.uploadStatus.scheduleIfPending { error("private clip scheduled backup") }
+                saved.add(clip.file)
+            },
+            discard = { discarded.add(it) }
+        )
+        assertEquals(listOf(last.file), saved)
+        assertEquals(listOf(previous.file), discarded)
+    }
+
+    @Test fun failedRebindStopCannotBecomeSharedPreMotionOrBeDiscardedLater() {
+        val file = CameraLifetime.FinalFile()
+        assertFalse(file.tryStop { error("rebind stop failed") })
+        val quiet = Segment("quiet", 0, 0).apply { noteDuration(30_000_000_000L) }
+        val decision = hold.onFinished(quiet, RecordMode.MOTION, file.stopFailed)
+        assertEquals(quiet, decision.privateLocal)
+        assertTrue(decision.save.isEmpty() && decision.discard.isEmpty())
+        assertEquals(listOf("motion") to emptyList<String>(), finish("motion", 30_000, 31_000))
+        assertNull(hold.flush())
+    }
+
+    @Test fun lateFailedStopKeepsOnlyItsOwnFilePrivateAndPreservesNewerPreMotion() {
+        val oldFile = CameraLifetime.FinalFile()
+        assertFalse(oldFile.tryStop { error("stalled recording") })
+        finish("new", 60_000)
+        val late = Segment("late", 0, 0)
+        val decision = hold.onFinished(late, RecordMode.MOTION, oldFile.stopFailed)
+        assertEquals(late, decision.privateLocal)
+        assertTrue(decision.save.isEmpty() && decision.discard.isEmpty())
+        assertEquals(listOf("new", "motion") to emptyList<String>(), finish("motion", 90_000, 91_000))
+    }
+
+    @Test fun forcedRetentionDoesNotChangeMotionOrPreMotionBackup() {
+        finish("previous", 0)
+        val last = Segment("last", 30_000, 30_000).apply { onMotion(33_000) }
+        val backups = mutableListOf<String>()
+        hold.onFinished(last, RecordMode.MOTION, forceKeep = true).applyToFiles(
+            save = { clip, status -> status.scheduleIfPending { backups.add(clip.file) } },
+            discard = { error("unexpected discard") }
+        )
+        assertEquals(listOf("previous", "last"), backups)
+    }
 
     @Test
     fun quietFilesAreDiscardedOneFileLater() {

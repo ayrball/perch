@@ -31,6 +31,22 @@ internal fun recordingFileName(startedAtMs: Long, mode: RecordMode): String {
     return "${prefix}${timestamp}_${UUID.randomUUID()}.mp4"
 }
 
+internal fun Segment<File>.recordingItem(status: UploadStatus) = RecordingItem(
+    filePath = file.absolutePath,
+    fileName = file.name,
+    durationSeconds = durationSeconds,
+    fileSizeBytes = file.length(),
+    uploadStatus = status,
+    recovered = status == UploadStatus.PRIVATE_LOCAL,
+    hasMotion = hadMotion,
+    hasFace = hadPerson,
+    startedAtTimestamp = startedAtMs
+)
+
+internal fun UploadStatus.scheduleIfPending(schedule: () -> Unit) {
+    if (this == UploadStatus.PENDING) schedule()
+}
+
 class SegmentedRecorder(
     private val context: Context,
     private val backupScheduler: BackupScheduler
@@ -57,29 +73,14 @@ class SegmentedRecorder(
     fun createNextRecordingFile(startedAtMs: Long, mode: RecordMode): File =
         File(recordingDir, recordingFileName(startedAtMs, mode))
 
-    fun onSegmentCompleted(
-        file: File,
-        durationSeconds: Long,
-        hasMotion: Boolean,
-        hasFace: Boolean,
-        startedAt: Long
-    ) {
+    internal fun onSegmentCompleted(segment: Segment<File>, status: UploadStatus) {
+        val file = segment.file
         if (!file.exists() || file.length() == 0L) {
             Log.w(tag, "Segment completed but file was empty or missing")
             return
         }
 
-        val fileSize = file.length()
-        val recordingItem = RecordingItem(
-            filePath = file.absolutePath,
-            fileName = file.name,
-            durationSeconds = durationSeconds,
-            fileSizeBytes = fileSize,
-            uploadStatus = UploadStatus.PENDING,
-            hasMotion = hasMotion,
-            hasFace = hasFace,
-            startedAtTimestamp = startedAt
-        )
+        val recordingItem = segment.recordingItem(status)
 
         Log.d(tag, "Saving recording segment")
 
@@ -96,9 +97,11 @@ class SegmentedRecorder(
             }
 
             try {
-                val settings = PerchPreferences(context).settingsFlow.value
-                if (settings.autoUpload && settings.googleDriveConnected) {
-                    backupScheduler.scheduleImmediateBackup()
+                recordingItem.uploadStatus.scheduleIfPending {
+                    val settings = PerchPreferences(context).settingsFlow.value
+                    if (settings.autoUpload && settings.googleDriveConnected) {
+                        backupScheduler.scheduleImmediateBackup()
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
