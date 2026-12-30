@@ -185,11 +185,28 @@ class DriveUploadWorker(
 
         // Absence from a folder listing cannot prove a file was deleted (moves, account changes).
         val dao = PerchApp.instance.database.recordingDao()
-        for (clip in doomed) {
-            if (!current()) return false
-            RetentionManager.retireDriveCopy(dao, clip.id)
-            if (!current() || drive.deleteClip(clip, current = current) !is DriveResult.Success) return false
-        }
-        return true
+        return retireThenDelete(
+            clips = doomed,
+            current = current,
+            retire = { RetentionManager.retireDriveCopy(dao, it) },
+            delete = { drive.deleteClip(it, current = current) is DriveResult.Success }
+        )
     }
+}
+
+internal suspend fun retireThenDelete(
+    clips: List<DriveClip>,
+    current: () -> Boolean,
+    retire: suspend (String) -> Unit,
+    delete: suspend (DriveClip) -> Boolean
+): Boolean {
+    for (clip in clips) {
+        currentCoroutineContext().ensureActive()
+        if (!current()) return false
+        retire(clip.id)
+        currentCoroutineContext().ensureActive()
+        if (!current()) return false
+        if (!delete(clip)) return false
+    }
+    return true
 }

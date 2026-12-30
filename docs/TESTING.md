@@ -522,3 +522,15 @@ SQLite tests checked backup counts before and after upload, Drive retirement and
 Missing and malformed IDs included an embedded NUL and an ID longer than 200 characters.
 A synthetic file survived delete-after-upload when its Drive ID was missing.
 The tests did not use Google Drive, a physical phone or existing recordings.
+
+### Beta 40 Drive cleanup
+
+Android passed 564 JVM tests and 142 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+A synthetic SQLite error on the second matching row rolled back both changes.
+The worker helper made zero mock deletion requests after this failure.
+Tests checked repeated calls, exact IDs, cancellation and settings changes.
+A desktop SQLite comparison used 20,000 synthetic uploaded rows and five runs per method.
+Median time was 37.79 ms for Python row filtering and 2.31 ms for the conditional update.
+This comparison excluded summary refreshes. It does not measure Android or Google Drive performance.
+We used no live Drive accounts, real recordings or physical phones.

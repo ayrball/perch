@@ -62,9 +62,7 @@ class RetentionManager(
         /** Persist this before the Drive request. A killed worker cannot leave a stale
          * UPLOADED flag authorizing local delete-after-upload. Never hold the lock over I/O to Drive. */
         suspend fun retireDriveCopy(dao: RecordingDao, driveId: String) = mutex.withLock {
-            dao.getRecordingsByStatus(UploadStatus.UPLOADED).filter { it.driveFileId == driveId }.forEach {
-                dao.updateUploadStatus(it.id, UploadStatus.FAILED, null)
-            }
+            dao.retireUploadedCopies(driveId)
         }
 
         private const val BYTES_PER_GB = 1024L * 1024L * 1024L

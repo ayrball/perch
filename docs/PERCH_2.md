@@ -1,8 +1,14 @@
-# Perch 2.0 beta 39
+# Perch 2.0 beta 40
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Drive cleanup
+
+Before asking Drive to remove an expired file, Perch updates all matching backup records together.
+This avoids loading every uploaded recording for each file. It leaves unrelated records unchanged.
+If the database rejects the update, Perch stops before requesting removal of that file.
 
 ## After a Drive copy expires
 

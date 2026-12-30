@@ -242,6 +242,18 @@ internal class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : Reco
         refreshFlow()
     }
 
+    override suspend fun retireUploadedCopies(driveId: String): Unit = withContext(Dispatchers.IO) {
+        val values = ContentValues().apply {
+            put("uploadStatus", UploadStatus.FAILED.name)
+            putNull("driveFileId")
+        }
+        val changed = dbHelper.writableDatabase.update(
+            "recordings", values, "driveFileId = ? AND uploadStatus = ?",
+            arrayOf(driveId, UploadStatus.UPLOADED.name)
+        )
+        if (changed > 0) refreshFlow()
+    }
+
     override suspend fun resetStuckUploads(): Unit = withContext(Dispatchers.IO) {
         val values = ContentValues().apply { put("uploadStatus", UploadStatus.PENDING.name) }
         val changed = dbHelper.writableDatabase.update(

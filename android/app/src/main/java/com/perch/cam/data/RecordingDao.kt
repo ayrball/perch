@@ -61,6 +61,9 @@ interface RecordingDao {
 
     suspend fun updateUploadStatus(id: Long, status: UploadStatus, driveId: String?)
 
+    /** Atomically mark all uploaded rows for this exact Drive ID as failed and clear their ID. */
+    suspend fun retireUploadedCopies(driveId: String): Unit
+
     /** Puts every in-flight upload back in the queue (used after a crash/kill mid-upload). */
     suspend fun resetStuckUploads()
 

@@ -12,6 +12,7 @@ import com.perch.cam.data.VideoQuality
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -50,6 +51,15 @@ internal class InMemoryRecordingDao : RecordingDao {
     override suspend fun updateRecording(item: RecordingItem) = change(item.id) { item }
     override suspend fun updateUploadStatus(id: Long, status: UploadStatus, driveId: String?) =
         change(id) { it.copy(uploadStatus = status, driveFileId = driveId) }
+    override suspend fun retireUploadedCopies(driveId: String) {
+        rows.update { items ->
+            items.map {
+                if (it.driveFileId == driveId && it.uploadStatus == UploadStatus.UPLOADED) {
+                    it.copy(uploadStatus = UploadStatus.FAILED, driveFileId = null)
+                } else it
+            }
+        }
+    }
     override suspend fun resetStuckUploads() {
         rows.value = rows.value.map { if (it.uploadStatus == UploadStatus.UPLOADING) it.copy(uploadStatus = UploadStatus.PENDING) else it }
     }
@@ -197,6 +207,32 @@ class RetentionManagerInstrumentedTest {
         assertTrue(limited.ensureFreeSpace(StorageBudget.requiredFreeBytes(VideoQuality.QHD, 30)))
         assertFalse(File(uploaded.filePath).exists())
         assertTrue(File(pending.filePath).exists())
+    }
+
+    @Test
+    fun retiresOnlyMatchingUploadedCopiesInOneCall() = runBlocking {
+        val first = recording("first.mp4", UploadStatus.UPLOADED, driveFileId = "DriveId")
+        val second = recording("second.mp4", UploadStatus.UPLOADED, driveFileId = "DriveId")
+        val other = recording("other.mp4", UploadStatus.UPLOADED, driveFileId = "driveid")
+        val pending = recording("pending.mp4", UploadStatus.PENDING, driveFileId = "DriveId")
+        val calls = mutableListOf<String>()
+        val guarded = object : RecordingDao by dao {
+            override suspend fun getRecordingsByStatus(status: UploadStatus): List<RecordingItem> =
+                error("Retirement must not load all uploaded rows")
+
+            override suspend fun retireUploadedCopies(driveId: String) {
+                calls.add(driveId)
+                dao.retireUploadedCopies(driveId)
+            }
+        }
+
+        RetentionManager.retireDriveCopy(guarded, "DriveId")
+
+        assertEquals(listOf("DriveId"), calls)
+        assertEquals(first.copy(uploadStatus = UploadStatus.FAILED, driveFileId = null), dao.get(first.id))
+        assertEquals(second.copy(uploadStatus = UploadStatus.FAILED, driveFileId = null), dao.get(second.id))
+        assertEquals(other, dao.get(other.id))
+        assertEquals(pending, dao.get(pending.id))
     }
 
     @Test
