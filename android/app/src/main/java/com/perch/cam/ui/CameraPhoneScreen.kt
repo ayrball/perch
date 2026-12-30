@@ -50,13 +50,15 @@ import com.perch.cam.camera.CameraEngineState
 import com.perch.cam.camera.ClipPolicy
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.RecordMode
-import com.perch.cam.data.RecordingItem
-import com.perch.cam.data.UploadStatus
+import com.perch.cam.data.RecordingSummary
 import com.perch.cam.service.RecordingService
 import com.perch.cam.util.BatteryStatus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlin.math.roundToInt
 
 /** What the camera phone shows. [service] is null while recording is stopped or still starting. */
@@ -82,8 +84,10 @@ fun CameraPhoneScreen(
     val noViewers = remember { MutableStateFlow(0) }
     val viewers by (service?.viewerCount ?: noViewers).collectAsState()
     val backup by remember { BackupStatusStore.get(context).status }.collectAsState()
-    val clips by remember { PerchApp.instance.database.recordingDao().getAllRecordings().map { ClipSummary.of(it) } }
-        .collectAsState(ClipSummary())
+    val clips by remember {
+        flow { emitAll(PerchApp.instance.database.recordingDao().recordingSummary()) }
+            .flowOn(Dispatchers.IO)
+    }.collectAsState(initial = null)
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     WhileVisible { while (true) { now = System.currentTimeMillis(); delay(15_000) } }
     var dark by remember { mutableStateOf(false) }
@@ -112,7 +116,9 @@ fun CameraPhoneScreen(
             )
             Text(
                 (if (engine.isRecordingAudio) "With sound. " else "") +
-                    (clips.lastEnded?.let { "Last clip ${ago(it, now, context)}" } ?: "No clips yet"),
+                    (clips?.let { summary ->
+                        summary.lastEnded?.let { "Last clip ${ago(it, now, context)}" } ?: "No clips yet"
+                    } ?: "…"),
                 Modifier.padding(top = 2.dp), color = palette.muted, fontSize = 16.sp
             )
         }
@@ -177,28 +183,13 @@ fun CameraPhoneScreen(
     )
 }
 
-internal data class ClipSummary(
-    val lastEnded: Long? = null,
-    val waiting: Int = 0,
-    val localOnly: Int = 0
-) {
-    val backupLabel: String
-        get() = when {
-            waiting > 0 -> "$waiting to save"
-            localOnly > 0 -> "$localOnly local only"
-            else -> "All saved"
-        }
-
-    companion object {
-        fun of(items: List<RecordingItem>) = ClipSummary(
-            lastEnded = items.maxOfOrNull { it.endedAt },
-            waiting = items.count {
-                it.localAvailable && it.uploadStatus != UploadStatus.UPLOADED && it.uploadStatus != UploadStatus.PRIVATE_LOCAL
-            },
-            localOnly = items.count { it.localAvailable && it.uploadStatus == UploadStatus.PRIVATE_LOCAL }
-        )
+internal val RecordingSummary?.backupLabel: String
+    get() = when {
+        this == null -> "…"
+        waiting > 0 -> "$waiting to save"
+        localOnly > 0 -> "$localOnly local only"
+        else -> "All saved"
     }
-}
 
 @Composable
 private fun Preview(engine: CameraEngine) {

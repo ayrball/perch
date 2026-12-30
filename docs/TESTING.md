@@ -502,3 +502,14 @@ An Android loopback test checked a private recording followed by an older page w
 SQLite tests checked that invalid private rows do not hide earlier recordings.
 Tests also checked family restrictions, label selection and invalid metadata.
 The APK includes both updated viewers. We did not deploy the hosted viewer or test a physical phone.
+
+### Beta 38 backup count and recording history
+
+Android passed 553 JVM tests and 138 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints.
+The SQLite test used 1,003 rows. It checked older uploads, local-only clips, removed files and totals above 4 GB.
+It also checked that a name change reaches the list when all summary values stay the same.
+A separate desktop SQLite comparison used 100,000 synthetic rows and 10,000 local files.
+Median time over five runs was 59.8 ms for the old list and size queries and 10.6 ms for the new summary.
+The summary still scans all rows. The desktop comparison does not measure phone performance.
+No physical phone or Google Drive account was involved.

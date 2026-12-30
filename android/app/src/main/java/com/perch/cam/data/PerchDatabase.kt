@@ -9,6 +9,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
@@ -96,20 +98,44 @@ internal fun SQLiteDatabase.containsRecordingPath(path: String): Boolean =
 
 internal class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : RecordingDao {
 
-    private val _recordingsFlow = MutableStateFlow<List<RecordingItem>>(emptyList())
-    private val _usedBytes = MutableStateFlow(0L)
+    private val generation = MutableStateFlow(0L)
+    private val summary = MutableStateFlow(RecordingSummary(null, 0, 0, 0L))
 
     init {
         refreshFlow()
     }
 
+    // Publish in query order. List rows can change even when the totals stay the same.
+    @Synchronized
     private fun refreshFlow() {
-        // The UI only ever shows the newest rows; reloading the whole history on every write would
-        // grow without bound (a segment every 5 minutes is ~100k rows a year).
-        _recordingsFlow.value = query("SELECT * FROM recordings ORDER BY createdAtTimestamp DESC LIMIT $LIST_LIMIT")
-        // Summed in SQL: the list above is capped, so summing it would undercount after a few days.
-        _usedBytes.value = sumLocalBytes()
+        summary.value = readSummary()
+        generation.value++
     }
+
+    // Match RecordingItem.endedAt, including legacy rows and clips no longer on the phone.
+    private fun readSummary(): RecordingSummary {
+        val sql = """
+            SELECT MAX(CASE WHEN startedAtTimestamp > 0 THEN startedAtTimestamp + durationSeconds * 1000
+                            ELSE createdAtTimestamp END),
+                   COUNT(CASE WHEN localAvailable = 1 AND uploadStatus NOT IN (?, ?) THEN 1 END),
+                   COUNT(CASE WHEN localAvailable = 1 AND uploadStatus = ? THEN 1 END),
+                   COALESCE(SUM(CASE WHEN localAvailable = 1 THEN fileSizeBytes END), 0)
+            FROM recordings
+        """.trimIndent()
+        val privateStatus = UploadStatus.PRIVATE_LOCAL.name
+        val args = arrayOf(UploadStatus.UPLOADED.name, privateStatus, privateStatus)
+        return dbHelper.readableDatabase.rawQuery(sql, args).use { c ->
+            check(c.moveToFirst())
+            RecordingSummary(
+                lastEnded = if (c.isNull(0)) null else c.getLong(0),
+                waiting = c.getInt(1),
+                localOnly = c.getInt(2),
+                bytes = c.getLong(3)
+            )
+        }
+    }
+
+    override fun recordingSummary(): Flow<RecordingSummary> = summary.asStateFlow()
 
     private fun sumLocalBytes(): Long =
         dbHelper.readableDatabase
@@ -124,7 +150,10 @@ internal class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : Reco
         return list
     }
 
-    override fun getAllRecordings(): Flow<List<RecordingItem>> = _recordingsFlow.asStateFlow()
+    override fun getAllRecordings(): Flow<List<RecordingItem>> = generation
+        .map { query("SELECT * FROM recordings ORDER BY createdAtTimestamp DESC LIMIT $LIST_LIMIT") }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.IO)
 
     override suspend fun getRecordingsByStatus(status: UploadStatus): List<RecordingItem> = withContext(Dispatchers.IO) {
         query("SELECT * FROM recordings WHERE uploadStatus = ? ORDER BY createdAtTimestamp ASC", status.name)
@@ -255,7 +284,7 @@ internal class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : Reco
 
     override suspend fun localBytesUsed(): Long = withContext(Dispatchers.IO) { sumLocalBytes() }
 
-    override fun getTotalStorageUsed(): Flow<Long?> = _usedBytes.asStateFlow()
+    override fun getTotalStorageUsed(): Flow<Long?> = summary.map { it.bytes }.distinctUntilChanged()
 }
 
 internal class NativeAlertDao(private val dbHelper: SQLiteOpenHelper) : AlertDao {

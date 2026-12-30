@@ -88,7 +88,7 @@ class ServiceControlBackend(
             hosts = LocalNetwork.addresses(),
             recordMode = settings.recordMode.name,
             savingClip = engine.isSavingClip,
-            lastClipAt = recordingDao.getAllRecordings().first().firstOrNull()?.endedAt,
+            lastClipAt = recordingDao.recordingSummary().first().lastEnded,
             viewers = whep.viewerCount.value,
             timestamp = System.currentTimeMillis(),
             recording = engine.isRecording,

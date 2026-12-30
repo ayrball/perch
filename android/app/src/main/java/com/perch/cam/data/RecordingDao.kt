@@ -1,9 +1,38 @@
 package com.perch.cam.data
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+data class RecordingSummary(
+    val lastEnded: Long?,
+    val waiting: Int,
+    val localOnly: Int,
+    val bytes: Long
+) {
+    companion object {
+        fun of(items: List<RecordingItem>): RecordingSummary {
+            var waiting = 0
+            var localOnly = 0
+            var bytes = 0L
+            for (item in items) {
+                if (!item.localAvailable) continue
+                bytes += item.fileSizeBytes
+                when (item.uploadStatus) {
+                    UploadStatus.UPLOADED -> Unit
+                    UploadStatus.PRIVATE_LOCAL -> localOnly++
+                    else -> waiting++
+                }
+            }
+            return RecordingSummary(items.maxOfOrNull { it.endedAt }, waiting, localOnly, bytes)
+        }
+    }
+}
 
 interface RecordingDao {
     fun getAllRecordings(): Flow<List<RecordingItem>>
+
+    /** Fakes expose the full list. A DAO with a capped list must override this. */
+    fun recordingSummary(): Flow<RecordingSummary> = getAllRecordings().map { RecordingSummary.of(it) }
 
     suspend fun getRecordingsByStatus(status: UploadStatus): List<RecordingItem>
 
