@@ -20,6 +20,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.perch.cam.MainActivity
+import com.perch.cam.NotificationSlot.VIEWER_STATUS
 import com.perch.cam.PerchApp
 import com.perch.cam.R
 import com.perch.cam.viewer.ViewerAlertPrivacy.ALERT_ID
@@ -112,7 +113,7 @@ class ViewerAlertService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
         try {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, ongoing(), type)
+            ServiceCompat.startForeground(this, VIEWER_STATUS.id, ongoing(), type)
         } catch (_: Exception) {
             Log.w(tag, "Could not stay connected in the background")
             ResumeNotifier.notify(this, ResumeNotifier.Reason.ALERTS_BLOCKED)
@@ -255,7 +256,7 @@ class ViewerAlertService : Service() {
         }
     }
 
-    private fun showState() = getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, ongoing())
+    private fun showState() = VIEWER_STATUS.post(this, ongoing())
 
     private fun ongoing(): Notification {
         val here = connected.size
@@ -287,11 +288,10 @@ class ViewerAlertService : Service() {
             activeNotifications.filter { it.id == OFFLINE_ID }.forEach { cancel(it.tag, OFFLINE_ID) }
         }
         if (wakeLock.isHeld) wakeLock.release()
-        getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+        VIEWER_STATUS.cancel(this)
     }
 
     companion object {
-        private const val NOTIFICATION_ID = 3001
         private const val WAKE_MS = 15_000L
         private const val LONGEST_WAIT_MS = 5 * 60_000L
 

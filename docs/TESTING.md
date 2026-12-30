@@ -556,3 +556,14 @@ Lint reported 0 errors, 90 warnings and 5 hints.
 The ARM debug APK passed signature, alignment, version, asset and library checks.
 We used simulated Drive operations. We did not use physical phones or Google accounts.
 The web viewer and service did not change. We skipped their suites.
+
+### Beta 43 viewer and backup notifications
+
+Run NotificationIdsTest and NotificationCoexistenceInstrumentedTest with notifications enabled on PerchTest.
+The emulator posted two silent test notifications using the production notification slots.
+Updating or cancelling one left the other visible. The isolated rerun confirmed Android ran the test without skipping it.
+All 577 JVM tests and 153 Android 15 PerchTest emulator tests passed.
+Lint reported 0 errors, 90 warnings and 5 hints.
+The ARM debug APK passed signature, alignment, version, asset and library checks.
+We did not test real phones, Google accounts or a live role switch during backup.
+The web viewer and service did not change. We skipped their suites.

@@ -1,18 +1,16 @@
 package com.perch.cam.backup
 
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import com.perch.cam.MainActivity
+import com.perch.cam.NotificationSlot.BACKUP
 import com.perch.cam.PerchApp
 import com.perch.cam.R
 
 /** Tells the user when cloud backup stopped because of something only they can fix. */
 object BackupNotifier {
-
-    private const val NOTIFICATION_ID = 3001
 
     fun notifySignInRequired(context: Context) = post(
         context,
@@ -27,7 +25,7 @@ object BackupNotifier {
     )
 
     fun cancel(context: Context) {
-        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIFICATION_ID)
+        BACKUP.cancel(context)
     }
 
     private fun post(context: Context, title: String, message: String) {
@@ -36,7 +34,7 @@ object BackupNotifier {
             putExtra(MainActivity.EXTRA_OPEN_SETTINGS, true)
         }
         val pending = PendingIntent.getActivity(
-            context, NOTIFICATION_ID, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            context, BACKUP.id, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val notification = NotificationCompat.Builder(context, PerchApp.CHANNEL_ALERTS_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
@@ -47,7 +45,6 @@ object BackupNotifier {
             .setAutoCancel(true)
             .setContentIntent(pending)
             .build()
-        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-            .notify(NOTIFICATION_ID, notification)
+        BACKUP.post(context, notification)
     }
 }
