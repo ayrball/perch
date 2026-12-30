@@ -51,7 +51,8 @@ class DriveConnector(context: Context) {
     fun disconnect() {
         preferences.updateSettings { it.copy(googleDriveConnected = false, googleDriveAccount = "") }
         BackupScheduler(appContext).cancelAllBackups()
-        BackupNotifier.cancel(appContext)
+        // Wait for any sign-in notification under the status lock before cancelling it.
         status.clear()
+        BackupNotifier.cancel(appContext)
     }
 }

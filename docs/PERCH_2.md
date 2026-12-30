@@ -1,8 +1,13 @@
-# Perch 2.0 beta 41
+# Perch 2.0 beta 42
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Drive Sign-In
+
+If Google Drive requires sign-in during cleanup or the final storage check, Perch stops and asks you to reconnect.
+This also works when no recordings need an upload. Perch skips retries and further deletions for this run.
 
 ## Backup retries
 

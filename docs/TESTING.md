@@ -545,3 +545,14 @@ Tests covered the retry limit, partial cleanup, account changes, network loss an
 The ARM debug APK passed signature, alignment, version, asset and library checks.
 We used fake Drive operations. We did not test physical phones or live accounts.
 The web viewer and service did not change. We skipped their suites.
+
+### Beta 42 Drive sign-in recovery
+
+Run DriveCleanupTest to simulate expired access without a Google account.
+Nine tests cover sign-in during listing, deletion, upload recovery and final storage checks.
+They also check notification ordering, cancellation, stale settings and ordinary retry behavior.
+All 575 JVM tests and 152 Android 15 PerchTest emulator tests passed.
+Lint reported 0 errors, 90 warnings and 5 hints.
+The ARM debug APK passed signature, alignment, version, asset and library checks.
+We used simulated Drive operations. We did not use physical phones or Google accounts.
+The web viewer and service did not change. We skipped their suites.

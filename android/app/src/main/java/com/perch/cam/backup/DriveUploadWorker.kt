@@ -91,6 +91,19 @@ class DriveUploadWorker(
         val pending = recordingDao.getRecordingsByStatus(UploadStatus.PENDING)
         Log.d(tag, "Found ${pending.size} pending recordings to upload")
 
+        val cleanup = DriveCleanup(
+            settings.driveKeepDays, settings.driveMaxGb, current,
+            fetchQuota = drive::fetchQuota,
+            recordQuota = status::recordQuota,
+            list = { drive.listClips(current = current) },
+            retire = { RetentionManager.retireDriveCopy(recordingDao, it) },
+            delete = { drive.deleteClip(it, current = current) }
+        )
+        suspend fun needsAuth() = stopForDriveAuth(
+            current, status, status::recordNeedsAuth,
+            notify = { BackupNotifier.notifySignInRequired(applicationContext) }
+        )
+
         var uploadFailed = false
 
         for (item in pending) {
@@ -102,16 +115,7 @@ class DriveUploadWorker(
                 recordingDao, item,
                 // The row claim holds the storage lock. Check the network outside it in send.
                 current = canClaim,
-                send = {
-                    if (!current()) return@runUploadAttempt DriveResult.Failed("Backup interrupted")
-                    val first = send()
-                    if (first is DriveResult.QuotaExceeded && first.payloadBytes != null &&
-                        current() && clean(drive, settings, current, first.payloadBytes) && current()
-                    ) {
-                        currentCoroutineContext().ensureActive()
-                        send()
-                    } else first
-                },
+                send = { cleanup.uploadWithQuotaRecovery(::send) },
                 acknowledge = { drive.acknowledge(file) }
             )
             if (!current()) return Result.success()
@@ -124,13 +128,7 @@ class DriveUploadWorker(
                     if (!current()) return Result.success()
                     retention.enforce()
                 }
-                is DriveResult.AuthRequired -> {
-                    // Retrying cannot succeed until the user signs in, so stop instead of looping.
-                    status.recordNeedsAuth()
-                    if (!current()) return Result.success()
-                    BackupNotifier.notifySignInRequired(applicationContext)
-                    return Result.success()
-                }
+                is DriveResult.AuthRequired -> return needsAuth()
                 is DriveResult.QuotaExceeded -> {
                     status.recordDriveFull()
                     if (!current()) return Result.success()
@@ -144,16 +142,11 @@ class DriveUploadWorker(
             }
         }
 
-        if (!current()) return Result.success()
-        val failed = uploadFailed || !clean(drive, settings, current)
-        if (!current()) return Result.success()
-        if (uploadFailed) status.recordError() else status.recordCleanup(success = !failed)
-        if (!current()) return Result.success()
-        val quota = drive.fetchQuota()
-        if (!current()) return Result.success()
-        if (quota is DriveResult.Success) status.recordQuota(quota.value)
-
-        return if (failed) boundedBackupRetry(runAttemptCount) else Result.success()
+        return cleanup.finish(
+            uploadFailed, runAttemptCount,
+            recordCleanup = { if (uploadFailed) status.recordError() else status.recordCleanup(it) },
+            needsAuth = ::needsAuth
+        )
     }
 
     private fun activeNetworkUnmetered(): Boolean? {
@@ -166,49 +159,13 @@ class DriveUploadWorker(
             null
         }
     }
-
-    /** In quota mode only delete a sufficient subset of clips already due under the limits. */
-    private suspend fun clean(
-        drive: DriveApiHelper,
-        settings: PerchSettings,
-        current: () -> Boolean,
-        payload: Long? = null
-    ): Boolean {
-        currentCoroutineContext().ensureActive()
-        if (!current()) return false
-        val days = settings.driveKeepDays
-        val gb = settings.driveMaxGb
-        val quota = if (payload == null) null else {
-            val value = (drive.fetchQuota() as? DriveResult.Success)?.value
-            if (!current()) return false
-            BackupStatusStore.get(applicationContext).recordQuota(value)
-            value ?: return false
-        }
-        if (days == 0 && gb == 0) return payload == null
-        if (!current()) return false
-        val clips = (drive.listClips(current = current) as? DriveResult.Success)?.value ?: return false
-        val now = System.currentTimeMillis()
-        val doomed = if (payload != null && quota != null) {
-            DriveJanitor.quotaPlan(clips, now, days, gb, payload, quota.usedBytes, quota.totalBytes ?: return false)
-        } else DriveJanitor.plan(clips, now, days, gb)
-        if (doomed.isEmpty()) return payload == null
-
-        // Absence from a folder listing cannot prove a file was deleted (moves, account changes).
-        val dao = PerchApp.instance.database.recordingDao()
-        return retireThenDelete(
-            clips = doomed,
-            current = current,
-            retire = { RetentionManager.retireDriveCopy(dao, it) },
-            delete = { drive.deleteClip(it, current = current) is DriveResult.Success }
-        )
-    }
 }
 
-internal suspend fun retireThenDelete(
+internal suspend inline fun retireThenDelete(
     clips: List<DriveClip>,
     current: () -> Boolean,
-    retire: suspend (String) -> Unit,
-    delete: suspend (DriveClip) -> Boolean
+    retire: (String) -> Unit,
+    delete: (DriveClip) -> Boolean
 ): Boolean {
     for (clip in clips) {
         currentCoroutineContext().ensureActive()

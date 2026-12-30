@@ -17,7 +17,7 @@ object BackupNotifier {
     fun notifySignInRequired(context: Context) = post(
         context,
         title = "Google Drive needs you to sign in",
-        message = "Recordings are piling up on the phone. Tap to reconnect Google Drive."
+        message = "Tap to reconnect Google Drive and resume backups."
     )
 
     fun notifyDriveFull(context: Context) = post(
