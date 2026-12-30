@@ -616,3 +616,13 @@ All 599 JVM tests and 153 Android 15 PerchTest emulator tests passed.
 Lint reported 0 errors, 90 warnings and 5 hints. The reviewer found no issues.
 The ARM debug APK passed signature, alignment, version, asset, test exclusion and library checks.
 We skipped live Google sign-in and real phones. The isolated layout, web and service suites cover unchanged code.
+
+### Beta 48 camera notification recovery
+
+Run CameraNotificationTest to simulate notification failures after saving events.
+Ten JVM tests cover failure handling, fallback, changed permissions, cancellation and later delivery.
+The tests check the retry flag. They do not verify sound or vibration on a phone.
+All 609 JVM tests and 153 Android 15 PerchTest emulator tests passed.
+Lint reported 0 errors, 90 warnings and 5 hints. Review found no remaining issues.
+The ARM debug APK passed signature, alignment, version, asset, test exclusion and library checks.
+We skipped physical phones, live accounts and the unchanged Drive layout, web and service suites.

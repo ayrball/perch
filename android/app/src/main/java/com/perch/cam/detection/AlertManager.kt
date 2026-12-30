@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.TransactionTooLargeException
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.perch.cam.MainActivity
@@ -15,6 +16,7 @@ import com.perch.cam.data.AlertDao
 import com.perch.cam.data.AlertEvent
 import com.perch.cam.data.AlertType
 import com.perch.cam.data.PerchPreferences
+import com.perch.cam.util.PermissionHelper
 import com.perch.cam.util.formatBytes
 import com.perch.cam.voice.VisitorFiles
 import kotlinx.coroutines.CancellationException
@@ -54,7 +56,7 @@ class AlertManager(
         }
 
         suspend fun saveVisitor(
-            at: Long, seconds: Int, reserved: VisitorFiles.Reserved, notifySaved: (AlertEvent) -> Unit
+            at: Long, seconds: Int, reserved: VisitorFiles.Reserved, notifySaved: suspend (AlertEvent) -> Unit
         ) {
             val event = AlertEvent(
                 type = AlertType.MESSAGE, title = "Message from a visitor", description = "$seconds seconds",
@@ -119,6 +121,73 @@ class AlertManager(
             }
             currentCoroutineContext().ensureActive()
             deliver(id)
+        }
+
+        internal suspend fun <B, T : Any> deliverNotification(
+            allowed: () -> Boolean,
+            builder: () -> B,
+            buildPicture: ((B) -> T?)?,
+            buildText: (builder: B, onlyAlertOnce: Boolean) -> T,
+            post: (T) -> Unit
+        ) {
+            val scope = currentCoroutineContext()
+            fun canPost(): Boolean {
+                scope.ensureActive()
+                val permitted = allowed()
+                scope.ensureActive()
+                return permitted
+            }
+
+            try {
+                if (!canPost()) return
+                var onlyAlertOnce = false
+                if (buildPicture != null) {
+                    val base = builder()
+                    val picture = try {
+                        buildPicture(base)
+                    } catch (e: Exception) {
+                        if (!canRetryWithoutPicture(e, posted = false)) throw e
+                        null
+                    }
+                    if (picture != null) {
+                        if (!canPost()) return
+                        try {
+                            post(picture)
+                            return
+                        } catch (e: Exception) {
+                            if (!canRetryWithoutPicture(e, posted = true)) throw e
+                            // Android may already have sounded the alert for this ID.
+                            onlyAlertOnce = true
+                        }
+                    }
+                    // Start fresh so neither the icon nor the picture style can survive.
+                    if (!canPost()) return
+                }
+                val text = buildText(builder(), onlyAlertOnce)
+                if (!canPost()) return
+                post(text)
+            } catch (e: Exception) {
+                // Also propagate cancellation or fatal errors wrapped by Android.
+                notificationCauses(e)
+                scope.ensureActive()
+                Log.w(tag, "Could not show camera notification")
+            }
+        }
+
+        // Android can wrap a rejected oversized transaction. Other post failures
+        // may have reached the system already, so never repeat them.
+        private fun canRetryWithoutPicture(failure: Exception, posted: Boolean): Boolean {
+            val causes = notificationCauses(failure)
+            return causes.none { it is SecurityException } &&
+                (!posted || causes.any { it is TransactionTooLargeException })
+        }
+
+        private fun notificationCauses(failure: Exception): List<Throwable> {
+            val causes = generateSequence<Throwable>(failure) { it.cause }.take(16).toList()
+            for (cause in causes) {
+                if (cause is CancellationException || cause is Error) throw cause
+            }
+            return causes
         }
 
         private const val STORAGE_ALERT_COOLDOWN_MS = 30 * 60_000L
@@ -269,19 +338,40 @@ class AlertManager(
         if (!silent) sendNotification(notificationId, event.title, event.description, jpeg, alwaysNotify)
     }
 
-    private fun sendNotification(
+    private suspend fun sendNotification(
         notificationId: Int,
         title: String,
         message: String,
         jpeg: ByteArray?,
         alwaysNotify: Boolean
     ) {
-        // Detection events are always recorded; the setting only controls the phone's own
-        // heads-up alerts. Problems with the camera itself are always shown.
-        if (!alwaysNotify && !preferences.settingsFlow.value.pushNotificationsEnabled) return
+        deliverNotification<NotificationCompat.Builder, android.app.Notification>(
+            allowed = {
+                (alwaysNotify || preferences.settingsFlow.value.pushNotificationsEnabled) &&
+                    PermissionHelper.hasNotificationPermission(context) &&
+                    context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+            },
+            builder = { notificationBuilder(notificationId, title, message) },
+            buildPicture = jpeg?.let { bytes ->
+                { builder ->
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
+                        inSampleSize = 2
+                    })?.let { picture ->
+                        builder.setLargeIcon(picture)
+                            .setStyle(NotificationCompat.BigPictureStyle().bigPicture(picture).bigLargeIcon(null as Bitmap?))
+                            .build()
+                    }
+                }
+            },
+            buildText = { builder, onlyAlertOnce ->
+                if (onlyAlertOnce) builder.setOnlyAlertOnce(true)
+                builder.setStyle(NotificationCompat.BigTextStyle().bigText(message)).build()
+            },
+            post = { context.getSystemService(NotificationManager::class.java).notify(notificationId, it) }
+        )
+    }
 
-        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
+    private fun notificationBuilder(notificationId: Int, title: String, message: String): NotificationCompat.Builder {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -292,28 +382,12 @@ class AlertManager(
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val builder = NotificationCompat.Builder(context, PerchApp.CHANNEL_ALERTS_ID)
+        return NotificationCompat.Builder(context, PerchApp.CHANNEL_ALERTS_ID)
             .setSmallIcon(R.drawable.ic_notification).setColor(PerchApp.COLOR)
             .setContentTitle(title)
             .setContentText(message)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-
-        val picture = jpeg?.let { decodeForNotification(it) }
-        if (picture != null) {
-            builder.setLargeIcon(picture)
-                .setStyle(NotificationCompat.BigPictureStyle().bigPicture(picture).bigLargeIcon(null as Bitmap?))
-        } else {
-            builder.setStyle(NotificationCompat.BigTextStyle().bigText(message))
-        }
-
-        notificationManager.notify(notificationId, builder.build())
-    }
-
-    private fun decodeForNotification(jpeg: ByteArray): Bitmap? = try {
-        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = 2 })
-    } catch (e: Exception) {
-        null
     }
 }
