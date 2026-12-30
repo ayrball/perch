@@ -1,5 +1,11 @@
 package com.perch.cam.camera
 
+import com.perch.cam.data.PerchSettings
+import com.perch.cam.util.RestartBackoff
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
 /** Main-thread camera ownership. The scheduler returns a function that cancels the delayed task. */
 internal class CameraLifetime(
     private val schedule: (Long, () -> Unit) -> () -> Unit
@@ -41,6 +47,56 @@ internal class CameraLifetime(
 
     private class Retry {
         var cancel: (() -> Unit)? = null
+    }
+
+    private var providerStarted = false
+    private var providerOwner: Retry? = null
+
+    /** One provider per engine. Both the future and the timer complete on the main thread. */
+    fun <T : Any> acquireProvider(
+        request: ((T?) -> Unit) -> Unit,
+        onFirstFailure: () -> Unit,
+        onSetupFailure: () -> Unit,
+        ready: (T) -> Unit
+    ) {
+        if (released || providerStarted) return
+        providerStarted = true
+        val backoff = RestartBackoff()
+        var reported = false
+
+        fun attempt() {
+            val owner = Retry()
+            providerOwner = owner
+            fun complete(provider: T?) {
+                if (released || providerOwner !== owner) return
+                if (provider != null) {
+                    providerOwner = null
+                    // Setup is terminal, even when the future completes inline.
+                    try {
+                        ready(provider)
+                    } catch (_: Exception) {
+                        onSetupFailure()
+                    }
+                    return
+                }
+                // Even a cached failed future must wait. Retire its callback immediately.
+                val timer = Retry()
+                providerOwner = timer
+                if (!reported) {
+                    reported = true
+                    onFirstFailure()
+                }
+                timer.cancel = schedule(backoff.onFailure()) {
+                    if (!released && providerOwner === timer) attempt()
+                }
+            }
+            try {
+                request(::complete)
+            } catch (_: Exception) {
+                complete(null)
+            }
+        }
+        attempt()
     }
 
     // Preview recovery continues while recording is paused. Keep the first deadline.
@@ -106,6 +162,8 @@ internal class CameraLifetime(
 
     val recordingDeferred: Boolean get() = storagePending || retryPending
 
+    val canStartRecording: Boolean get() = !released && recordingRequested && !recordingDeferred
+
     fun rebindAndResumeIfRequested(
         rebind: () -> Boolean,
         recordingActive: () -> Boolean,
@@ -113,7 +171,21 @@ internal class CameraLifetime(
     ) {
         // Binding can change the recording state. Check it after preview recovery.
         if (released || !rebind()) return
-        if (recordingRequested && !recordingDeferred && !recordingActive()) start()
+        if (canStartRecording && !recordingActive()) start()
+    }
+
+    /** Only this collector issues recording commands. Recovery never samples settings between emissions. */
+    suspend fun observeRecording(settings: Flow<PerchSettings>, start: () -> Unit, stop: () -> Unit) {
+        settings.map { it.continuousRecording }.distinctUntilChanged().collect { enabled ->
+            if (released) return@collect
+            if (enabled) {
+                resume()
+                start()
+            } else {
+                pause()
+                stop()
+            }
+        }
     }
 
     fun resume() {
@@ -147,6 +219,9 @@ internal class CameraLifetime(
     fun release(): Boolean {
         if (released) return false
         released = true
+        val pending = providerOwner
+        providerOwner = null
+        pending?.cancel?.invoke()
         cancelBindRetry()
         rebindPending = false
         pause()

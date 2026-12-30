@@ -289,28 +289,39 @@ class CameraEngine(
         surfaceProvider: Preview.SurfaceProvider? = null,
         onInitialized: (() -> Unit)? = null
     ) {
-        if (lifetime.released) return
-        boundLifecycleOwner = lifecycleOwner
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-        cameraProviderFuture.addListener({
-            if (lifetime.released) return@addListener
+        lifetime.acquireProvider<ProcessCameraProvider>(
+            request = { complete ->
+                val future = ProcessCameraProvider.getInstance(context)
+                future.addListener({
+                    val provider = try {
+                        future.get()
+                    } catch (_: Exception) {
+                        null
+                    }
+                    complete(provider)
+                }, ContextCompat.getMainExecutor(context))
+            },
+            onFirstFailure = { Log.w(tag, "Camera provider unavailable. Retrying with delays up to 30 seconds.") },
+            onSetupFailure = { Log.e(tag, "Camera setup failed after provider acquisition") }
+        ) { provider ->
+            boundLifecycleOwner = lifecycleOwner
+            cameraProvider = provider
             try {
                 refreshPower()
-                cameraProvider = cameraProviderFuture.get()
-                bindCameraUseCases(lifecycleOwner, surfaceProvider)
-                _engineState.update { it.copy(isInitialized = true) }
-                onInitialized?.invoke()
-                if (lifetime.released) return@addListener
-
-                // Auto-start recording if configured in preferences
-                if (preferences.settingsFlow.value.continuousRecording && !lifetime.recordingRequested) {
-                    startContinuousRecording()
-                }
-                startWatchdog()
-            } catch (e: Exception) {
-                Log.e(tag, "Failed to initialize CameraEngine")
+            } catch (_: Exception) {
+                Log.w(tag, "Initial power update failed. Using current profile.")
             }
-        }, ContextCompat.getMainExecutor(context))
+            bindCameraUseCases(lifecycleOwner, surfaceProvider)
+            if (lifetime.released) return@acquireProvider
+            _engineState.update { it.copy(isInitialized = true) }
+            startWatchdog()
+            try {
+                onInitialized?.invoke()
+            } catch (_: Exception) {
+                Log.e(tag, "Camera initialization callback failed")
+            }
+            startRecordingIfRequested()
+        }
     }
 
     private var pendingSurfaceProvider: Preview.SurfaceProvider? = null
@@ -483,7 +494,7 @@ class CameraEngine(
                 !recordingDeferred && progress.recordingOverdue(now)
             ) {
                 Log.w(tag, "Continuous recording is on but nothing is recording; restarting")
-                startContinuousRecording()
+                startRecordingIfRequested()
             }
             return
         }
@@ -540,7 +551,7 @@ class CameraEngine(
                 useCasesBound
             },
             recordingActive = { activeRecording != null },
-            start = ::startContinuousRecording
+            start = ::startRecordingIfRequested
         )
     }
 
@@ -822,13 +833,24 @@ class CameraEngine(
         if (currentSegment != null && !_engineState.value.isSavingClip) updateFromCallback { it.copy(isSavingClip = true) }
     }
 
+    suspend fun observeRecording() {
+        lifetime.observeRecording(
+            preferences.settingsFlow,
+            start = {
+                try {
+                    startRecordingIfRequested()
+                } catch (_: Exception) {
+                    Log.e(tag, "Could not start recording after settings update")
+                }
+            },
+            stop = ::stopRecording
+        )
+    }
+
     @SuppressLint("MissingPermission")
-    fun startContinuousRecording() {
-        if (lifetime.released || activeRecording != null) return
-        // Initialization reads the preference. Later bind retries must respect a pause.
-        if (!useCasesBound && !_engineState.value.isInitialized) return
-        lifetime.resume()
-        if (!useCasesBound || recordingDeferred) return
+    private fun startRecordingIfRequested() {
+        if (!lifetime.canStartRecording || activeRecording != null) return
+        if (!_engineState.value.isInitialized || !useCasesBound) return
         val capture = videoCapture ?: return
 
         // Never start a segment that cannot fit: free space first, and wait if that is impossible.
@@ -923,17 +945,17 @@ class CameraEngine(
                             lifetime.requestRebind()
                             rebindIfPending()
                             if (useCasesBound && lifetime.recordingRequested && idleHold === session) {
-                                startContinuousRecording()
+                                startRecordingIfRequested()
                             }
                         } else if (failedFast) {
                             val wait = restartBackoff.onFailure()
                             Log.w(tag, "Segment failed immediately; retrying in ${wait}ms")
                             lifetime.scheduleRetry(wait) {
-                                if (activeRecording == null) startContinuousRecording()
+                                if (activeRecording == null) startRecordingIfRequested()
                             }
                         } else {
                             restartBackoff.onSuccess()
-                            startContinuousRecording()
+                            startRecordingIfRequested()
                         }
                     }
                 }
@@ -961,7 +983,7 @@ class CameraEngine(
                     rebindIfPending()
                 }
             },
-            retry = { if (useCasesBound) startContinuousRecording() }
+            retry = { if (useCasesBound) startRecordingIfRequested() }
         ) ?: return
 
         // CameraX dispatches events through the main queue after this call returns.
@@ -1028,11 +1050,10 @@ class CameraEngine(
             // Keep ownership through the wait so the watchdog cannot retry early.
             delay(storageBackoff.onFailure())
         }
-        if (lifetime.finishStorage(owner) && activeRecording == null) startContinuousRecording()
+        if (lifetime.finishStorage(owner) && activeRecording == null) startRecordingIfRequested()
     }
 
-    fun stopRecording() {
-        lifetime.pause()
+    private fun stopRecording() {
         idleHold.stop(awaitingFinalFile = activeRecording != null)?.let { segmentedRecorder.discard(it.file) }
         idleHold = IdleHold()
         try {

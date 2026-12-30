@@ -1,4 +1,4 @@
-# Perch 2.0 beta 51
+# Perch 2.0 beta 52
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
@@ -95,6 +95,13 @@ It retries after 1, 3 and 10 seconds. A confirmed entry can trigger immediate ba
 The camera leaves unconfirmed files for later recovery. Closing the app ends these short retries.
 
 ## Camera recovery
+
+If CameraX cannot provide the camera at startup, Perch tries again after 1, 2, 4, 8 and 16 seconds.
+It then waits 30 seconds between attempts. Only one request runs at a time.
+When CameraX responds successfully, Perch starts the camera health check once.
+Perch applies the recording setting after Android accepts the foreground service.
+Recovery and repeated starts respect **Pause**. **Stop** cancels recovery.
+Camera startup, binding and recording each have a separate retry timer.
 
 Perch binds the camera when it connects the preview, recording and analysis functions to the camera.
 Only binding failures use this 5-second retry timer.

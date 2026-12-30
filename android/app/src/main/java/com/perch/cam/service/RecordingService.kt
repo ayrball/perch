@@ -259,17 +259,6 @@ class RecordingService : Service() {
             preferences.settingsFlow.map { it.viewersCanHear }.distinctUntilChanged().drop(1).collect { whep.closeCalls() }
         }
 
-        // "Continuous Recording" in Settings takes effect immediately, not only at service start.
-        serviceScope.launch {
-            preferences.settingsFlow
-                .map { it.continuousRecording }
-                .distinctUntilChanged()
-                .drop(1)
-                .collect { enabled ->
-                    if (enabled) cameraEngine.startContinuousRecording() else cameraEngine.stopRecording()
-                }
-        }
-
         // The "Silence siren" action must appear as soon as the siren starts.
         serviceScope.launch {
             siren.active.drop(1).collect { updateNotification() }
@@ -389,11 +378,6 @@ class RecordingService : Service() {
                 }
                 wakeLockManager.acquireWakeLock()
                 startTimer()
-                if (cameraEngine.engineState.value.isInitialized &&
-                    preferences.settingsFlow.value.continuousRecording &&
-                    !cameraEngine.engineState.value.isRecording) {
-                    cameraEngine.startContinuousRecording()
-                }
             }
             ACTION_STOP_MONITORING -> {
                 heartbeat.markCleanStop()
@@ -411,6 +395,8 @@ class RecordingService : Service() {
         serviceStartTime = System.currentTimeMillis()
         startForegroundCompat()
         foregroundStarted = true
+        // Collect the initial value once, only after Android accepts the foreground service.
+        serviceScope.launch { cameraEngine.observeRecording() }
     }
 
     /**

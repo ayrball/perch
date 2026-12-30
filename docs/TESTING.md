@@ -657,3 +657,12 @@ It checks late callbacks, pause, release and the recording decision after a manu
 The ARM APK passed signature, alignment, version and asset checks.
 Physical camera switching and hardware failures need a phone. See PERCH_2.md for the manual checks.
 We skipped the unchanged Drive layout, web and service suites.
+
+### Beta 52 camera startup recovery
+
+CameraLifetimeTest simulates provider failures, delayed replies, repeated callbacks, service release and both startup orders.
+It checks that rapid Resume and Pause commands cannot leave recording enabled after recovery.
+643 JVM tests and 156 Android 15 PerchTest tests passed. Lint reported 0 errors, 90 warnings and 5 hints.
+The ARM APK passed signature, alignment, version and asset checks.
+We did not simulate a real CameraX failure during full service startup or use a physical phone.
+We skipped the unchanged Drive layout, web and service suites.

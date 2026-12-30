@@ -1,6 +1,13 @@
 package com.perch.cam.camera
 
+import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.RecordMode
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -16,6 +23,173 @@ class CameraLifetimeTest {
         tasks.add(task)
         val cancel: () -> Unit = { cancelled++ }
         cancel
+    }
+
+    private val attempts = mutableListOf<(String?) -> Unit>()
+    private val setups = mutableListOf<String>()
+    private var warnings = 0
+
+    private fun initialize() {
+        life.acquireProvider<String>(
+            request = { attempts.add(it) },
+            onFirstFailure = { warnings++ },
+            onSetupFailure = { error("unexpected setup failure") },
+            ready = { setups.add(it) }
+        )
+    }
+
+    @Test fun synchronousFailureAndCachedFailuresWaitAndWarnOnlyOnce() {
+        var calls = 0
+        life.acquireProvider<String>(
+            request = { complete ->
+                calls++
+                if (calls == 1) error("getInstance failed")
+                complete(if (calls < 8) null else "ready")
+            },
+            onFirstFailure = { warnings++ },
+            onSetupFailure = { error("unexpected setup failure") },
+            ready = { setups.add(it) }
+        )
+        val waits = listOf(1000L, 2000L, 4000L, 8000L, 16000L, 30000L, 30000L)
+        waits.forEachIndexed { index, wait ->
+            assertEquals(index + 1, calls)
+            assertEquals(index + 1, tasks.size)
+            assertEquals(wait, delays[index])
+            tasks[index]()
+        }
+        assertEquals(8, calls)
+        assertEquals(1, warnings)
+        assertEquals(listOf("ready"), setups)
+        assertEquals(waits, delays)
+    }
+
+    @Test fun setupExceptionDoesNotEscapeOrRetryProvider() {
+        var failures = 0
+        life.acquireProvider<String>(
+            request = { it("ready") },
+            onFirstFailure = { warnings++ },
+            onSetupFailure = { failures++ },
+            ready = { error("setup failed") }
+        )
+        initialize()
+        assertEquals(1, failures)
+        assertEquals(0, warnings)
+        assertTrue(attempts.isEmpty())
+        assertTrue(tasks.isEmpty())
+    }
+
+    @Test fun duplicateRequestsTimersAndLateCompletionsCannotRepeatSetup() {
+        initialize()
+        initialize()
+        attempts.single()(null)
+        initialize()
+        attempts.single()("late")
+        attempts.single()(null)
+        tasks.single()()
+        tasks.single()()
+        attempts.first()("stale")
+        assertEquals(2, attempts.size)
+        assertTrue(setups.isEmpty())
+        attempts.last()("current")
+        attempts.last()(null)
+        attempts.last()("duplicate")
+        initialize()
+        assertEquals(2, attempts.size)
+        assertEquals(1, tasks.size)
+        assertEquals(listOf("current"), setups)
+    }
+
+    @Test fun releaseCancelsProviderTimerAndRejectsLateDelivery() {
+        initialize()
+        attempts.single()(null)
+        life.release()
+        assertEquals(1, cancelled)
+        tasks.single()()
+        initialize()
+        attempts.single()("late")
+        assertTrue(setups.isEmpty())
+    }
+
+    @Test fun releaseDuringProviderRequestIgnoresSuccessAndFailure() {
+        initialize()
+        life.release()
+        attempts.single()("late")
+        attempts.single()(null)
+        assertTrue(setups.isEmpty())
+        assertTrue(tasks.isEmpty())
+        assertEquals(0, warnings)
+    }
+
+    @Test fun pauseKeepsProviderRecoverySeparateFromRecordingAndBinding() {
+        initialize()
+        attempts.single()(null)
+        life.scheduleBindRetry { binds++ }
+        life.resume()
+        life.scheduleRetry(500L) { error("paused recording") }
+        life.pause()
+        assertEquals(1, cancelled)
+        tasks.forEach { it() }
+        attempts.last()("preview")
+        assertEquals(1, binds)
+        assertEquals(listOf("preview"), setups)
+        assertFalse(life.canStartRecording)
+    }
+
+    @Test fun initialEnableBeforeProviderSuccessSurvivesRecovery() = runBlocking {
+        val settings = MutableStateFlow(PerchSettings(continuousRecording = true))
+        initialize()
+        attempts.single()(null)
+        val observer = launch(start = CoroutineStart.UNDISPATCHED) {
+            life.observeRecording(settings, { starts++ }, { error("unexpected pause") })
+        }
+        assertEquals(1, starts)
+        assertTrue(life.recordingRequested)
+        tasks.single()()
+        attempts.last()("ready")
+        assertTrue(life.canStartRecording)
+        observer.cancelAndJoin()
+    }
+
+    @Test fun initialDisableAndUnobservedEnableDuringRecoveryStayPaused() = runBlocking {
+        val disabled = PerchSettings(continuousRecording = false)
+        val settings = MutableStateFlow(disabled)
+        var stops = 0
+        val observer = launch(start = CoroutineStart.UNDISPATCHED) {
+            life.observeRecording(settings, { starts++ }, { stops++ })
+        }
+        assertEquals(1, stops)
+        initialize()
+        attempts.single()(null)
+        tasks.single()()
+        // The provider completes between writes, before the collector can run.
+        settings.value = disabled.copy(continuousRecording = true)
+        attempts.last()("ready")
+        assertFalse(life.canStartRecording)
+        settings.value = disabled
+        yield()
+        assertEquals(0, starts)
+        assertEquals(1, stops)
+        assertFalse(life.recordingRequested)
+        observer.cancelAndJoin()
+    }
+
+    @Test fun providerReadyBeforeForegroundWaitsForInitialCommandAndPauseCancelsRetry() = runBlocking {
+        val settings = MutableStateFlow(PerchSettings(continuousRecording = true))
+        initialize()
+        attempts.single()("ready")
+        assertFalse(life.canStartRecording)
+        val observer = launch(start = CoroutineStart.UNDISPATCHED) {
+            life.observeRecording(settings, { starts++ }, {})
+        }
+        assertTrue(life.canStartRecording)
+        life.scheduleRetry(1000L) { starts++ }
+        settings.value = settings.value.copy(continuousRecording = false)
+        yield()
+        tasks.single()()
+        assertEquals(1, cancelled)
+        assertEquals(1, starts)
+        assertFalse(life.canStartRecording)
+        observer.cancelAndJoin()
     }
 
     private var binds = 0
