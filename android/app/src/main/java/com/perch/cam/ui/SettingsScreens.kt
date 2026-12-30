@@ -20,6 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,8 +38,6 @@ import com.perch.cam.away.PerchService
 import com.perch.cam.receiver.HandsFree
 import com.perch.cam.backup.BackupScheduler
 import com.perch.cam.backup.BackupStatusStore
-import com.perch.cam.backup.ConnectOutcome
-import com.perch.cam.backup.DriveApiHelper
 import com.perch.cam.backup.DriveConnector
 import com.perch.cam.control.RemoteSettings
 import com.perch.cam.camera.NightMode
@@ -462,37 +463,40 @@ internal fun LocalDriveScreen(prefs: PerchPreferences, s: PerchSettings, onBack:
 @Composable
 private fun DriveSection(prefs: PerchPreferences, s: PerchSettings, viewer: Boolean = false) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val connector = remember { DriveConnector(context) }
     val backup by remember { BackupStatusStore.get(context).status }.collectAsState()
-    var busy by remember { mutableStateOf(false) }
+    // Only the opaque request ID survives viewer lock. The connector holds the account in memory.
+    var request by rememberSaveable { mutableStateOf<String?>(null) }
+    val active by connector.active.collectAsState()
+    val busy = request != null && request == active
     var error by remember { mutableStateOf<String?>(null) }
-    var account by remember { mutableStateOf<String?>(null) }
     var askDisconnect by remember { mutableStateOf(false) }
-    // The launchers call back into connect(), which in turn launches them.
-    lateinit var connect: (String) -> Unit
 
-    val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        // After viewer unlock, read the existing account again. Never save its name in UI state.
-        val a = if (viewer) s.googleDriveAccount.takeIf { it.isNotBlank() } else account
-        if (r.resultCode == Activity.RESULT_OK && a != null) connect(a) else {
-            busy = false
-            error = "Google Drive access was not allowed."
-        }
-    }
-    val choose = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        val a = r.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
-        if (r.resultCode == Activity.RESULT_OK && !a.isNullOrBlank()) connect(a)
-    }
-    connect = { a ->
-        busy = true
+    fun submit(start: () -> String?) {
+        // Read the live value too, in case two taps arrive before recomposition.
+        if (askDisconnect || (request != null && request == connector.active.value)) return
         error = null
-        account = a
-        scope.launch {
-            when (val outcome = connector.connect(a)) {
-                is ConnectOutcome.Connected -> busy = false
-                is ConnectOutcome.NeedsConsent -> consent.launch(outcome.intent)
-                is ConnectOutcome.Error -> { busy = false; error = outcome.message }
+        request = start()
+    }
+
+    request?.takeIf { it == active }?.let { id ->
+        // A new launcher registration prevents an old Android result from taking a newer ID.
+        key(id) {
+            val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+                val next = connector.result(id, r.resultCode == Activity.RESULT_OK,
+                    r.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)) {
+                    error = "Google Drive access was not allowed."
+                }
+                if (request == id) request = next
+            }
+            LaunchedEffect(id) {
+                val handled = connector.launchIfNeeded(id, open = { launcher.launch(it) }) { message ->
+                    if (request == id) {
+                        request = null
+                        error = message
+                    }
+                }
+                if (!handled) connector.connect(id, consent = { request = it }, error = { error = it })
             }
         }
     }
@@ -500,7 +504,7 @@ private fun DriveSection(prefs: PerchPreferences, s: PerchSettings, viewer: Bool
     if (!s.googleDriveConnected) {
         Note("Perch saves clips in a \"Perch Recordings\" folder in your Drive. It can see only the files it made.", Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
         MainButton(if (busy) "Connecting" else "Connect Google Drive", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), enabled = !busy) {
-            choose.launch(DriveApiHelper.credential(context).newChooseAccountIntent())
+            submit { connector.pick() }
         }
     } else {
         ValueRow("Account", s.googleDriveAccount)
@@ -527,8 +531,8 @@ private fun DriveSection(prefs: PerchPreferences, s: PerchSettings, viewer: Bool
             viewer = viewer,
             needsAuth = backup.needsAuth,
             busy = busy,
-            onSignIn = { connect(s.googleDriveAccount) },
-            onDisconnect = { askDisconnect = true }
+            onSignIn = { submit { connector.reauthorize(s.googleDriveAccount) } },
+            onDisconnect = { if (request == null || request != connector.active.value) askDisconnect = true }
         )
     }
     error?.let { Note(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), danger = true) }
@@ -553,7 +557,7 @@ internal fun DriveActions(
         if (viewer || needsAuth) {
             MainButton(if (busy) "Connecting" else "Sign in again", Modifier.fillMaxWidth(), enabled = !busy, onClick = onSignIn)
         }
-        QuietButton("Disconnect Drive", Modifier.fillMaxWidth(), enabled = !viewer || !busy, onClick = onDisconnect)
+        QuietButton("Disconnect Drive", Modifier.fillMaxWidth(), enabled = !busy, onClick = onDisconnect)
     }
 }
 

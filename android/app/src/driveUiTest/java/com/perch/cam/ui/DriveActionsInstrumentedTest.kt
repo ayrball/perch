@@ -114,7 +114,7 @@ class DriveActionsInstrumentedTest {
                     busy.value = true
                 }
                 compose.onNodeWithText("Connecting").assertIsNotEnabled()
-                if (isViewer) disconnect.assertIsNotEnabled() else disconnect.assertIsEnabled()
+                disconnect.assertIsNotEnabled()
             }
             compose.runOnIdle {
                 busy.value = false

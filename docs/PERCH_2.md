@@ -1,4 +1,4 @@
-# Perch 2.0 beta 45
+# Perch 2.0 beta 46
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
@@ -19,6 +19,8 @@ After you switch to viewer mode, Perch can show the viewer status and a Drive wa
 Updating or stopping viewer alerts keeps the Drive warning visible. Clearing the warning keeps the viewer status visible.
 
 ## Drive Sign-In
+
+Both phones disable **Disconnect Drive** during sign-in. Late Google results cannot undo a disconnect or replace a newer sign-in.
 
 If Google Drive requires sign-in during cleanup or the final storage check, Perch stops and asks you to reconnect.
 This also works when no recordings need an upload. Perch skips retries and further deletions for this run.

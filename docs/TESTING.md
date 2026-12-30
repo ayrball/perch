@@ -595,3 +595,14 @@ All 588 JVM tests, 153 normal emulator tests and 1 isolated UI test passed.
 Normal lint reported 0 errors, 90 warnings and 5 hints.
 The ARM debug APK passed signature, alignment, version, asset, test exclusion and library checks.
 We skipped real phones and Google accounts. The web viewer and service did not change.
+
+### Beta 46 Drive sign-in recovery
+
+Run DriveAttemptsTest to check disconnect, cancellation, duplicate submits and late results with synthetic callbacks.
+The tests also cover picker and consent launch failures and restoration within the same app process.
+After process death, the owner must start sign-in again. Perch saves no pending account name in the screen state.
+The separate DriveActionsInstrumentedTest checked that both roles disable disconnect while sign-in is busy.
+All 598 JVM tests, 153 normal Android 15 PerchTest tests and 1 isolated UI test passed.
+Lint reported 0 errors, 90 warnings and 5 hints.
+The ARM debug APK passed signature, alignment, version, asset, test exclusion and library checks.
+We skipped real Google consent, real phones and live backups. The web viewer and service did not change.
