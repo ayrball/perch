@@ -61,7 +61,11 @@ class Speaker(private val context: Context, private val volume: SpeakerVolume) {
 
     private val tag = "Perch:Speaker"
     private val oneAtATime = Mutex()
-    private var tts: TextToSpeech? = null
+    private val tts = SpeechEngine<TextToSpeech>(
+        stopEngine = { it.stop() },
+        shutdownEngine = { it.shutdown() },
+        warn = { Log.w(tag, it) }
+    )
     @Volatile private var done: CompletableDeferred<Boolean>? = null
 
     private val _speaking = MutableStateFlow(false)
@@ -107,14 +111,13 @@ class Speaker(private val context: Context, private val volume: SpeakerVolume) {
     }
 
     fun stop() {
-        tts?.stop()
+        tts.stop()
         done?.complete(false)
     }
 
     fun release() {
-        stop()
-        tts?.shutdown()
-        tts = null
+        tts.release()
+        done?.complete(false)
     }
 
     private suspend fun output(block: suspend (CompletableDeferred<Boolean>) -> Boolean): Boolean = oneAtATime.withLock {
@@ -130,7 +133,7 @@ class Speaker(private val context: Context, private val volume: SpeakerVolume) {
                 Log.w(tag, "Could not speak")
                 false
             } finally {
-                tts?.stop()
+                tts.stop()
                 _speaking.value = false
                 volume.lower()
                 done = null
@@ -138,29 +141,23 @@ class Speaker(private val context: Context, private val volume: SpeakerVolume) {
         }
     }
 
-    private suspend fun engine(): TextToSpeech? {
-        tts?.let { return it }
-        val ready = CompletableDeferred<Boolean>()
-        val created = TextToSpeech(context.applicationContext) { ready.complete(it == TextToSpeech.SUCCESS) }
-        if (withTimeoutOrNull(ENGINE_START_MS) { ready.await() } != true) {
-            Log.w(tag, "This phone has no voice installed")
-            created.shutdown()
-            return null
+    private suspend fun engine(): TextToSpeech? = tts.acquire(
+        create = { ready ->
+            TextToSpeech(context.applicationContext) { ready.complete(it == TextToSpeech.SUCCESS) }
+        },
+        configure = { created ->
+            created.setAudioAttributes(SPEECH)
+            created.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) = Unit
+                override fun onDone(id: String?) { done?.complete(true) }
+                @Deprecated("Android still asks for it")
+                override fun onError(id: String?) { done?.complete(false) }
+            })
         }
-        created.setAudioAttributes(SPEECH)
-        created.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(id: String?) = Unit
-            override fun onDone(id: String?) { done?.complete(true) }
-            @Deprecated("Android still asks for it")
-            override fun onError(id: String?) { done?.complete(false) }
-        })
-        tts = created
-        return created
-    }
+    )
 
     private companion object {
         const val LONGEST_MS = 60_000L
-        const val ENGINE_START_MS = 8_000L
         val SPEECH: AudioAttributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)

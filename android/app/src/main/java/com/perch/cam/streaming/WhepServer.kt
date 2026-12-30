@@ -211,7 +211,7 @@ class WhepServer(
         mutex.withLock { viewers.filterValues { it.isCall }.keys.toList() }.forEach { close(it) }
     }
 
-    /** Frees all native memory. Call after the camera stopped handing out frames. */
+    /** Late frames own their buffers. frameLock protects the source and the converter locks its scratch buffer. */
     suspend fun release() {
         mutex.withLock { released = true }
         closeAll()

@@ -95,7 +95,6 @@ class RecordingService : Service() {
     @Volatile private var awayHost: AwayHost? = null
     private var timerJob: Job? = null
     private var serviceStartTime = 0L
-    private var shutDown = false
     @Volatile private var foregroundStarted = false
     @Volatile private var reclaimCamera = false
     private lateinit var heartbeat: Heartbeat
@@ -335,7 +334,7 @@ class RecordingService : Service() {
         // A START that reaches an instance which already shut down (the Activity was still bound
         // when Stop was pressed) cannot be served: the camera and scopes are gone. Let it die;
         // the next bind creates a fresh service.
-        if (shutDown) {
+        if (shutdown.started) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -352,8 +351,7 @@ class RecordingService : Service() {
                         Log.e(tag, "Could not enter the foreground; asking the user to resume")
                         ResumeNotifier.notify(this, ResumeNotifier.Reason.RESTART_BLOCKED)
                         if (preferences.settingsFlow.value.autoStartOnBoot) HandsFree.openPerch(this, HandsFree.AFTER_SERVICE_MS)
-                        shutdown()
-                        stopSelf()
+                        shutdown.run(ShutdownReason.FOREGROUND_DENIED)
                         return START_NOT_STICKY
                     }
                     ResumeNotifier.cancel(this)
@@ -379,12 +377,7 @@ class RecordingService : Service() {
                 wakeLockManager.acquireWakeLock()
                 startTimer()
             }
-            ACTION_STOP_MONITORING -> {
-                heartbeat.markCleanStop()
-                shutdown()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
+            ACTION_STOP_MONITORING -> shutdown.run(ShutdownReason.OWNER_STOP)
             ACTION_STOP_SIREN -> siren.stop()
         }
 
@@ -424,7 +417,7 @@ class RecordingService : Service() {
 
     /** The user just allowed the microphone, with the app on screen. */
     fun onMicrophoneAllowed() {
-        if (foregroundStarted && !shutDown) startForegroundCompat()
+        if (foregroundStarted && !shutdown.started) startForegroundCompat()
     }
 
     /** Refreshes the status notification; once a minute is plenty for a phone that never sleeps. */
@@ -495,38 +488,46 @@ class RecordingService : Service() {
         notificationManager.notify(NOTIFICATION_ID, buildOngoingNotification())
     }
 
-    /** Stops everything the service runs. Idempotent: the Stop button and onDestroy both call it. */
-    private fun shutdown() {
-        if (shutDown) return
-        shutDown = true
-        Log.d(tag, "Stopping monitoring service")
-        timerJob?.cancel()
-        awayHost?.stop()
-        awayHost = null
-        familyHosts.clear()
-        controlServer?.stop()
-        controlServer = null
-        siren.stop()
-        speaker.release()
-        // The camera engine goes first: it stops handing frames to the publisher and waits for
-        // the analysis thread, so the publisher can free its native buffers safely afterwards.
-        cameraEngine.release()
-        alertManager.release()
-        publisher.release()
-        // Not on serviceScope: that is cancelled below, and native memory must still be freed.
-        CoroutineScope(Dispatchers.Default).launch { whep.release() }
-        wakeLockManager.releaseWakeLock()
-        batteryMonitor.stop()
-        serviceLifecycleOwner.stop()
-        serviceScope.cancel()
-        volume.reset() // nobody is left to do it at the end of a call
-        onShutdownListener?.invoke()
-        onShutdownListener = null
-    }
+    private val shutdown = RecordingShutdown(
+        markCleanStop = { heartbeat.markCleanStop() },
+        cancelTimer = { timerJob?.cancel() },
+        stopAway = {
+            val host = awayHost
+            awayHost = null
+            host?.stop()
+        },
+        clearFamily = { familyHosts.clear() },
+        stopControl = {
+            val server = controlServer
+            controlServer = null
+            server?.stop()
+        },
+        stopSiren = { siren.stop() },
+        releaseSpeaker = { speaker.release() },
+        releaseCamera = { cameraEngine.release() },
+        releaseAlerts = { alertManager.release() },
+        releasePublisher = { publisher.release() },
+        scheduleWhepRelease = {
+            launchWhepRelease(warn = { Log.w(tag, "Could not release WHEP") }) { whep.release() }
+        },
+        releaseWakeLock = { wakeLockManager.releaseWakeLock() },
+        stopBattery = { batteryMonitor.stop() },
+        stopLifecycle = { serviceLifecycleOwner.stop() },
+        cancelScope = { serviceScope.cancel() },
+        resetVolume = { volume.reset() },
+        notifyListener = {
+            val listener = onShutdownListener
+            onShutdownListener = null
+            listener?.invoke()
+        },
+        removeForeground = { stopForeground(STOP_FOREGROUND_REMOVE) },
+        stopSelf = { stopSelf() },
+        warn = { step -> Log.w(tag, "Service shutdown failed at $step") }
+    )
 
     override fun onDestroy() {
         super.onDestroy()
-        shutdown()
+        shutdown.run(ShutdownReason.DESTROY)
     }
 
     companion object {

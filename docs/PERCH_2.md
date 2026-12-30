@@ -1,4 +1,4 @@
-# Perch 2.0 beta 53
+# Perch 2.0 beta 54
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
@@ -251,6 +251,12 @@ Drive access still requires the correct Google account. Recovered recordings may
 This list only covers indexed videos. It cannot browse other folders or delete files.
 
 ## Stopping and restarting
+
+If speech or a server fails to stop, Perch still tries to stop recording and finish the last clip.
+It also tries to release the wake lock, cancel background work and restore the speaker volume.
+If the app fails to receive the stop notice, Perch still asks Android to stop the service.
+Even if camera shutdown fails or times out, Perch still stops external streaming and starts closing viewer calls and the microphone.
+Perch releases the speech engine even if shutdown interrupts voice startup.
 
 Stopping the camera cancels pending recording retries.
 A delayed camera startup cannot reopen a stopped session or interrupt the next session.

@@ -676,3 +676,13 @@ Normal motion and pre-motion clips still use the existing backup rules.
 657 JVM tests and 156 Android 15 PerchTest tests passed. Lint reported 0 errors, 90 warnings and 5 hints.
 The ARM APK passed signature, alignment, version and asset checks.
 We skipped physical camera failures, live accounts and the unchanged Drive layout, web and service suites.
+
+### Beta 54 service shutdown and call cleanup
+
+RecordingShutdownTest simulates failures during service cleanup and verifies shutdown order and repeated Stop.
+SpeechEngineTest checks cancellation and late speech engine initialization.
+LiveSoundLoopbackTest connected a WebRTC call on PerchTest and received audio packets.
+Server release removed the session and both microphone references. The incoming packet count stopped increasing.
+669 JVM tests and 157 Android 15 PerchTest tests passed. Lint reported 0 errors, 90 warnings and 5 hints.
+The ARM APK passed signature, alignment, version and asset checks.
+The emulator ran without host audio. We skipped physical microphones, live accounts and unchanged web, service and Drive layout tests.
