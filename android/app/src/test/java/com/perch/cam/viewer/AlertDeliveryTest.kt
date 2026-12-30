@@ -41,6 +41,18 @@ class AlertDeliveryTest {
         assertEquals(now - 40_000, recorded.timestamp)
     }
 
+    @Test fun rejectedLiveNotificationStaysUnseenUntilCatchUpSucceeds() = runBlocking {
+        seen = 7
+        failure = SecurityException()
+        assertSame(failure, runCatching { alerts.live(event(8)) }.exceptionOrNull())
+        assertEquals(7L, seen)
+        failure = null
+        alerts.catchUp(now + 1000) { _, _ -> listOf(event(8), event(7)) }
+        alerts.live(event(8))
+        assertEquals(listOf(8L to 0), notices)
+        assertEquals(8L, seen)
+    }
+
     @Test fun cancelledLiveNotificationCanBeDeliveredAfterReconnect() = runBlocking {
         seen = 7
         failure = CancellationException("picture interrupted")

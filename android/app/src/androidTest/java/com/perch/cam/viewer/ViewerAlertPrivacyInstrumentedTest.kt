@@ -103,6 +103,9 @@ class ViewerAlertPrivacyInstrumentedTest {
         val hidden = privacy.offlineNotification(context, event.cameraId, camera, true)
         val detailed = privacy.offlineNotification(context, event.cameraId, camera, false)
         assertPrivate(hidden)
+        for (warning in listOf(hidden, detailed)) {
+            assertTrue((warning.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0)
+        }
         assertEquals("Camera offline", hidden.extras.getCharSequence(Notification.EXTRA_TITLE))
         assertEquals("Cannot reach $camera", detailed.extras.getCharSequence(Notification.EXTRA_TITLE))
         assertNotEquals(hidden.contentIntent, build(true).contentIntent)

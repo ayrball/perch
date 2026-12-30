@@ -100,7 +100,7 @@ class ViewerAlertService : Service() {
                 .collect { (keys, remote) ->
                     watchers.values.forEach { it.cancel() }
                     watchers.values.forEach { it.join() }
-                    watchers.keys.forEach { getSystemService(NotificationManager::class.java).cancel(it, OFFLINE_ID) }
+                    watchers.keys.forEach(::cancelOffline)
                     liveOnly.clear()
                     watchers.clear()
                     connected.clear()
@@ -112,16 +112,16 @@ class ViewerAlertService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
-        try {
-            ServiceCompat.startForeground(this, VIEWER_STATUS.id, ongoing(), type)
-        } catch (_: Exception) {
-            Log.w(tag, "Could not stay connected in the background")
-            ResumeNotifier.notify(this, ResumeNotifier.Reason.ALERTS_BLOCKED)
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        ResumeNotifier.cancel(this)
-        return START_STICKY
+        val started = ViewerNotifications.start(
+            foreground = { ServiceCompat.startForeground(this, VIEWER_STATUS.id, ongoing(), type) },
+            blocked = {
+                Log.w(tag, "Could not stay connected in the background")
+                ResumeNotifier.notify(this, ResumeNotifier.Reason.ALERTS_BLOCKED)
+            },
+            stop = { stopSelf() },
+            cancelResume = { ResumeNotifier.cancel(this) }
+        )
+        return if (started) START_STICKY else START_NOT_STICKY
     }
 
     private fun watch(ids: List<String>, remote: Boolean) {
@@ -145,7 +145,6 @@ class ViewerAlertService : Service() {
     }
 
     private suspend fun watchCamera(id: String, client: CameraClient, name: () -> String): Unit = coroutineScope {
-        val manager = getSystemService(NotificationManager::class.java)
         var warning: Job? = null
         val grace = AlertWarningGrace()
         val tunnels = ViewerTunnels.get(this@ViewerAlertService)
@@ -160,6 +159,11 @@ class ViewerAlertService : Service() {
         fun markConnected() {
             outdated.remove(id)
             if (connected.add(id)) showState()
+        }
+        suspend fun clearWarning() {
+            val pending = warning
+            warning = null // A network change can cancel the join below.
+            ViewerNotifications.clearWarning(pending, grace) { cancelOffline(id) }
         }
         var failures = 0
         while (true) {
@@ -177,12 +181,7 @@ class ViewerAlertService : Service() {
                             if (warning == null && failures == 0) markConnected()
                         },
                         onHealthy = {
-                            val pending = warning
-                            warning = null // A network change can cancel the join below.
-                            pending?.cancel()
-                            grace.finishAttempt()
-                            pending?.join()
-                            manager.cancel(id, OFFLINE_ID)
+                            clearWarning()
                             failures = 0
                             markConnected()
                         },
@@ -197,8 +196,7 @@ class ViewerAlertService : Service() {
                 throw e
             } catch (e: Exception) {
                 if (e is CameraHttpException && e.status == 403) {
-                    warning?.cancel()
-                    manager.cancel(id, OFFLINE_ID)
+                    clearWarning()
                     connected.remove(id)
                     liveOnly.add(id)
                     showState()
@@ -214,13 +212,14 @@ class ViewerAlertService : Service() {
             showState()
             if (warning == null) warning = launch {
                 delay(120_000)
-                grace.awaitCurrentAttempt()
                 val coroutine = currentCoroutineContext()
-                ViewerAlertPrivacy.post(viewerPrefs) { locked ->
-                    coroutine.ensureActive()
-                    if (CameraStore.get(this@ViewerAlertService).cameras.value.none { it.id == id }) return@post
-                    manager.notify(id, OFFLINE_ID,
-                        ViewerAlertPrivacy.offlineNotification(this@ViewerAlertService, id, name(), locked))
+                ViewerNotifications.offline(grace) {
+                    ViewerAlertPrivacy.post(viewerPrefs) { locked ->
+                        coroutine.ensureActive()
+                        if (CameraStore.get(this@ViewerAlertService).cameras.value.none { it.id == id }) return@post
+                        getSystemService(NotificationManager::class.java).notify(id, OFFLINE_ID,
+                            ViewerAlertPrivacy.offlineNotification(this@ViewerAlertService, id, name(), locked))
+                    }
                 }
             }
             if (networks.generation != expected) continue
@@ -256,7 +255,13 @@ class ViewerAlertService : Service() {
         }
     }
 
-    private fun showState() = VIEWER_STATUS.post(this, ongoing())
+    private fun cancelOffline(id: String?) = ViewerNotifications.optional {
+        getSystemService(NotificationManager::class.java).cancel(id, OFFLINE_ID)
+    }
+
+    private fun showState() = ViewerNotifications.optional {
+        VIEWER_STATUS.post(this, ongoing())
+    }
 
     private fun ongoing(): Notification {
         val here = connected.size
@@ -284,11 +289,14 @@ class ViewerAlertService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         scope.cancel()
-        getSystemService(NotificationManager::class.java).run {
-            activeNotifications.filter { it.id == OFFLINE_ID }.forEach { cancel(it.tag, OFFLINE_ID) }
-        }
-        if (wakeLock.isHeld) wakeLock.release()
-        VIEWER_STATUS.cancel(this)
+        ViewerNotifications.shutdown(
+            clearOffline = {
+                getSystemService(NotificationManager::class.java).activeNotifications
+                    .filter { it.id == OFFLINE_ID }.forEach { cancelOffline(it.tag) }
+            },
+            release = { if (wakeLock.isHeld) wakeLock.release() },
+            cancelStatus = { VIEWER_STATUS.cancel(this) }
+        )
     }
 
     companion object {

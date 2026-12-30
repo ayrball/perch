@@ -110,6 +110,7 @@ internal object ViewerAlertPrivacy {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(context, PerchApp.CHANNEL_ALERTS_ID)
             .setSmallIcon(R.drawable.ic_notification).setColor(PerchApp.COLOR)
+            .setOnlyAlertOnce(true)
             .setContentTitle(if (locked) "Camera offline" else "Cannot reach $camera")
             .setContentText(if (locked) "Open Perch to view details."
                 else "No connection for 2 minutes. Check both phones and their networks.")

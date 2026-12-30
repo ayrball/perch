@@ -626,3 +626,14 @@ All 609 JVM tests and 153 Android 15 PerchTest emulator tests passed.
 Lint reported 0 errors, 90 warnings and 5 hints. Review found no remaining issues.
 The ARM debug APK passed signature, alignment, version, asset, test exclusion and library checks.
 We skipped physical phones, live accounts and the unchanged Drive layout, web and service suites.
+
+### Beta 49 viewer notifications
+
+Run ViewerNotificationsTest and AlertDeliveryTest with fake notification callbacks.
+Check that a temporary offline warning failure gets one retry after 30 seconds.
+Check that recovery cancels the retry and waits for cleanup before removing the warning.
+Check that a blocked foreground start stops the service even if the resume notice fails.
+
+623 JVM tests and 153 Android 15 PerchTest tests passed. Lint reported 0 errors, 90 warnings and 5 hints.
+The ARM APK passed signature, alignment and asset checks. No physical phone or live service tests ran.
+This change did not affect the Drive layout, web viewer or connection service. Their separate suites did not run.

@@ -1,4 +1,4 @@
-# Perch 2.0 beta 48
+# Perch 2.0 beta 49
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
@@ -10,6 +10,11 @@ If a camera notification fails, Perch keeps recording and keeps the saved event.
 If the picture fails or makes the notification too large, Perch tries once more with text only.
 
 ## Viewer and Backup Notifications
+
+The viewer keeps monitoring if Android rejects a status update or offline warning.
+After a temporary failure, the viewer waits 30 seconds before retrying the offline warning once.
+It skips the retry if the camera reconnects or Android denies permission.
+If Android blocks the initial foreground service start, the viewer stops even if the resume notice fails.
 
 **Drive on this phone** and camera backup settings now stack **Sign in again** above **Disconnect Drive**.
 Both buttons fit a 320 dp screen at twice the normal text size.
