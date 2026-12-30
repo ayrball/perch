@@ -4,7 +4,16 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val driveUiTest = project.hasProperty("driveUiTest")
+require(!driveUiTest || !project.hasProperty("second")) {
+    "Use either -PdriveUiTest or -Psecond, never both."
+}
+
 android {
+    if (driveUiTest) {
+        sourceSets.getByName("androidTest").java.srcDir("src/driveUiTest/java")
+    }
+
     namespace = "com.perch.cam"
     compileSdk = 36
 
@@ -12,8 +21,8 @@ android {
         applicationId = "com.perch.cam"
         minSdk = 26
         targetSdk = 35
-        versionCode = 48
-        versionName = "2.0.0-beta44"
+        versionCode = 49
+        versionName = "2.0.0-beta45"
 
         // -Pphones leaves out the libraries that only emulators need, for a much smaller file.
         ndk {
@@ -51,6 +60,12 @@ android {
             buildConfigField("String", field, "\"$value\"")
         }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // -PdriveUiTest runs just the offscreen buttons with a plain Application.
+        if (driveUiTest) {
+            applicationIdSuffix = ".driveuitest"
+            testInstrumentationRunner = "com.perch.cam.ui.DriveUiTestRunner"
+            testInstrumentationRunnerArguments["class"] = "com.perch.cam.ui.DriveActionsInstrumentedTest"
+        }
         // -Psecond installs next to the normal app, to try camera and viewer on one phone.
         if (project.hasProperty("second")) applicationIdSuffix = ".second"
         vectorDrawables {
@@ -172,6 +187,10 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
 
     // On-device (instrumented) tests: real SQLite, native WebRTC, real files
+    if (driveUiTest) {
+        androidTestImplementation(platform(libs.androidx.compose.bom))
+        androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    }
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

@@ -579,3 +579,19 @@ Lint reported 0 errors, 90 warnings and 5 hints.
 The ARM debug APK passed signature, alignment, version, asset and library checks.
 We did not test the Drive screen end to end, real sign-in, physical phones or live transfers.
 The web viewer and service did not change. We skipped their suites.
+
+### Beta 45 Drive controls on small screens
+
+Use -PdriveUiTest with :app:assembleDebug and :app:assembleDebugAndroidTest for the isolated test.
+The separate com.perch.cam.driveuitest package uses a plain Application and Compose ui-test-junit4.
+Run com.perch.cam.ui.DriveActionsInstrumentedTest with com.perch.cam.ui.DriveUiTestRunner on PerchTest.
+The Android 15 test checked both roles at 320 dp with 2x font scale.
+It checked actual line widths, visible characters, button spacing, taps and busy states with synthetic callbacks.
+The first check mistook the maximum paragraph width for the rendered line width. The corrected test passed.
+The normal emulator suite first failed runningTwiceIsHarmless with 966 MiB free.
+Sparse test files release fewer bytes than their reported lengths. The test now models free space after deletion.
+Both original assertions remain. Two more assertions check which files remain.
+All 588 JVM tests, 153 normal emulator tests and 1 isolated UI test passed.
+Normal lint reported 0 errors, 90 warnings and 5 hints.
+The ARM debug APK passed signature, alignment, version, asset, test exclusion and library checks.
+We skipped real phones and Google accounts. The web viewer and service did not change.

@@ -13,8 +13,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -523,16 +523,38 @@ private fun DriveSection(prefs: PerchPreferences, s: PerchSettings, viewer: Bool
             else "Your Google Drive is full. Delete files there, or set a lower space limit above.",
             Modifier.padding(16.dp), danger = true
         )
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (viewer || backup.needsAuth) MainButton(if (busy) "Connecting" else "Sign in again", enabled = !busy) { connect(s.googleDriveAccount) }
-            QuietButton("Disconnect Drive", enabled = !viewer || !busy) { askDisconnect = true }
-        }
+        DriveActions(
+            viewer = viewer,
+            needsAuth = backup.needsAuth,
+            busy = busy,
+            onSignIn = { connect(s.googleDriveAccount) },
+            onDisconnect = { askDisconnect = true }
+        )
     }
     error?.let { Note(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), danger = true) }
     if (askDisconnect) Confirm(
         "Disconnect Google Drive?", "New clips stay on this phone only. Clips already in Drive stay there and are no longer deleted automatically.",
         "Disconnect", { askDisconnect = false }
     ) { connector.disconnect() }
+}
+
+@Composable
+internal fun DriveActions(
+    viewer: Boolean,
+    needsAuth: Boolean,
+    busy: Boolean,
+    onSignIn: () -> Unit,
+    onDisconnect: () -> Unit
+) {
+    Column(
+        Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (viewer || needsAuth) {
+            MainButton(if (busy) "Connecting" else "Sign in again", Modifier.fillMaxWidth(), enabled = !busy, onClick = onSignIn)
+        }
+        QuietButton("Disconnect Drive", Modifier.fillMaxWidth(), enabled = !viewer || !busy, onClick = onDisconnect)
+    }
 }
 
 @Composable

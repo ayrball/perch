@@ -435,13 +435,21 @@ class RetentionManagerInstrumentedTest {
     @Test
     fun runningTwiceIsHarmless() = runBlocking {
         settings { it.copy(googleDriveConnected = false, googleDriveAccount = "", maxStorageGb = 1) }
-        recording("a.mp4", UploadStatus.PENDING, sizeMb = 900, createdAt = now - 2).withSparseLength()
-        recording("b.mp4", UploadStatus.PENDING, sizeMb = 900, createdAt = now - 1).withSparseLength()
+        val a = recording("a.mp4", UploadStatus.PENDING, sizeMb = 900, createdAt = now - 2).withSparseLength()
+        val b = recording("b.mp4", UploadStatus.PENDING, sizeMb = 900, createdAt = now - 1).withSparseLength()
 
-        val first = manager.enforce()
-        val second = manager.enforce()
+        // Sparse files do not release their full logical size on disk.
+        val volume = object : File(dir.absolutePath) {
+            override fun getUsableSpace() = 966 * mb + if (File(a.filePath).exists()) 0L else a.fileSizeBytes
+        }
+        val limited = RetentionManager(dao, prefs, volume)
+
+        val first = limited.enforce()
+        val second = limited.enforce()
 
         assertEquals(1, first.deletedFiles)
         assertEquals(0, second.deletedFiles)
+        assertFalse(File(a.filePath).exists())
+        assertTrue(File(b.filePath).exists())
     }
 }

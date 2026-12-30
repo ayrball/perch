@@ -1,10 +1,13 @@
-# Perch 2.0 beta 44
+# Perch 2.0 beta 45
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
 
 ## Viewer and Backup Notifications
+
+**Drive on this phone** and camera backup settings now stack **Sign in again** above **Disconnect Drive**.
+Both buttons fit a 320 dp screen at twice the normal text size.
 
 Tap a Drive warning to open Drive settings for this phone. Unlock the viewer first if prompted.
 You can also select **Drive on this phone** in viewer Settings or on the first camera setup screen.
