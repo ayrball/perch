@@ -181,6 +181,10 @@ The optional `limit` ranges from 1 to 100 and defaults to 50.
 Rows use descending database ID order. A recovered clip can appear ahead of newer footage.
 Pass `nextBefore` as the exclusive `before` ID for the next page. Stop when it is null.
 Each item in `items` includes `clipId`, `clipStart`, `clipSeconds`, `clipBytes`, `clipState`, `clipBackedUp`, `driveFileId` and `recovered`.
+Only the owner's catalog can include `privateLocal: true` for a recovered motion clip with no confirmed save decision.
+These entries require `recovered: true`, `clipState: "ready"`, `clipBackedUp: false` and `driveFileId: null`.
+Older cameras omit the flag. An absent flag means the viewer has no special label for this clip.
+Family codes cannot list these clips, match them to events or retrieve the files.
 The catalog omits file paths and names. A local copy can expire between listing and playback.
 
 ### `GET /api/clips/{id}/video`

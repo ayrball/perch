@@ -80,6 +80,35 @@ class MetadataInstrumentedTest {
         }
     }
 
+    @Test fun privateFlagStaysWithItsOwnClipAcrossPages() = runBlocking {
+        ServerSocket(0, 2, localhost).use { server ->
+            server.soTimeout = 10000
+            val peer = launch(Dispatchers.IO) {
+                server.healthy()
+                for (id in 2 downTo 1) {
+                    val flag = if (id == 2) """"privateLocal":true,""" else ""
+                    val next = if (id == 2) "2" else "null"
+                    val body = """{"items":[{$flag"clipState":"ready","clipId":$id,"clipStart":1000,
+                        "clipSeconds":5,"clipBytes":700,"recovered":true,"clipBackedUp":false,
+                        "driveFileId":null}],"nextBefore":$next}"""
+                    val cursor = if (id == 2) "" else "&before=2"
+                    server.accept().use {
+                        it.answer("recordings?limit=50$cursor", "Content-Length: ${body.length}", body)
+                    }
+                }
+            }
+            withTimeout(10000) {
+                val viewer = client(server)
+                val first = viewer.recordings()
+                assertTrue(first.items.single().privateLocal)
+                val second = viewer.recordings(first.nextBefore)
+                assertFalse(second.items.single().privateLocal)
+                assertTrue(second.items.single().recovered)
+                peer.join()
+            }
+        }
+    }
+
     @Test fun excessiveStatusLengthIsRejectedBeforeWaitingForPayload() = runBlocking {
         ServerSocket(0, 2, localhost).use { server ->
             server.soTimeout = 10000

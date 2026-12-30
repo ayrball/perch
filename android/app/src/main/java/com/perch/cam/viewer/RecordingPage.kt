@@ -7,7 +7,8 @@ data class RecordingEntry(
     val event: CameraEvent,
     val seconds: Long,
     val bytes: Long,
-    val recovered: Boolean
+    val recovered: Boolean,
+    val privateLocal: Boolean = false
 )
 
 data class RecordingPage(val items: List<RecordingEntry>, val nextBefore: Long?) {
@@ -47,6 +48,8 @@ data class RecordingPage(val items: List<RecordingEntry>, val nextBefore: Long?)
             }
             val backedUp = row["clipBackedUp"] as? Boolean ?: invalid()
             val recovered = row["recovered"] as? Boolean ?: invalid()
+            val privateLocal = if ("privateLocal" in row) row["privateLocal"] as? Boolean ?: invalid() else false
+            if (privateLocal && (!recovered || state != ClipState.READY || backedUp)) invalid()
             if ("driveFileId" !in row) invalid()
             val driveId = row["driveFileId"]?.let { it as? String ?: invalid() }
             if (driveId != null && !DRIVE_ID.matches(driveId)) invalid()
@@ -66,7 +69,7 @@ data class RecordingPage(val items: List<RecordingEntry>, val nextBefore: Long?)
                 clipBackedUp = backedUp,
                 driveFileId = driveId
             )
-            return RecordingEntry(event, seconds, bytes, recovered)
+            return RecordingEntry(event, seconds, bytes, recovered, privateLocal)
         }
 
         private fun invalid(): Nothing = throw IOException("Invalid recordings data")

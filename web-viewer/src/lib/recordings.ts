@@ -5,6 +5,7 @@ export interface RecordingEntry {
   clipSeconds: number
   clipBackedUp: boolean
   recovered: boolean
+  privateLocal: boolean
   driveFileId: string | null
   clipState: 'ready' | 'drive_only'
 }
@@ -33,8 +34,11 @@ function record(value: unknown): Record<string, unknown> {
 function parseEntry(raw: unknown): RecordingEntry {
   const row = record(raw)
   const { clipState, clipBackedUp, recovered, driveFileId } = row
+  const privateLocal = 'privateLocal' in row ? row.privateLocal : false
   if (clipState !== 'ready' && clipState !== 'drive_only') invalid()
   if (typeof clipBackedUp !== 'boolean' || typeof recovered !== 'boolean') invalid()
+  if (typeof privateLocal !== 'boolean') invalid()
+  if (privateLocal && (!recovered || clipState !== 'ready' || clipBackedUp)) invalid()
   if (driveFileId !== null && (typeof driveFileId !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(driveFileId))) invalid()
   if (clipBackedUp !== (driveFileId !== null) || (clipState === 'drive_only' && !clipBackedUp)) invalid()
 
@@ -46,6 +50,7 @@ function parseEntry(raw: unknown): RecordingEntry {
     clipState,
     clipBackedUp,
     recovered,
+    privateLocal,
     driveFileId,
   }
 }

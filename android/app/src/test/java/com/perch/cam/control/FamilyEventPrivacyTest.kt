@@ -7,6 +7,7 @@ import com.perch.cam.data.UploadStatus
 import com.perch.cam.util.MiniJson
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
@@ -42,7 +43,14 @@ class FamilyEventPrivacyTest {
             privateClip
         )
         override suspend fun clip(id: Long) = listOf(privateClip, sharedClip).find { it.id == id }
-        override suspend fun recordings(before: Long?, limit: Int) = listOf(privateClip)
+        override suspend fun recordings(before: Long?, limit: Int) = listOf(
+            privateClip.copy(id = 7, recovered = false),
+            privateClip.copy(id = 6, driveFileId = "backup"),
+            privateClip.copy(id = 5, localAvailable = false, driveFileId = "remote"),
+            privateClip,
+            clip(2, true, null).copy(recovered = true),
+            sharedClip
+        )
         override fun currentClipStart() = 490_000L
     }
     private val api = ControlApi(backend, clock = { 510_000L }, guests = { listOf(family) }) { "owner" }
@@ -91,11 +99,17 @@ class FamilyEventPrivacyTest {
     }
 
     @Test fun onlyOwnerCanListPrivateRecording() = runBlocking {
-        assertEquals(403, get(family.token, "/api/recordings").status)
+        val denied = get(family.token, "/api/recordings")
+        assertEquals(403, denied.status)
+        assertFalse(denied.body.contains("privateLocal"))
         val owner = get("owner", "/api/recordings")
         assertEquals(200, owner.status)
-        val item = ClipMatcher.Match("ready", privateClip).toJsonMap() + ("recovered" to true)
-        assertEquals(MiniJson.stringify(mapOf("items" to listOf(item), "nextBefore" to null)), owner.body)
+        val items = listOf(
+            ClipMatcher.Match("ready", privateClip).toJsonMap() + mapOf("recovered" to true, "privateLocal" to true),
+            ClipMatcher.Match("ready", clip(2, true, null)).toJsonMap() + ("recovered" to true),
+            ClipMatcher.Match("ready", sharedClip).toJsonMap() + ("recovered" to false)
+        )
+        assertEquals(MiniJson.stringify(mapOf("items" to items, "nextBefore" to null)), owner.body)
     }
 
     @Test fun ownerKeepsBackupAndDeletedClipDetails() = runBlocking {

@@ -65,6 +65,19 @@ it('plays and releases an owner recording without querying alerts', async () => 
   expect(screen.getByRole('heading', { name: 'Settings' })).toBeDefined()
 })
 
+it('shows the owner notice and playback warning only for private local recordings', async () => {
+  catalog.mockReturnValueOnce(jsonResponse({
+    items: [{ ...row(13), clipBytes: 13, privateLocal: true }, row(12)], nextBefore: null,
+  }))
+  await library()
+  const notice = 'Owner only · No automatic Drive backup'
+  const warning = 'Perch could not confirm why this clip was saved. Playback may be incomplete.'
+  const button = screen.getByRole('button', { name: /13 B/ })
+  expect(screen.getByText(notice).closest('button')).toBe(button)
+  expect(screen.getByText(warning).closest('button')).toBe(button)
+  expect(screen.getByRole('button', { name: /11 B · On camera · Recovered$/ })).toBeDefined()
+})
+
 it('keeps the initial page stable when a newer recording arrives', async () => {
   catalog.mockReturnValueOnce(jsonResponse({ items: [row(20)], nextBefore: 20 }))
   await library()

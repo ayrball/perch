@@ -48,7 +48,7 @@ interface Request {
   newer: number[]
 }
 
-function asEvent(camera: Camera, { recovered, ...clip }: RecordingEntry): DayEvent {
+function asEvent(camera: Camera, { recovered, privateLocal: _, ...clip }: RecordingEntry): DayEvent {
   const source = {
     ...clip,
     id: clip.clipId,
@@ -188,6 +188,14 @@ export function Recordings({ camera, client, onBack, onClose }: RecordingsProps)
                           {formatClock(item.clipSeconds)} · {formatBytes(item.clipBytes)} · {location}
                           {item.recovered && ' · Recovered'}
                         </span>
+                        {item.privateLocal && (
+                          <>
+                            <br />
+                            <span>Owner only · No automatic Drive backup</span>
+                            <br />
+                            <span className="muted">Perch could not confirm why this clip was saved. Playback may be incomplete.</span>
+                          </>
+                        )}
                       </span>
                     </button>
                   </li>

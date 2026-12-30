@@ -1,5 +1,7 @@
 package com.perch.cam.viewer
 
+import com.perch.cam.ui.locationLabel
+import com.perch.cam.ui.playbackWarning
 import com.perch.cam.util.MiniJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -44,6 +46,40 @@ class RecordingPageTest {
         assertEquals(true, remote.event.clipBackedUp)
         assertEquals("aZ_0-1", remote.event.driveFileId)
         assertEquals(true, remote.recovered)
+    }
+
+    @Test
+    fun privateLocalRequiresABooleanAndARecoveredLocalClipWithoutBackup() {
+        val recovered = ready + ("recovered" to true)
+        val flag = "privateLocal" to true
+        val item = RecordingPage.parse("cam", page(recovered + flag)).items.single()
+        assertEquals(true, item.privateLocal)
+        assertEquals("Owner only · No automatic Drive backup", item.locationLabel())
+        assertEquals("Perch could not confirm why this clip was saved. Playback may be incomplete.", item.playbackWarning())
+
+        for (value in listOf(null, "true", "false", 1L, emptyList<Any>(), emptyMap<String, Any>())) {
+            rejects(page(recovered + ("privateLocal" to value)))
+        }
+        rejects(page(ready + flag))
+        rejects(page(drive + flag))
+        rejects(page(drive + ("clipState" to "ready") + flag))
+    }
+
+    @Test
+    fun absentAndFalseFlagsKeepExistingLabels() {
+        val (local, remote) = RecordingPage.parse("cam", page(ready, drive)).items
+        assertEquals(false, local.privateLocal)
+        assertEquals(false, remote.privateLocal)
+        assertEquals("Camera phone", local.locationLabel())
+        assertNull(local.playbackWarning())
+        assertEquals("Drive only", remote.locationLabel())
+        assertEquals("Recovered recording. Playback may be incomplete.", remote.playbackWarning())
+
+        val backedUp = drive + mapOf("clipState" to "ready", "privateLocal" to false)
+        val item = RecordingPage.parse("cam", page(backedUp)).items.single()
+        assertEquals(false, item.privateLocal)
+        assertEquals("Phone and Drive", item.locationLabel())
+        assertEquals(remote.playbackWarning(), item.playbackWarning())
     }
 
     @Test

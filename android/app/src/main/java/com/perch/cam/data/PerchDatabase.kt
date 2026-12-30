@@ -151,6 +151,9 @@ internal class NativeRecordingDao(private val dbHelper: SQLiteOpenHelper) : Reco
                 AND instr(driveFileId, char(0)) = 0
                 AND driveFileId NOT GLOB '*[^A-Za-z0-9_-]*'
             ))
+            AND (uploadStatus <> '${UploadStatus.PRIVATE_LOCAL.name}' OR (
+                recovered = 1 AND localAvailable = 1 AND driveFileId IS NULL
+            ))
             ORDER BY id DESC LIMIT ?
         """.trimIndent()
         query(sql, *listOfNotNull(before?.toString(), limit.toString()).toTypedArray())

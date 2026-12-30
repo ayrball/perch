@@ -1,8 +1,15 @@
-# Perch 2.0 beta 36
+# Perch 2.0 beta 37
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Owner recording list
+
+The phone and browser show "Owner only" on recovered motion clips that Perch cannot confirm.
+These clips stay on the camera. Automatic Drive backup skips them.
+Download a copy before the camera reaches its storage limit.
+Update the camera and viewer together. Earlier camera versions do not send this label.
 
 ## Quiet clips
 

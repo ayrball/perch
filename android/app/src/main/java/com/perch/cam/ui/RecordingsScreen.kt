@@ -39,10 +39,24 @@ import com.perch.cam.viewer.CameraHttpException
 import com.perch.cam.viewer.CameraLink
 import com.perch.cam.viewer.ClipState
 import com.perch.cam.viewer.LinkState
+import com.perch.cam.viewer.RecordingEntry
 import com.perch.cam.viewer.RecordingPage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import java.util.Date
+
+internal fun RecordingEntry.locationLabel() = when {
+    privateLocal -> "Owner only · No automatic Drive backup"
+    event.clipState == ClipState.DRIVE_ONLY -> "Drive only"
+    event.driveFileId != null -> "Phone and Drive"
+    else -> "Camera phone"
+}
+
+internal fun RecordingEntry.playbackWarning() = when {
+    privateLocal -> "Perch could not confirm why this clip was saved. Playback may be incomplete."
+    recovered -> "Recovered recording. Playback may be incomplete."
+    else -> null
+}
 
 internal fun CameraLink.hasOwnerCode() = FamilyCode.selector(client.token).isEmpty()
 
@@ -157,15 +171,10 @@ internal fun RecordingsScreen(link: CameraLink, appScope: CoroutineScope, onBack
                     val event = entry.event
                     val context = LocalContext.current
                     val date = DateFormat.getMediumDateFormat(context).format(Date(event.timestamp))
-                    val location = when {
-                        event.clipState == ClipState.DRIVE_ONLY -> "Drive only"
-                        event.driveFileId != null -> "Phone and Drive"
-                        else -> "Camera phone"
-                    }
                     Column(Modifier.fillMaxWidth().clickable(enabled = !offline) { selected = event }.padding(16.dp)) {
                         Text("$date · ${clockTime(context, event.timestamp)}", fontSize = 16.sp)
-                        Note("${DateUtils.formatElapsedTime(entry.seconds)} · ${formatBytes(entry.bytes)} · $location")
-                        if (entry.recovered) Note("Recovered recording. Playback may be incomplete.", danger = true)
+                        Note("${DateUtils.formatElapsedTime(entry.seconds)} · ${formatBytes(entry.bytes)} · ${entry.locationLabel()}")
+                        entry.playbackWarning()?.let { Note(it, danger = true) }
                     }
                     Line()
                 }

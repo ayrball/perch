@@ -5,7 +5,7 @@ import { jsonResponse } from '../test-utils/fixtures'
 const controlUrl = 'http://phone.local:8080'
 const ready: RecordingEntry = {
   clipId: 9, clipStart: 1000, clipBytes: 0, clipSeconds: 0, clipState: 'ready',
-  clipBackedUp: false, recovered: false, driveFileId: null,
+  clipBackedUp: false, recovered: false, privateLocal: false, driveFileId: null,
 }
 const drive: RecordingEntry = {
   ...ready, clipId: 7, clipBytes: 123, clipSeconds: 10, clipState: 'drive_only',
@@ -29,6 +29,28 @@ describe('owner recordings', () => {
     fetch.mockResolvedValueOnce(jsonResponse(end))
     await expect(api.getRecordings(7)).resolves.toEqual(end)
     expect(fetch).toHaveBeenLastCalledWith(controlUrl + '/api/recordings?limit=50&before=7', expect.anything())
+  })
+
+  it('defaults missing privateLocal to false and accepts private recovered clips', async () => {
+    const { privateLocal: _, ...legacy } = { ...ready, recovered: true }
+    const privateClip = { ...legacy, clipId: 8, privateLocal: true }
+    const { api } = client({ items: [legacy, privateClip, drive], nextBefore: null })
+    await expect(api.getRecordings(null)).resolves.toEqual({
+      items: [{ ...legacy, privateLocal: false }, privateClip, drive], nextBefore: null,
+    })
+  })
+
+  it('rejects invalid privateLocal values and inconsistent private clips', async () => {
+    const local = { ...ready, recovered: true, privateLocal: true }
+    for (const item of [
+      ...[null, 0, 1, 'true', 'false', {}, []].map(privateLocal => ({ ...local, privateLocal })),
+      { ...local, recovered: false },
+      { ...local, clipBackedUp: true, driveFileId: 'clip-9' },
+      { ...drive, privateLocal: true },
+    ]) {
+      const page = { items: [{ ...ready, clipId: 10 }, item], nextBefore: null }
+      await expect(client(page).api.getRecordings(null)).rejects.toBeInstanceOf(HttpError)
+    }
   })
 
   it('accepts 50 rows and rejects 51', async () => {

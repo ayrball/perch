@@ -22,11 +22,14 @@ class RecordingPageInstrumentedTest {
         }
         helper.use {
             val dao = NativeRecordingDao(helper)
-            suspend fun add(time: Long, local: Boolean, drive: String? = null) = dao.insertRecording(
+            suspend fun add(
+                time: Long, local: Boolean, drive: String? = null,
+                status: UploadStatus = UploadStatus.PENDING, recovered: Boolean = false
+            ) = dao.insertRecording(
                 RecordingItem(
                     filePath = "/private/$time.mp4", fileName = "$time.mp4",
                     durationSeconds = 2, fileSizeBytes = 42, createdAtTimestamp = time,
-                    localAvailable = local, driveFileId = drive
+                    localAvailable = local, driveFileId = drive, uploadStatus = status, recovered = recovered
                 )
             )
             val oldest = add(9000, true)
@@ -40,11 +43,22 @@ class RecordingPageInstrumentedTest {
 
             val first = dao.availableRecordings(null, 2)
             assertEquals(listOf(newest, remote), first.map { it.id })
-            add(1000, true)
+            val ordinary = add(1000, true)
             val next = dao.availableRecordings(first.last().id, 2)
             assertEquals(listOf(oldest), next.map { it.id })
             assertEquals(7000L, next.single().startedAt)
             assertTrue(dao.availableRecordings(oldest, 2).isEmpty())
+
+            // Invalid private rows must not consume either the page or its lookahead row.
+            val status = UploadStatus.PRIVATE_LOCAL
+            add(10000, true, "backup", status, recovered = true)
+            add(11000, false, "remote", status, recovered = true)
+            val valid = add(12000, true, status = status, recovered = true)
+            add(13000, true, status = status, recovered = false)
+            add(14000, true, "invalid id", status, recovered = true)
+
+            assertEquals(listOf(valid, ordinary), dao.availableRecordings(null, 2).map { it.id })
+            assertEquals(listOf(ordinary, newest), dao.availableRecordings(valid, 2).map { it.id })
         }
     }
 }

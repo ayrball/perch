@@ -493,3 +493,12 @@ Tests covered failed deletes, marker errors, file collisions, mode changes and o
 The emulator used synthetic files to simulate a lost save decision and a failed deletion.
 A second retention manager skipped the marked file and recovered a normal interrupted recording.
 The unconfirmed motion recording stayed local. Tests did not use real footage, Google Drive or a physical phone.
+
+### Beta 37 owner recording labels
+
+Android passed 550 JVM tests and 137 Android 15 PerchTest emulator tests.
+Lint reported 0 errors, 90 warnings and 5 hints. The web viewer passed 325 tests and its production build.
+An Android loopback test checked a private recording followed by an older page without the flag.
+SQLite tests checked that invalid private rows do not hide earlier recordings.
+Tests also checked family restrictions, label selection and invalid metadata.
+The APK includes both updated viewers. We did not deploy the hosted viewer or test a physical phone.

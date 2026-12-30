@@ -168,12 +168,16 @@ class ControlApi(
                         ?: return@allow error(400, "limit must be between 1 and $MAX_RECORDING_LIMIT")
                 } ?: DEFAULT_RECORDING_LIMIT
                 val rows = backend.recordings(before, limit + 1).mapNotNull { row ->
+                    if (row.uploadStatus == UploadStatus.PRIVATE_LOCAL &&
+                        (!row.recovered || !row.localAvailable || row.driveFileId != null)
+                    ) return@mapNotNull null
                     val driveId = row.driveFileId?.takeIf(DRIVE_ID::matches)
                     if (!row.localAvailable && driveId == null) null else row.copy(driveFileId = driveId)
                 }
                 val items = rows.take(limit).map { row ->
                     val state = if (row.localAvailable) "ready" else "drive_only"
-                    ClipMatcher.Match(state, row).toJsonMap() + ("recovered" to row.recovered)
+                    val item = ClipMatcher.Match(state, row).toJsonMap() + ("recovered" to row.recovered)
+                    if (row.uploadStatus == UploadStatus.PRIVATE_LOCAL) item + ("privateLocal" to true) else item
                 }
                 val nextBefore = if (rows.size > limit) rows[limit - 1].id else null
                 ok(mapOf("items" to items, "nextBefore" to nextBefore))
