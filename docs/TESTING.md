@@ -637,3 +637,14 @@ Check that a blocked foreground start stops the service even if the resume notic
 623 JVM tests and 153 Android 15 PerchTest tests passed. Lint reported 0 errors, 90 warnings and 5 hints.
 The ARM APK passed signature, alignment and asset checks. No physical phone or live service tests ran.
 This change did not affect the Drive layout, web viewer or connection service. Their separate suites did not run.
+
+### Beta 50 camera recovery notifications
+
+Run OptionalNotificationTest for recovery, heartbeat updates and cancellation.
+Run OptionalNotificationInstrumentedTest on Android for the actual resume and status methods.
+The test context refuses intent setup or notification manager access. No real notifications are needed.
+A failed recording status update must allow another attempt.
+
+626 JVM tests and 156 Android 15 PerchTest tests passed. Lint reported 0 errors, 90 warnings and 5 hints.
+The ARM APK passed signature, alignment, version and asset checks.
+We skipped physical phones, live accounts and the unchanged Drive layout, web and service suites.

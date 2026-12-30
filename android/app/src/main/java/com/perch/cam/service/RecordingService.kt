@@ -31,6 +31,7 @@ import com.perch.cam.data.PerchPreferences
 import com.perch.cam.detection.AlertManager
 import com.perch.cam.receiver.HandsFree
 import com.perch.cam.receiver.ResumeNotifier
+import com.perch.cam.receiver.optionalNotification
 import com.perch.cam.storage.RetentionManager
 import com.perch.cam.streaming.FrameFanOut
 import com.perch.cam.streaming.StreamConfig
@@ -503,7 +504,7 @@ class RecordingService : Service() {
         return builder.build()
     }
 
-    private fun updateNotification() {
+    private fun updateNotification() = optionalNotification {
         val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.notify(NOTIFICATION_ID, buildOngoingNotification())
     }

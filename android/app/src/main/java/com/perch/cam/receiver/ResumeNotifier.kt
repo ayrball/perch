@@ -8,6 +8,22 @@ import androidx.core.app.NotificationCompat
 import com.perch.cam.MainActivity
 import com.perch.cam.PerchApp
 import com.perch.cam.R
+import kotlinx.coroutines.CancellationException
+
+/** Only for optional notices. Foreground start and alert delivery must observe failures. */
+internal fun optionalNotification(action: () -> Unit) {
+    try {
+        action()
+    } catch (failure: Exception) {
+        // Android can wrap cancellation or fatal errors. Stop at a repeated cause.
+        val seen = java.util.IdentityHashMap<Throwable, Boolean>()
+        var cause: Throwable? = failure
+        while (cause != null && seen.put(cause, true) == null) {
+            if (cause is CancellationException || cause is Error) throw cause
+            cause = cause.cause
+        }
+    }
+}
 
 /**
  * The one-tap "resume monitoring" notification. Used whenever Android will not let Perch start
@@ -25,7 +41,7 @@ object ResumeNotifier {
         ALERTS_BLOCKED("Perch alerts are off", "Android stopped them in the background. Tap to get alerts from your cameras again.")
     }
 
-    fun notify(context: Context, reason: Reason) {
+    fun notify(context: Context, reason: Reason) = optionalNotification {
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -46,7 +62,7 @@ object ResumeNotifier {
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIFICATION_ID, notification)
     }
 
-    fun cancel(context: Context) {
+    fun cancel(context: Context) = optionalNotification {
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIFICATION_ID)
     }
 }

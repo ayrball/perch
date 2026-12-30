@@ -1,10 +1,15 @@
-# Perch 2.0 beta 49
+# Perch 2.0 beta 50
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
 
 ## Camera Notifications
+
+If Android cannot create, show or clear the resume notice, Perch still attempts hands-free opening when enabled.
+Recording recovery, cleanup and camera reclaim also continue.
+If a status update fails, Perch still sends its recovery heartbeat and tries the next scheduled update.
+Android still requires the initial foreground notification.
 
 If a camera notification fails, Perch keeps recording and keeps the saved event. Later alerts can still arrive.
 If the picture fails or makes the notification too large, Perch tries once more with text only.
