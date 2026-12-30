@@ -15,6 +15,7 @@ internal class DriveAttempts<I : Any> {
     private var launch: (() -> I)? = null
     private var account: String? = null
     private var verifying = false
+    private var afterConsent = false
 
     fun beginPicker(create: () -> I) = start(null, create)
 
@@ -24,7 +25,8 @@ internal class DriveAttempts<I : Any> {
     }
 
     @Synchronized
-    private fun start(name: String?, create: (() -> I)?): String {
+    private fun start(name: String?, create: (() -> I)?, approvedConsent: Boolean = false): String {
+        afterConsent = approvedConsent
         account = name
         launch = create
         external = create != null
@@ -67,7 +69,31 @@ internal class DriveAttempts<I : Any> {
             if (consent) denied()
             return null
         }
-        return begin(name)
+        return start(name, null, approvedConsent = account != null)
+    }
+
+    suspend fun <T> verifySignIn(
+        id: String,
+        check: suspend (String) -> DriveResult<T>,
+        consentIntent: (DriveResult.AuthRequired) -> I?,
+        consent: (String) -> Unit,
+        error: (String) -> Unit,
+        success: (String, T) -> Unit
+    ) = verify(id, check) { name, result ->
+        when (result) {
+            is DriveResult.Success -> success(name, result.value)
+            is DriveResult.AuthRequired -> {
+                // verify cleared the busy ID. Only an explicit sign-in can start another consent cycle.
+                val intent = consentIntent(result)
+                when {
+                    afterConsent -> error("Google Drive still needs permission. Try signing in again.")
+                    intent == null -> error("Google rejected the sign-in. Check the OAuth setup in docs/GOOGLE_DRIVE_SETUP.md.")
+                    else -> consent(begin(name, intent))
+                }
+            }
+            is DriveResult.QuotaExceeded -> error("This Google account has no storage left.")
+            is DriveResult.Failed -> error(result.message)
+        }
     }
 
     suspend fun <T> verify(id: String, check: suspend (String) -> T, finish: (String, T) -> Unit) {

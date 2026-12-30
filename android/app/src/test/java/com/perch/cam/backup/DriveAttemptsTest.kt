@@ -128,6 +128,61 @@ class DriveAttemptsTest {
     }
 
     @Test
+    fun repeatedPermissionRequestStopsUntilManualSignInForPickerAndReauthorization() = runTest {
+        for (usePicker in listOf(true, false)) {
+            val name = "private-account"
+            val requests = mutableListOf<String>()
+            val errors = mutableListOf<String>()
+            writes.clear()
+
+            fun signIn(): String {
+                if (!usePicker) return attempts.begin(name)
+                val picker = attempts.beginPicker { "picker" }
+                assertEquals("picker", launchIntent(picker))
+                return requireNotNull(attempts.result(picker, true, name) {})
+            }
+
+            suspend fun verify(id: String, response: DriveResult<String>, intent: String? = null) {
+                attempts.verifySignIn(
+                    id,
+                    check = { response },
+                    consentIntent = { intent },
+                    consent = { requests.add(it) },
+                    error = { errors.add(it) },
+                    success = ::commit
+                )
+            }
+
+            suspend fun approve(): String {
+                val verification = signIn()
+                verify(verification, DriveResult.AuthRequired(null), "permission")
+                val consent = requests.last()
+                assertEquals("permission", launchIntent(consent))
+                assertNull(launchIntent(consent))
+                val retry = requireNotNull(attempts.result(consent, true, "other") {})
+                assertNull(attempts.result(consent, true, "other") {})
+                assertEquals(3, setOf(verification, consent, retry).size)
+                return retry
+            }
+
+            val retry = approve()
+            verify(retry, DriveResult.AuthRequired(null), "private-intent")
+            assertNull(attempts.active.value)
+            assertEquals(1, requests.size)
+            assertEquals(listOf("Google Drive still needs permission. Try signing in again."), errors)
+            assertTrue(writes.isEmpty())
+
+            val recovery = approve()
+            attempts.verify(retry, { error("stale verification") }, ::commit)
+            verify(recovery, DriveResult.Success("healthy"))
+            assertEquals(2, requests.distinct().size)
+            assertEquals(1, errors.size)
+            assertEquals(listOf("settings $name", "status healthy", "jobs"), writes)
+            assertNull(attempts.active.value)
+        }
+    }
+
+    @Test
     fun restoredViewerConsentUsesOriginalAccountOnceWithoutRelaunch() = runTest {
         val first = attempts.begin("viewer")
         attempts.verify(first, { "consent" }) { name, intent -> attempts.begin(name, intent) }

@@ -606,3 +606,13 @@ All 598 JVM tests, 153 normal Android 15 PerchTest tests and 1 isolated UI test 
 Lint reported 0 errors, 90 warnings and 5 hints.
 The ARM debug APK passed signature, alignment, version, asset, test exclusion and library checks.
 We skipped real Google consent, real phones and live backups. The web viewer and service did not change.
+
+### Beta 47 Drive consent limit
+
+Run DriveAttemptsTest to simulate repeated permission requests after approval.
+Both account selection and sign-in with an existing account stopped after one permission prompt.
+The test checked that a new manual attempt succeeded and a late reply made no changes.
+All 599 JVM tests and 153 Android 15 PerchTest emulator tests passed.
+Lint reported 0 errors, 90 warnings and 5 hints. The reviewer found no issues.
+The ARM debug APK passed signature, alignment, version, asset, test exclusion and library checks.
+We skipped live Google sign-in and real phones. The isolated layout, web and service suites cover unchanged code.

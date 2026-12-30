@@ -35,29 +35,24 @@ internal class DriveConnector(context: Context) {
     private val status = BackupStatusStore.get(appContext)
 
     suspend fun connect(id: String, consent: (String) -> Unit, error: (String) -> Unit) {
-        attempts.verify(id, check = { name ->
-            val helper = DriveApiHelper(appContext)
-            helper.initializeWithAccount(name)
-            helper.verifyAccess()
-        }) { accountName, result ->
-            when (result) {
-                is DriveResult.Success -> {
-                    preferences.updateSettings { it.copy(googleDriveConnected = true, googleDriveAccount = accountName) }
-                    status.recordHealthy()
-                    status.recordQuota(result.value.quota)
-                    BackupNotifier.cancel(appContext)
-                    val scheduler = BackupScheduler(appContext)
-                    scheduler.schedulePeriodicBackup()
-                    scheduler.scheduleImmediateBackup()
-                }
-                is DriveResult.AuthRequired -> {
-                    val intent = result.consentIntent
-                    if (intent == null) error("Google rejected the sign-in. Check the OAuth setup in docs/GOOGLE_DRIVE_SETUP.md.")
-                    else consent(attempts.begin(accountName, intent))
-                }
-                is DriveResult.QuotaExceeded -> error("This Google account has no storage left.")
-                is DriveResult.Failed -> error(result.message)
-            }
+        attempts.verifySignIn(
+            id,
+            check = { name ->
+                val helper = DriveApiHelper(appContext)
+                helper.initializeWithAccount(name)
+                helper.verifyAccess()
+            },
+            consentIntent = { it.consentIntent },
+            consent = consent,
+            error = error
+        ) { accountName, info ->
+            preferences.updateSettings { it.copy(googleDriveConnected = true, googleDriveAccount = accountName) }
+            status.recordHealthy()
+            status.recordQuota(info.quota)
+            BackupNotifier.cancel(appContext)
+            val scheduler = BackupScheduler(appContext)
+            scheduler.schedulePeriodicBackup()
+            scheduler.scheduleImmediateBackup()
         }
     }
 
