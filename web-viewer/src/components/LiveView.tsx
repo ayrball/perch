@@ -38,6 +38,7 @@ interface LiveViewProps {
 function liveText({ status, connection }: LinkedCamera): string {
   if (connection === 'connecting') return 'Connecting'
   if (!status) return 'Not reachable'
+  if (status.cameraUnavailable) return 'Camera unavailable'
   if (status.sirenActive) return 'Siren is on'
   if (status.speaking) return 'Saying a message'
   if (status.people > 0) return status.people === 1 ? 'Person in view' : `${status.people} people in view`
@@ -122,7 +123,7 @@ function OwnerView({ link, videoRef, picture, active, backRef, onBack, onSetting
       {picture && (
         <PictureSurface
           picture={picture}
-          objects={boxes && !zooming ? (status?.objects ?? []) : []}
+          objects={boxes && !zooming && !status?.cameraUnavailable ? (status?.objects ?? []) : []}
           onFocus={focus => void run('focus', api => api.adjustCamera({ focus }))}
           onDoubleClick={() => zoomTo(zoom > (limits?.minZoom ?? 1) * 1.05 ? Math.max(1, limits?.minZoom ?? 1) : DOUBLE_CLICK_ZOOM)}
           onWheel={factor => zoomTo(zoom * factor)}
@@ -252,12 +253,12 @@ function OwnerView({ link, videoRef, picture, active, backRef, onBack, onSetting
                 label={paused ? 'Resume' : 'Pause'}
                 name={paused ? 'Resume recording' : 'Pause recording'}
                 disabled={offline}
-                onClick={() =>
+                onClick={() => {
+                  // Apply pause and availability together from the camera's reply.
                   void run('recording', api => api.setRecording(paused), {
-                    expected: { paused: !paused },
-                    done: paused ? 'Recording again.' : 'Recording is paused. The live picture goes on.',
+                    done: paused ? 'Resume requested.' : undefined,
                   })
-                }
+                }}
               />
               <Control icon="picture" label="Picture" expanded={panel === 'picture'} onClick={() => toggle('picture')} />
             </div>

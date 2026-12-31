@@ -17,6 +17,19 @@ function showHealth(fields: Record<string, unknown>) {
 }
 
 describe('Camera health', () => {
+  it('counts unavailable cameras and replaces standby', () => {
+    showHealth({ cameraUnavailable: true, recording: false })
+    expect(screen.getByText('Camera unavailable')).toBeDefined()
+    expect(screen.getByText(/1 needs attention/)).toBeDefined()
+    expect(screen.queryByText(/Standby/)).toBeNull()
+  })
+
+  it.each([{}, { cameraUnavailable: 'true' }, { paused: true, cameraUnavailable: true },
+    { recording: true, cameraUnavailable: true }, { access: 'clips', cameraUnavailable: true },
+    { access: 'live', cameraUnavailable: true }])('ignores invalid warnings %o', fields => {
+    expect(normalizeStatus({ recording: false, ...fields }).cameraUnavailable).toBe(false)
+  })
+
   it.each([
     ['camera_closed', 'camera closed'],
     ['frames_stalled', 'video frames stopped'],

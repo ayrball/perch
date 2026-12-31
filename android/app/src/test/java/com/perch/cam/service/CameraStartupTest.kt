@@ -24,6 +24,21 @@ class CameraStartupTest {
         startup.observe { updates.add(startup.status.value) }
     }
 
+    @Test fun viewerWarningChecksCurrentStateBeforeObserverCatchesUp() = runTest {
+        watch()
+        advanceTimeBy(29_999)
+        val requested = settings.value
+        val waiting = engine.value
+        assertEquals(false, startup.unavailable(requested, waiting))
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(true, startup.unavailable(requested, waiting))
+        assertEquals(false, startup.unavailable(requested.copy(continuousRecording = false), waiting))
+        assertEquals(false, startup.unavailable(requested, waiting.copy(isRecording = true)))
+        assertEquals(false, startup.unavailable(requested,
+            waiting.copy(isInitialized = true, isBound = true, actualQuality = VideoQuality.HD)))
+    }
+
     @Test fun partialInitializationAndUnrelatedChangesKeepOriginalDeadline() = runTest {
         watch()
         advanceTimeBy(15_000)

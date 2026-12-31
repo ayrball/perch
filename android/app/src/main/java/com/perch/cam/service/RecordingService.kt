@@ -284,6 +284,7 @@ class RecordingService : Service() {
         preferences.ensureControlToken()
         val database = PerchApp.instance.database
         val backend = ServiceControlBackend(
+            cameraUnavailable = startup::unavailable,
             context = this,
             cameraEngine = cameraEngine,
             preferences = preferences,

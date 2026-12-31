@@ -151,7 +151,7 @@ class ControlApi(
         return when (route) {
             "/api/status" -> allow(method, "GET") {
                 val status = backend.status().toJsonMap()
-                if (guest == null) ok(status) else ok((status - "backup" - "deviceName" - "autoRestarts" - "lastAutoRestart") +
+                if (guest == null) ok(status) else ok((status - "backup" - "deviceName" - "autoRestarts" - "lastAutoRestart" - "cameraUnavailable") +
                     mapOf("canHear" to false, "access" to if (guest.clips) "clips" else "live"))
             }
             "/api/family" -> allow(method, "GET") {

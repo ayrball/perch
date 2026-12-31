@@ -65,7 +65,8 @@ data class StatusSnapshot(
     /** Where viewers on other networks find this phone; null when it is only for home. */
     val service: String?,
     val autoRestarts: Int = 0,
-    val lastAutoRestart: String? = null
+    val lastAutoRestart: String? = null,
+    val cameraUnavailable: Boolean = false
 ) {
     fun toJsonMap(): Map<String, Any?> = linkedMapOf(
         "deviceName" to deviceName,
@@ -78,6 +79,7 @@ data class StatusSnapshot(
         "viewers" to viewers,
         "timestamp" to timestamp,
         "recording" to recording,
+        "cameraUnavailable" to cameraUnavailable,
         "recordingSeconds" to recordingSeconds,
         "segmentMinutes" to segmentMinutes,
         "streaming" to streaming,

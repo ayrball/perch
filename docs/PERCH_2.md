@@ -123,10 +123,13 @@ The camera leaves unconfirmed files for later recovery. Closing the app ends the
 ## Camera recovery
 
 If Perch requests recording for 30 seconds without a camera connection, it shows **Camera unavailable. Not recording.**
-The camera screen and the existing Android notification show this message. Perch sends no viewer alert for this warning.
+The camera screen and the existing Android notification show this message.
+From 2.0.0-beta59 (63), paired owners also see the warning in Android and web live views, Wall and camera health.
+The warning appears even if the picture freezes. Owners can still use the controls.
+Family viewers receive no warning. Perch sends no new alert.
 A failed reconnection counts even if Perch still shows the last video quality.
 If reconnection fails during a pause, the 30-second wait starts when you resume recording.
-The warning clears when Perch connects the camera successfully or you pause recording. **Stop** cancels the wait.
+The warning clears when Perch connects the camera successfully, starts recording or you pause recording. **Stop** cancels the wait.
 The warning does not check individual clips or change camera retries.
 
 If CameraX cannot provide the camera at startup, Perch tries again after 1, 2, 4, 8 and 16 seconds.

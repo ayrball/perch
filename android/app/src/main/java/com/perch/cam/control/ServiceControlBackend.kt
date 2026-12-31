@@ -5,6 +5,7 @@ import android.os.Build
 import com.perch.cam.backup.BackupStatusStore
 import com.perch.cam.away.PerchService
 import com.perch.cam.camera.CameraEngine
+import com.perch.cam.camera.CameraEngineState
 import com.perch.cam.camera.SegmentedRecorder
 import com.perch.cam.data.AlertDao
 import com.perch.cam.data.AlertEvent
@@ -32,6 +33,7 @@ import java.io.File
 class ServiceControlBackend(
     private val context: Context,
     private val cameraEngine: CameraEngine,
+    private val cameraUnavailable: (PerchSettings, CameraEngineState) -> Boolean,
     private val preferences: PerchPreferences,
     private val recordingDao: RecordingDao,
     private val alertDao: AlertDao,
@@ -61,11 +63,11 @@ class ServiceControlBackend(
     }
 
     override suspend fun status(): StatusSnapshot {
+        val summary = recordingDao.recordingSummary().first()
         val engine = cameraEngine.engineState.value
         val settings = preferences.settingsFlow.value
         val bat = battery.value
         val backup = backupStore.status.value
-        val summary = recordingDao.recordingSummary().first()
 
         val backupState = when {
             !settings.googleDriveConnected -> "disconnected"
@@ -84,6 +86,7 @@ class ServiceControlBackend(
             viewers = whep.viewerCount.value,
             timestamp = System.currentTimeMillis(),
             recording = engine.isRecording,
+            cameraUnavailable = cameraUnavailable(settings, engine),
             recordingSeconds = engine.currentRecordingSeconds,
             segmentMinutes = settings.segmentDurationMinutes,
             streaming = engine.isStreaming,

@@ -91,7 +91,9 @@ fun LiveView(
         }
     }
 
-    LaunchedEffect(online, problem) { onLive(online && problem == null) }
+    val unavailable = (state as? LinkState.Online)?.status?.cameraUnavailable == true
+    val live = online && problem == null && !unavailable
+    LaunchedEffect(live) { onLive(live) }
 
     Box(modifier.clipToBounds().background(around), contentAlignment = Alignment.Center) {
         // Without cropping, this box is exactly as large as the picture, and so is what lies over it.
@@ -111,7 +113,7 @@ fun LiveView(
             LinkState.Connecting -> "Connecting"
             LinkState.Unreachable -> "Can't reach ${link.name}.\nPerch keeps trying."
             LinkState.SignedOut -> "${link.name} has a new code.\nScan it again to watch."
-            is LinkState.Online -> problem
+            is LinkState.Online -> if (unavailable) "Camera unavailable. Not recording." else problem
         }
         if (message != null) {
             Box(Modifier.fillMaxSize().background(Color(0xFF191B1A)), contentAlignment = Alignment.Center) {

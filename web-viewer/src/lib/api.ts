@@ -100,6 +100,7 @@ export interface Status {
   videoQuality: VideoQuality
   supportedQualities: VideoQuality[]
   paused: boolean
+  cameraUnavailable?: boolean
   /** It is dark and the camera works with its night settings. */
   night: boolean
   zoom: number
@@ -327,6 +328,8 @@ export function normalizeStatus(raw: unknown): Status {
     viewers: numberOr(raw.viewers, 0),
     timestamp: numberOr(raw.timestamp, 0),
     recording: raw.recording === true,
+    cameraUnavailable: raw.access !== 'live' && raw.access !== 'clips' && raw.cameraUnavailable === true &&
+      raw.paused !== true && raw.recording !== true,
     recordingSeconds: numberOr(raw.recordingSeconds, 0),
     ...(typeof autoRestarts === 'number' && Number.isSafeInteger(autoRestarts) && autoRestarts >= 0
       ? { autoRestarts }
@@ -506,7 +509,7 @@ export class PerchClient {
     const status = normalizeStatus(raw)
     if (!isGuestCode(this.token)) return status
     // Legacy phones may omit access and include the owner's backup details.
-    return { ...status, access: status.access ?? 'live', backup: null }
+    return { ...status, access: status.access ?? 'live', backup: null, cameraUnavailable: false }
   }
 
   getStatus(options?: RequestOptions): Promise<Status> {

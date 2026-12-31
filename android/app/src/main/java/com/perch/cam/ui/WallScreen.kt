@@ -86,7 +86,7 @@ fun ColumnScope.Wall(links: List<CameraLink>, onOpen: (CameraLink) -> Unit) {
 private fun Tile(link: CameraLink, modifier: Modifier, onClick: () -> Unit) {
     val state by link.state.whileVisible()
     val status = (state as? LinkState.Online)?.status
-    val person = (status?.people ?: 0) > 0
+    val person = status?.hasLivePerson == true
     Box(modifier.clickable(onClickLabel = "Open ${link.name}", onClick = onClick)) {
         LiveView(link, state, Modifier.fillMaxSize(), corner = TILE)
         if (person) Box(Modifier.fillMaxSize().border(3.dp, palette.accent, RoundedCornerShape(TILE)))
@@ -108,12 +108,13 @@ fun PictureLabel(name: String, status: CameraStatus?, modifier: Modifier = Modif
             name, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        if (status != null) Text(now(status), fontSize = 14.sp, color = if (status.people > 0) Color(0xFFFFD02E) else Color.White)
+        if (status != null) Text(now(status), fontSize = 14.sp, color = if (status.hasLivePerson) Color(0xFFFFD02E) else Color.White)
     }
 }
 
 /** In a few words, what matters most now. */
 fun now(s: CameraStatus): String = when {
+    s.cameraUnavailable -> "Camera unavailable"
     s.people > 1 -> "${s.people} people"
     s.people == 1 -> "Person now"
     s.paused -> "Paused"

@@ -60,6 +60,7 @@ export function LiveVideo({ link, fit, children }: LiveVideoProps) {
   const { stream, error } = useWhepStream(inUse || floating ? link.whepUrl : null, link.camera.token, 'video', link.tunnel)
   const videoRef = useRef<HTMLVideoElement>(null)
   const picture = usePicture(videoRef, stream)
+  const unavailable = link.status?.cameraUnavailable === true
   useEffect(() => {
     const video = videoRef.current!
     const enter = () => setFloating(true)
@@ -93,9 +94,9 @@ export function LiveVideo({ link, fit, children }: LiveVideoProps) {
         hidden={!stream}
       />
       {/* The stream is there before its first picture, or without one when the network blocks it. */}
-      {!picture && (
+      {(unavailable || !picture) && (
         <p className="live-note" role="status">
-          {explain(link, error)}
+          {unavailable ? <strong>Camera unavailable. Not recording.</strong> : explain(link, error)}
         </p>
       )}
       {children && children(picture, videoRef)}

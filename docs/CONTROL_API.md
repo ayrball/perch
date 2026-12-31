@@ -63,6 +63,7 @@ These deadlines do not apply to the ongoing alert stream, video, voice, photos o
   "viewers": 1,
   "timestamp": 1730000000000,
   "recording": true,
+  "cameraUnavailable": false,
   "recordingSeconds": 252,
   "segmentMinutes": 5,
   "streaming": true,
@@ -104,6 +105,9 @@ These deadlines do not apply to the ongoing alert stream, video, voice, photos o
 - `people`: how many people are in view now. `objects`: everything recognised now; `kind` is `person`, `pet` or `vehicle`, with the top-left corner and size as fractions (0–1) of the upright video frame.
 - `videoQuality`: what is recorded now. It is lower than the setting when the phone cannot do that quality together with the live view, or is hot. `supportedQualities`: what the camera says it can do.
 - `paused`: somebody paused recording. The live view goes on.
+- `cameraUnavailable` is an optional owner-only boolean from beta59. It becomes true after 30 seconds of requested recording without a camera connection.
+  A successful connection, a pause or active recording clears it. Never infer it from `recording: false`.
+  Older cameras and both family access levels omit it. Treat a missing field as false. Family clients ignore it.
 - Owner status includes `autoRestarts`, the number of automatic camera restart attempts since service start.
 - `lastAutoRestart` is `null`, `camera_closed`, `frames_stalled` or `recording_stalled`. Older cameras and family responses omit both fields. An attempt does not confirm recovery.
 - `night`: it is dark and the camera works with its night settings.

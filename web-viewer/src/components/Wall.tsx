@@ -37,7 +37,7 @@ function useSize() {
 export function nowText(link: LinkedCamera): string | null {
   if (accessOf(link) === 'live') return null
   const { status } = link
-  if (!status) return null
+  if (!status || status.cameraUnavailable) return null
   if (status.people > 0) return status.people === 1 ? 'Person' : `${status.people} people`
   return status.motion ? 'Motion' : null
 }
@@ -112,7 +112,7 @@ export function Wall({ links, bar, openId, onOpen, onBack, onSettings, active, o
         {shown.map((link, index) => {
           const { camera, status } = link
           const now = nowText(link)
-          const person = accessOf(link) !== 'live' && (status?.people ?? 0) > 0
+          const person = now !== null && (status?.people ?? 0) > 0
           return (
             <div
               key={camera.id}

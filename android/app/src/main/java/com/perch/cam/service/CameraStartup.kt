@@ -32,6 +32,11 @@ internal class CameraStartup(
     private val current = MutableStateFlow(phase(settings.value, engine.value))
     val status = current.asStateFlow()
 
+    // The observer can lag behind a pause or a successful bind.
+    fun unavailable(s: PerchSettings, camera: CameraEngineState): Boolean =
+        status.value == CameraStatus.UNAVAILABLE && !camera.isRecording &&
+            phase(s, camera) == CameraStatus.STARTING
+
     suspend fun observe(changed: () -> Unit) {
         fun publish(next: CameraStatus) {
             if (current.value == next) return

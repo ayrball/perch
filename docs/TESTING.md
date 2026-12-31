@@ -723,3 +723,12 @@ OptionalNotificationInstrumentedTest verified both notification manager attempts
 The ARM APK passed signature, alignment, version and asset checks.
 We did not cause a physical camera failure or check the warning layout on Samsung.
 We skipped live accounts and the unchanged web, service and Drive layout suites.
+
+### Beta 59 owner viewer warnings
+
+Android and web owners see the 30-second camera startup warning. Tests check family privacy,
+legacy status, recovery, stale person indicators and pause or resume requests.
+719 JVM tests, 337 web tests and 157 Android 15 PerchTest tests passed.
+The web build passed. Android lint reported 0 errors, 90 warnings and 5 hints.
+The ARM APK passed signature, alignment and bundled asset checks. The emulator ran the debug build.
+No physical phone, real browser or deployment checks. The service and Drive layout did not change.

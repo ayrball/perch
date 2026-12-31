@@ -110,11 +110,11 @@ describe('Family clip privacy', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it.each([undefined, 'live', 'clips'] as const)('removes backup from family status with access %s', async access => {
+  it.each([undefined, 'live', 'clips'] as const)('removes backup and camera warnings from family status with access %s', async access => {
     const client = new PerchClient({
-      token, controlUrl: 'http://phone.local', fetch: async () => jsonResponse(makeStatus({ access })),
+      token, controlUrl: 'http://phone.local', fetch: async () => jsonResponse(makeStatus({ access, recording: false, cameraUnavailable: true })),
     })
-    expect(await client.getStatus()).toMatchObject({ access: access ?? 'live', backup: null })
+    expect(await client.getStatus()).toMatchObject({ access: access ?? 'live', backup: null, cameraUnavailable: false })
   })
 
   it('limits family codes to live view when legacy status omits access', async () => {

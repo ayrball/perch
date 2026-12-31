@@ -525,6 +525,13 @@ input.switch:checked::after {
   height: 100%;
 }
 
+.live-note strong {
+  padding: 8px 12px;
+  background: #191b1a;
+  color: white;
+  pointer-events: none;
+}
+
 .live-note {
   position: absolute;
   inset: 0;

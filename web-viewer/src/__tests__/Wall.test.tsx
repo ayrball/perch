@@ -38,6 +38,19 @@ beforeEach(() => {
 })
 
 describe('Wall', () => {
+  it('shows the warning before video arrives and hides stale motion and person highlights', async () => {
+    const phone = phones['10.0.0.1:8080']
+    phone.status = { ...phone.status, cameraUnavailable: true, recording: false, motion: true, people: 1 }
+    await openWall()
+    const tile = within(tiles()[0])
+    expect(tile.getByText('Camera unavailable. Not recording.')).toBeDefined()
+    expect(tile.getByRole('button', { name: 'Open Front door' })).toBeDefined()
+    expect(tiles()[0].className).toBe('tile')
+    phone.status = { ...phone.status, cameraUnavailable: false }
+    await wait(STATUS_POLL_MS)
+    expect(tiles()[0].className).toBe('tile person')
+  })
+
   it('shows every camera live, each with its own token', async () => {
     await openWall()
     expect(tiles().map(tile => tile.textContent)).toEqual([

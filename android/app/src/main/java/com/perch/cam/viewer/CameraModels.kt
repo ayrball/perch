@@ -48,8 +48,12 @@ data class CameraStatus(
     val lastClip: Long? = null,
     val service: String? = null,
     val autoRestarts: Int = 0,
-    val lastAutoRestart: String? = null
+    val lastAutoRestart: String? = null,
+    val cameraUnavailable: Boolean = false
 ) {
+    val hasLivePerson: Boolean get() = !cameraUnavailable && people > 0
+    val liveObjects get() = if (cameraUnavailable) emptyList() else objects
+
     companion object {
         fun from(m: Map<String, Any?>, family: Boolean = false): CameraStatus? {
             val backup = if (family) null else m["backup"] as? Map<*, *>
@@ -57,6 +61,7 @@ data class CameraStatus(
             val storage = m["storage"] as? Map<*, *>
             val limits = m["limits"] as? Map<*, *>
             fun limit(key: String, default: Float) = (limits?.get(key) as? Number)?.toFloat() ?: default
+            val access = viewerAccess(m["access"] as? String, family) ?: "owner"
             return CameraStatus(
                 cameraId = m["cameraId"] as? String ?: return null,
                 name = (m["cameraName"] as? String).orEmpty(),
@@ -84,7 +89,9 @@ data class CameraStatus(
                 hasLight = limits?.get("light") == true,
                 canHear = m["canHear"] == true,
                 speaking = m["speaking"] == true,
-                access = viewerAccess(m["access"] as? String, family) ?: "owner",
+                access = access,
+                cameraUnavailable = access == "owner" && m["cameraUnavailable"] == true &&
+                    m["paused"] != true && m["recording"] != true,
                 charging = battery?.get("charging") == true,
                 freeBytes = (storage?.get("freeBytes") as? Number)?.toLong(),
                 throttled = m["throttled"] == true,

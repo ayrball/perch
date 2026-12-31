@@ -54,6 +54,20 @@ beforeEach(() => {
 })
 
 describe('controls', () => {
+  it('warns over a stalled picture and clears on recovery before recording starts', async () => {
+    await openLive({ recording: false })
+    await showPicture()
+    phone.status = { ...phone.status, cameraUnavailable: true }
+    await wait(STATUS_POLL_MS)
+    expect(screen.getByText('Camera unavailable. Not recording.')).toBeDefined()
+    expect(screen.queryByText('Live')).toBeNull()
+    expect(button('Pause recording').hasAttribute('disabled')).toBe(false)
+    phone.status = { ...phone.status, cameraUnavailable: false }
+    await wait(STATUS_POLL_MS)
+    expect(screen.queryByText(/Camera unavailable/)).toBeNull()
+    expect(screen.getByText('Live')).toBeDefined()
+  })
+
   it('shows the light at once, and takes it back when the camera refuses', async () => {
     await openLive()
     click('Light')
@@ -93,6 +107,32 @@ describe('controls', () => {
     click('Flip camera')
     await wait()
     expect(screen.getByText('The camera flips when the current clip ends.')).toBeDefined()
+  })
+
+  it('keeps the warning until pause is confirmed and never assumes resume started recording', async () => {
+    await openLive({ recording: false, cameraUnavailable: true })
+    click('Pause recording')
+    expect(screen.getByText('Camera unavailable. Not recording.')).toBeDefined()
+    expect(screen.queryByText(/recording paused/i)).toBeNull()
+    await wait()
+    expect(screen.queryByText(/Camera unavailable/)).toBeNull()
+    expect(screen.getByText('Live, recording paused')).toBeDefined()
+    expect(screen.queryByText(/live picture goes on/i)).toBeNull()
+    click('Resume recording')
+    await wait()
+    expect(screen.getByText('Camera unavailable. Not recording.')).toBeDefined()
+    expect(screen.getByText('Resume requested.')).toBeDefined()
+    expect(screen.queryByText(/Recording again|recording paused/i)).toBeNull()
+  })
+
+  it('keeps the warning when pause fails', async () => {
+    await openLive({ recording: false, cameraUnavailable: true })
+    network.mockResolvedValueOnce(jsonResponse({ error: 'Pause failed' }, 409))
+    click('Pause recording')
+    await wait()
+    expect(alert()).toBe('Pause failed')
+    expect(screen.getByText('Camera unavailable. Not recording.')).toBeDefined()
+    expect(button('Pause recording')).toBeDefined()
   })
 
   it('pauses and resumes recording', async () => {
@@ -226,6 +266,19 @@ describe('the picture', () => {
     fireEvent.click(surface, { detail: 0 })
     await wait()
     expect(alert()).toBe('This camera has a fixed focus')
+  })
+
+  it('hides stale boxes on a frozen picture and restores them after recovery', async () => {
+    await openLive({ recording: false, people: 1, objects: [{ kind: 'person', x: 0, y: 0, w: 0.2, h: 0.5 }] })
+    await showPicture()
+    expect(screen.getByTestId('box')).toBeDefined()
+    phone.status = { ...phone.status, cameraUnavailable: true }
+    await wait(STATUS_POLL_MS)
+    expect(screen.queryByTestId('box')).toBeNull()
+    expect(screen.queryByText('Person in view')).toBeNull()
+    phone.status = { ...phone.status, cameraUnavailable: false }
+    await wait(STATUS_POLL_MS)
+    expect(screen.getByTestId('box')).toBeDefined()
   })
 
   it('has boxes around what was recognised, but not while the zoom changes or when they are off', async () => {

@@ -37,15 +37,18 @@ internal fun CameraStatus.restartNote(): String? {
     return "$autoRestarts automatic restart $attempts since the service started. Last trigger: $reason."
 }
 
+internal fun recordingLabel(s: CameraStatus): String = when {
+    s.paused -> "Paused"
+    s.cameraUnavailable -> "Camera unavailable"
+    !s.recording -> "Waiting for video"
+    else -> s.quality
+}
+
 @Composable
 internal fun CameraHealth(s: CameraStatus, remote: Boolean) {
     GroupTitle("Camera health")
     ValueRow("Connection", if (remote) "Remote" else "Local network")
-    ValueRow("Recording", when {
-        s.paused -> "Paused"
-        !s.recording -> "Waiting for video"
-        else -> s.quality
-    })
+    ValueRow("Recording", recordingLabel(s))
     s.restartNote()?.let { Note(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
     s.lastClip?.takeIf { it > 0 }?.let {
         ValueRow("Last clip", DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it)))

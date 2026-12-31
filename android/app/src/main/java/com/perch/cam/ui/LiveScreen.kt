@@ -110,6 +110,13 @@ private fun <T : Any> rememberSteady(link: CameraLink, send: suspend (T) -> Unit
     return channel
 }
 
+internal fun recordingAction(paused: Boolean, requestedPause: Boolean?): String = when {
+    requestedPause == true && !paused -> "Pause requested"
+    requestedPause == false && paused -> "Resume requested"
+    paused -> "Paused. Resume"
+    else -> "Pause"
+}
+
 internal enum class LiveSheet { Say, More }
 
 internal fun retainedLiveSheet(open: LiveSheet?, state: LinkState): LiveSheet? = when (state) {
@@ -197,7 +204,7 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
     }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val line: @Composable () -> Unit = {
-        val person = (status?.people ?: 0) > 0
+        val person = status?.hasLivePerson == true
         val special = message ?: sound.problem ?: when {
             sound.isTalking && sound.isConnected -> "Talking to ${link.name}"
             sound.isTalking || (sound.isListening && !sound.isConnected) -> "Connecting the sound"
@@ -354,7 +361,7 @@ private fun BoxScope.PictureTouch(zoom: Float, onZoom: (Float) -> Unit, onFocus:
 
 @Composable
 private fun BoxScope.ObjectBoxes(status: CameraStatus) = Canvas(Modifier.matchParentSize()) {
-    status.objects.forEach { (kind, box) ->
+    status.liveObjects.forEach { (kind, box) ->
         drawRoundRect(
             if (kind == ObjectKind.PERSON) Color(0xFFFFD02E) else Color.White,
             Offset(box.x * size.width, box.y * size.height), Size(box.w * size.width, box.h * size.height),
@@ -408,10 +415,13 @@ private fun MorePanel(
     Line()
     ValueRow("Front or back camera", "Switch") { scope.launch { attempt({}) { link.client.flipCamera() } } }
     Line()
-    val isPaused = paused.shown(status.paused)
-    ValueRow("Recording", if (isPaused) "Paused. Resume" else "Pause") {
-        paused.wish = !isPaused
-        scope.launch { attempt({ paused.wish = null }) { link.client.setRecording(isPaused) } }
+    LaunchedEffect(status.paused) {
+        if (paused.wish == status.paused) paused.wish = null
+    }
+    ValueRow("Recording", recordingAction(status.paused, paused.wish),
+        enabled = paused.shown(status.paused) == status.paused) {
+        paused.wish = !status.paused
+        scope.launch { attempt({ paused.wish = null }) { link.client.setRecording(status.paused) } }
     }
     Line()
     ValueRow("Camera", "Restart") { askRestart = true }
