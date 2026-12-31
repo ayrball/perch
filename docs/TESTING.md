@@ -695,3 +695,12 @@ PlaybackTest checks interrupted preparation, rapid call replacement and delayed 
 The ARM APK passed signature, alignment, version and asset checks.
 The emulator ran without host audio. Actual loudness and Android audio routing still need a phone.
 We skipped live accounts and the unchanged web, service and Drive layout suites.
+
+### Beta 56 siren cleanup
+
+SirenPlayerTest uses simulated audio and timers. Its 14 tests cover startup errors, stop, replacement and shutdown.
+The tests also check alarm volume restoration, manual changes, read failures and rejected commands.
+704 JVM tests and 157 Android 15 PerchTest tests passed. Lint reported 0 errors, 90 warnings and 5 hints.
+The ARM APK passed signature, alignment, version and asset checks.
+We did not sound a real alarm or change device volume. Real Android alarm routing remains unverified.
+We skipped live accounts and the unchanged web, service and Drive layout suites.

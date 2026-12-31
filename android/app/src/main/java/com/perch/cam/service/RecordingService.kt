@@ -496,7 +496,7 @@ class RecordingService : Service() {
             controlServer = null
             server?.stop()
         },
-        stopSiren = { siren.stop() },
+        stopSiren = { siren.shutdown() },
         releaseSpeaker = { speaker.release() },
         releaseCamera = { cameraEngine.release() },
         releaseAlerts = { alertManager.release() },

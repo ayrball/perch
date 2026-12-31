@@ -1,8 +1,18 @@
-# Perch 2.0 beta 55
+# Perch 2.0 beta 56
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Siren
+
+The siren uses Android's alarm volume. A new Start resets the countdown.
+Stop cancels pending starts. Service shutdown also blocks late requests.
+If playback fails, Perch turns off the siren and tries to release the player.
+Perch raises the alarm volume to maximum. At cleanup, Perch can detect only a different final level.
+If you leave the volume at a different level, Perch keeps it.
+If you return to maximum, Perch restores the original level.
+Perch skips restoration if it cannot read the current level. Persistent Android errors can prevent restoration.
 
 ## Speaker Volume
 
