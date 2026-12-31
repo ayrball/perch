@@ -778,3 +778,12 @@ The unchanged test passed in the complete rerun. Final lint reported 0 errors, 7
 The ARM APK passed signature, alignment and asset checks. The emulator ran the debug build.
 The tests simulate Android notification failures. No physical phone or live accounts were used.
 The web viewer and connection service did not change.
+
+### Beta 65 viewer camera list recovery
+
+Seven new JVM tests check recovery after a temporary read failure, partial results,
+overlapping reads, camera removal, cancellation and healthy lists.
+758 JVM tests and 168 Android 15 PerchTest tests passed. Android lint reported 0 errors, 79 warnings and 5 hints.
+The ARM APK passed signature, alignment and asset checks. The emulator ran the debug build.
+Unit tests simulated failed reads. No physical phone or real keystore outage was tested.
+The web viewer and connection service did not change.

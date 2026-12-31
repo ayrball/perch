@@ -365,7 +365,14 @@ When you enable the lock, Perch uses these tags to clear alerts even if Android 
 Perch drops each saved tag when both alerts clear, even if another camera still needs cleanup.
 If Perch cannot read the full camera list, it tries all available tags and keeps cleanup pending.
 Perch blocks pairing changes, camera removal and automatic address updates to protect the original list.
-You can still use valid pairings. Restart Perch to retry reading the list.
+You can still use valid pairings.
+
+In 2.0.0-beta65 (69), Perch retries an incomplete list once when the viewer appears after unlock.
+With the lock off, Perch retries when you open the viewer or return from another app.
+The first retry finishes before Perch shows the empty list or opens a camera alert.
+If the camera is still missing, Perch keeps the latest Day or live request pending while the list remains incomplete.
+A successful retry updates the viewer and running alert service without restarting Perch.
+A failed retry keeps the previous cameras and alert IDs. The retry never writes to the saved list.
 
 If Android cannot encrypt a failed tag, Perch keeps it in memory and saves only a pending count.
 If Perch stops first, it cannot identify every snoozed alert. An empty notification list cannot prove cleanup.

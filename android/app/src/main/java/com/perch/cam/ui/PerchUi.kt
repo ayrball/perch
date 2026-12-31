@@ -13,6 +13,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
@@ -134,13 +135,21 @@ fun PerchUi(
         }
     }
     val store = remember { CameraStore.get(context) }
-    val cameras by store.cameras.collectAsState()
-    LaunchedEffect(role, store) {
-        if (role == PhoneRole.VIEWER) {
-            viewer.warnIfCleanupPending()
+    if (role == PhoneRole.VIEWER) {
+        val ready = remember(store) { mutableStateOf(store.alertIds.complete) }
+        LaunchedEffect(store) { viewer.warnIfCleanupPending() }
+        WhileVisible(store) {
+            // onStop can lock the session before Compose removes this effect.
+            if (viewer.lockEnabled && !viewer.unlocked) return@WhileVisible
+            store.retryIfIncomplete()
+            ready.value = true
             if (!store.alertIds.complete) viewer.warnAboutCameraList()
         }
+        // Subscribe after the first attempt so navigation never starts with a stale empty list.
+        if (!ready.value) return
     }
+    val snapshot by store.snapshots.collectAsState()
+    val cameras = snapshot.cameras
     // CameraLinks reuses links for address and name updates, but replaces them on re-pairing.
     val links = remember(cameras, viewer.order) {
         val byId = CameraLinks.get(context).forCameras(cameras).associateBy { it.id }
@@ -149,8 +158,11 @@ fun PerchUi(
     val back: () -> Unit = { pages.removeLastOrNull() }
     BackHandler(pages.isNotEmpty()) { back() }
 
-    val openCamera = request as? OpenCamera
-    LaunchedEffect(request, role) {
+    // Keep an unavailable target pending across failed attempts and later foreground entries.
+    val openCamera = (request as? OpenCamera)?.takeIf { target ->
+        snapshot.alerts.complete || cameras.any { it.id == target.id }
+    }
+    LaunchedEffect(request, role, openCamera) {
         if (request == OpenSettings) {
             pages.openSettingsWarning(role, currentSettings.googleDriveConnected)
             onOpened()

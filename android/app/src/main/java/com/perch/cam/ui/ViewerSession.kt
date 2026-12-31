@@ -99,7 +99,7 @@ internal class ViewerSession(private val activity: ComponentActivity) {
     }
 
     fun warnAboutCameraList() {
-        notifyUser("Cannot read the full camera list. Perch blocked camera changes. Restart Perch.")
+        notifyUser("Cannot read the full camera list. Perch blocks changes and retries when you return to the viewer.")
     }
 
     fun refreshLock() {
