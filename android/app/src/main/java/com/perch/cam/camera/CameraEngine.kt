@@ -289,18 +289,9 @@ class CameraEngine(
         surfaceProvider: Preview.SurfaceProvider? = null,
         onInitialized: (() -> Unit)? = null
     ) {
-        lifetime.acquireProvider<ProcessCameraProvider>(
-            request = { complete ->
-                val future = ProcessCameraProvider.getInstance(context)
-                future.addListener({
-                    val provider = try {
-                        future.get()
-                    } catch (_: Exception) {
-                        null
-                    }
-                    complete(provider)
-                }, ContextCompat.getMainExecutor(context))
-            },
+        lifetime.acquireProviderFuture(
+            scope = coroutineScope,
+            request = { ProcessCameraProvider.getInstance(context) },
             onFirstFailure = { Log.w(tag, "Camera provider unavailable. Retrying with delays up to 30 seconds.") },
             onSetupFailure = { Log.e(tag, "Camera setup failed after provider acquisition") }
         ) { provider ->
@@ -312,7 +303,7 @@ class CameraEngine(
                 Log.w(tag, "Initial power update failed. Using current profile.")
             }
             bindCameraUseCases(lifecycleOwner, surfaceProvider)
-            if (lifetime.released) return@acquireProvider
+            if (lifetime.released) return@acquireProviderFuture
             _engineState.update { it.copy(isInitialized = true) }
             startWatchdog()
             try {

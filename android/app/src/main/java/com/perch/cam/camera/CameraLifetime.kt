@@ -2,9 +2,16 @@ package com.perch.cam.camera
 
 import com.perch.cam.data.PerchSettings
 import com.perch.cam.util.RestartBackoff
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 
 /** Main-thread camera ownership. The scheduler returns a function that cancels the delayed task. */
 internal class CameraLifetime(
@@ -62,6 +69,59 @@ internal class CameraLifetime(
 
     private var providerStarted = false
     private var providerOwner: Retry? = null
+
+    /** Poll on the engine's main scope. A shared CameraX future must never own an engine callback. */
+    fun <T : Any> acquireProviderFuture(
+        scope: CoroutineScope,
+        request: () -> Future<T>,
+        onFirstFailure: () -> Unit,
+        onSetupFailure: () -> Unit,
+        ready: (T) -> Unit
+    ) {
+        var pending: Future<T>? = null
+        var replacementsLeft = 2
+
+        suspend fun poll(): T? {
+            // Accept a success during backoff before replacing a stalled request.
+            val future = pending?.takeIf { it.isDone } ?: request()
+            pending = null
+            if (replacementsLeft > 0) {
+                val done = withTimeoutOrNull(30_000L) {
+                    while (!future.isDone) delay(100L)
+                    true
+                }
+                if (done == null) {
+                    replacementsLeft--
+                    pending = future
+                    return null
+                }
+            } else {
+                // After the last replacement keep watching for a very late result.
+                while (!future.isDone) delay(1_000L)
+            }
+            return future.get(0L, TimeUnit.MILLISECONDS)
+        }
+
+        acquireProvider<T>(
+            request = { complete ->
+                val owner = checkNotNull(providerOwner)
+                val job = scope.launch {
+                    val result = try {
+                        poll()
+                    } catch (_: Exception) {
+                        // A cancelled future is a normal failure. Engine cancellation ends the poll.
+                        ensureActive()
+                        null
+                    }
+                    complete(result)
+                }
+                owner.cancel = { job.cancel() }
+            },
+            onFirstFailure = onFirstFailure,
+            onSetupFailure = onSetupFailure,
+            ready = ready
+        )
+    }
 
     /** One provider per engine. Both the future and the timer complete on the main thread. */
     fun <T : Any> acquireProvider(
