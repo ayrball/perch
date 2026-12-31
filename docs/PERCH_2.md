@@ -1,8 +1,26 @@
-# Perch 2.0 beta 69
+# Perch 2.0 beta 70
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Web viewer network changes
+
+In 2.0.0-beta70 (74), the web viewer stops using local camera addresses when the browser reports offline or online.
+It cancels local requests and closes local video and talk sessions, even in a hidden tab.
+It skips session cleanup requests to the old address. The camera expires those sessions on its own.
+An open remote tunnel stays connected. Switching tabs alone does not require another identity check.
+
+With WebCrypto, the browser's cryptography feature, the viewer asks each local address for fresh proof of camera identity.
+This includes cameras that work only at home. The viewer sends the camera code only after the check succeeds.
+Bring a hidden tab back into view to reconnect. Start talk again if needed.
+
+On plain HTTP without WebCrypto, local access pauses after either event.
+Reconnect to your trusted camera network. Then reload the page.
+Reloading starts a new session and can send saved codes without proof. Use plain HTTP only on a trusted network.
+
+Browsers may switch networks without reporting either event. The viewer cannot detect those switches or a reassigned address.
+It cannot bind requests to a particular network or recall data already sent.
 
 ## Android viewer network changes
 

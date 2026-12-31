@@ -21,6 +21,7 @@ export function useWhepStream(
   token: string,
   media: LiveMedia = 'video',
   tunnel: Tunnel | null = null,
+  networkSignal?: AbortSignal,
 ): WhepStream {
   const [stream, setStream] = useState<MediaStream | null>(null)
   const [sender, setSender] = useState<RTCRtpSender | null>(null)
@@ -31,7 +32,7 @@ export function useWhepStream(
     setStream(null)
     setSender(null)
     setError(null)
-    if (!whepUrl) {
+    if (!whepUrl || networkSignal?.aborted) {
       setState('idle')
       return
     }
@@ -60,7 +61,7 @@ export function useWhepStream(
         pc.onconnectionstatechange = null
         pc.ontrack = null
         pc.close()
-        if (resourceUrl) void whepDisconnect(resourceUrl, token, tunnel)
+        if (resourceUrl) void whepDisconnect(resourceUrl, token, tunnel, networkSignal)
       }
 
       const fail = (message: string) => {
@@ -97,12 +98,12 @@ export function useWhepStream(
         }
       }
 
-      whepConnect(pc, whepUrl, token, { media, signal: abort.signal, tunnel })
+      whepConnect(pc, whepUrl, token, { media, signal: abort.signal, tunnel, networkSignal })
         .then(session => {
           resourceUrl = session.resourceUrl
           // The page may have been torn down while the answer was in flight.
           if (!finished) setSender(session.sender)
-          else if (resourceUrl) void whepDisconnect(resourceUrl, token, tunnel)
+          else if (resourceUrl) void whepDisconnect(resourceUrl, token, tunnel, networkSignal)
         })
         .catch(err => fail(describeWhepError(err)))
     }
@@ -111,15 +112,17 @@ export function useWhepStream(
     const onPageHide = () => failCurrent('The page was hidden.')
     window.addEventListener('pagehide', onPageHide)
 
-    connect()
-
-    return () => {
+    const stop = () => {
       stopped = true
+      networkSignal?.removeEventListener('abort', stop)
       window.removeEventListener('pagehide', onPageHide)
       clearTimeout(retryTimer)
       teardownCurrent()
     }
-  }, [whepUrl, token, media, tunnel])
+    networkSignal?.addEventListener('abort', stop)
+    connect()
+    return stop
+  }, [whepUrl, token, media, tunnel, networkSignal])
 
   return { stream, sender, state, error }
 }

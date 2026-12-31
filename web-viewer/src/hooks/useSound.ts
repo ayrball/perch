@@ -18,7 +18,9 @@ function describeMicError(error: unknown): string {
  * Live sound of one camera, both ways. The connection is only open while you listen or talk, and
  * the microphone is only on while you talk.
  */
-export function useSound(whepUrl: string | null, token: string, canHear: boolean, tunnel: Tunnel | null = null) {
+export function useSound(
+  whepUrl: string | null, token: string, canHear: boolean, tunnel: Tunnel | null = null, networkSignal?: AbortSignal,
+) {
   const [listening, setListening] = useState(false)
   const [asked, setAsked] = useState(false)
   const [mic, setMic] = useState<MediaStreamTrack | null>(null)
@@ -28,7 +30,7 @@ export function useSound(whepUrl: string | null, token: string, canHear: boolean
   const press = useRef(0)
 
   const open = listening || asked
-  const { stream, sender, state, error } = useWhepStream(open ? whepUrl : null, token, 'sound', tunnel)
+  const { stream, sender, state, error } = useWhepStream(open ? whepUrl : null, token, 'sound', tunnel, networkSignal)
 
   const stopTalking = useCallback(() => {
     press.current++
@@ -39,6 +41,7 @@ export function useSound(whepUrl: string | null, token: string, canHear: boolean
   }, [])
 
   const startTalking = useCallback(async () => {
+    if (networkSignal?.aborted) return
     const mine = ++press.current
     setMicError(null)
     setAsked(true)
@@ -56,7 +59,7 @@ export function useSound(whepUrl: string | null, token: string, canHear: boolean
       stopTalking()
       setMicError(describeMicError(reason))
     }
-  }, [stopTalking])
+  }, [stopTalking, networkSignal])
 
   // Also after a reconnect: the new connection starts without a microphone.
   useEffect(() => {
@@ -81,12 +84,15 @@ export function useSound(whepUrl: string | null, token: string, canHear: boolean
     }
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('pagehide', stopAll)
+    if (networkSignal?.aborted) stopAll()
+    else networkSignal?.addEventListener('abort', stopAll)
     return () => {
+      networkSignal?.removeEventListener('abort', stopAll)
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('pagehide', stopAll)
       stopTalking()
     }
-  }, [stopTalking])
+  }, [stopTalking, networkSignal])
 
   const talk: Talk = !asked ? 'off' : mic && state === 'live' ? 'on' : 'connecting'
   return { listening, setListening, talk, startTalking, stopTalking, stream, state, error: micError ?? error }

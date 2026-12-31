@@ -825,3 +825,12 @@ A cancelled socket can return EOF or a connection reset. The test accepts both a
 Lint reported 0 errors, 79 warnings and 6 hints. PerchTest ran debug builds.
 The ARM APK passed signature, alignment, test exclusion and asset checks.
 No physical network switch, hardware playback or live service tests. Web and service code did not change.
+
+### Beta 70 web viewer network recovery
+
+362 web tests, 808 JVM tests and 171 Android 15 PerchTest tests passed.
+Web tests simulate network events in jsdom. They check hidden tabs, revalidation, cancellation and same-address reconnects.
+The tests cover pending tunnel status, delayed volume edits, clip cancellation and video and talk cleanup.
+TypeScript and the production web build passed. Android lint reported 0 errors, 79 warnings and 6 hints.
+The ARM APK passed signature, alignment, test exclusion and exact web asset checks.
+No physical network switch, manual browser or hosted service tests. The isolated Android UI suite did not change.

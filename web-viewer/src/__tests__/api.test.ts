@@ -221,6 +221,15 @@ describe('getClip', () => {
       { status: 200, headers }
     )
 
+  it('reports an already cancelled clip as AbortError without sending a request', async () => {
+    const send = vi.fn()
+    vi.stubGlobal('fetch', send)
+    const abort = new AbortController()
+    abort.abort()
+    await expect(client().getClip(12, abort.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('reports progress and returns the whole clip as video', async () => {
     const fetchMock = vi.fn(async () => clip(['abc', 'de'], { 'Content-Length': '5' }))
     vi.stubGlobal('fetch', fetchMock)

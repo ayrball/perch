@@ -5,7 +5,9 @@ import { mergeHosts, type Camera } from './cameras'
 import { cameraBack, canTunnel, openTunnel, type Tunnel } from './tunnel'
 import { backoffDelay } from './whep'
 
-export type Connection = 'connecting' | 'online' | 'offline' | 'unauthorized' | 'rate_limited'
+export type Connection = 'connecting' | 'online' | 'offline' | 'unauthorized' | 'rate_limited' | 'paused'
+
+export const NETWORK_PAUSED = 'Network changed. Reconnect to your trusted camera network. Then reload this page.'
 
 export interface LinkState {
   connection: Connection
@@ -52,7 +54,27 @@ interface Way {
   base: string
 }
 
+type Found = { way: Way; status: Status }
+
 const baseUrl = (host: string, port: number) => `http://${host}:${port}`
+
+/** Shared by all local clients, including ones still held by an old control or media session. */
+export class LocalNetwork {
+  private controller = new AbortController()
+  changed = false
+  offline = false
+
+  get signal() {
+    return this.controller.signal
+  }
+
+  change(online: boolean): void {
+    this.changed = true
+    this.offline = !online
+    this.controller.abort()
+    this.controller = new AbortController()
+  }
+}
 
 /**
  * The connection to one paired camera: finds the address that works, polls its status and starts
@@ -66,6 +88,8 @@ export class CameraLink {
   private readonly onState: (state: LinkState) => void
   private readonly onCamera: (camera: Camera) => void
   private way: Way | null = null
+  /** The tunnel is connected, but its first status has not yet won the search. */
+  private pendingTunnel: AbortSignal | null = null
   private failures = 0
   private searches = 0
   private timer: ReturnType<typeof setTimeout> | undefined
@@ -75,7 +99,12 @@ export class CameraLink {
   /** Bumped whenever a command result is adopted, so an older poll cannot overwrite it. */
   private adopted = 0
 
-  constructor(camera: Camera, onState: (state: LinkState) => void, onCamera: (camera: Camera) => void) {
+  constructor(
+    camera: Camera,
+    onState: (state: LinkState) => void,
+    onCamera: (camera: Camera) => void,
+    private readonly network = new LocalNetwork(),
+  ) {
     this.camera = camera
     this.onState = onState
     this.onCamera = onCamera
@@ -102,6 +131,20 @@ export class CameraLink {
   wake(): void {
     if (this.state.client) void this.poll()
     else if (this.state.connection === 'offline') void this.search()
+  }
+
+  /** Retire local routes even in the background. An established tunnel keeps its own identity. */
+  networkChanged(): void {
+    if (this.pendingTunnel && !this.pendingTunnel.aborted) {
+      // The network signal already cancelled local requests. Don't let wake() restart this search.
+      this.setState(CONNECTING)
+      return
+    }
+    if (this.way?.tunnel || !homeAllowed() || !this.camera.hosts.length) return
+    this.step.abort()
+    clearTimeout(this.timer)
+    this.leave()
+    this.setState({ connection: canSeal() ? 'offline' : 'paused', ...NOT_CONNECTED })
   }
 
   /** Adopts a changed name or list of addresses. */
@@ -165,23 +208,28 @@ export class CameraLink {
     if (answer.proof !== (await (await awayKeys(this.camera.token)).proof(challenge))) throw new UnauthorizedError()
   }
 
-  private async tryHome(host: string, signal: AbortSignal): Promise<{ way: Way; status: Status }> {
+  private async tryHome(host: string, signal: AbortSignal): Promise<Found> {
     const { port, token } = this.camera
     const base = baseUrl(host, port)
-    const client = new PerchClient({ controlUrl: base, token })
-    if (this.camera.service && canSeal()) await this.prove(client, signal)
+    const client = new PerchClient({ controlUrl: base, token, networkSignal: this.network.signal })
+    if (this.network.changed || (this.camera.service && canSeal())) await this.prove(client, signal)
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
     return { way: { host, tunnel: null, client, base }, status: await this.statusFrom(client, signal, SEARCH_TIMEOUT_MS) }
   }
 
-  private async tryAway(service: string, delayMs: number, signal: AbortSignal): Promise<{ way: Way; status: Status }> {
+  private async tryAway(service: string, delayMs: number, signal: AbortSignal): Promise<Found> {
     if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs))
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
     const { token } = this.camera
     const tunnel = await openTunnel(service, token, signal)
     try {
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+      this.pendingTunnel = signal
       const client = new PerchClient({ controlUrl: tunnel.origin, token, fetch: tunnel.fetch })
       const status = await this.statusFrom(client, signal)
       return { way: { host: null, tunnel, client, base: tunnel.origin }, status }
     } catch (error) {
+      if (this.pendingTunnel === signal) this.pendingTunnel = null
       tunnel.close()
       throw error
     }
@@ -194,20 +242,40 @@ export class CameraLink {
     this.leave()
     const { service } = this.camera
     const hosts = homeAllowed() ? this.camera.hosts : []
+    // Also applies to links added or replaced after the event, and to every retry.
+    if (hosts.length && this.network.changed && !canSeal()) {
+      return this.setState({ connection: 'paused', ...NOT_CONNECTED })
+    }
+    if (hosts.length && this.network.offline) {
+      return this.setState({ connection: 'offline', ...NOT_CONNECTED })
+    }
     const attempts = new AbortController()
     const cancel = () => attempts.abort()
     signal.addEventListener('abort', cancel)
+    const local = this.network.signal
+    let retireLocal: (() => void) | undefined
     let done = false
 
     try {
       const tries = hosts.map(host => this.tryHome(host, attempts.signal))
+      let winner: Found
       if (service && canTunnel()) {
         const away = this.tryAway(service, hosts.length > 0 ? HOME_FIRST_MS : 0, attempts.signal)
         // It can still arrive after an address at home won.
         void away.then(late => done && late.way !== this.way && late.way.tunnel?.close(), () => undefined)
-        tries.push(away)
+        if (hosts.length) {
+          // On a switch, wait only for the tunnel, even if a local fetch ignores cancellation.
+          const changed = new Promise<null>(resolve => {
+            retireLocal = () => resolve(null)
+            local.addEventListener('abort', retireLocal)
+          })
+          const first = await Promise.race([Promise.any([...tries, away]), changed])
+          winner = first && !first.way.client.networkSignal?.aborted ? first : await away
+        } else winner = await away
+      } else {
+        winner = await Promise.any(tries)
       }
-      const { way, status } = await Promise.any(tries)
+      const { way, status } = winner
       if (signal.aborted) return way.tunnel?.close()
       this.way = way
       this.searches = 0
@@ -225,6 +293,8 @@ export class CameraLink {
       this.lost(error instanceof AggregateError ? error.errors : [error])
     } finally {
       done = true
+      if (this.pendingTunnel === attempts.signal) this.pendingTunnel = null
+      if (retireLocal) local.removeEventListener('abort', retireLocal)
       signal.removeEventListener('abort', cancel)
       cancel()
     }

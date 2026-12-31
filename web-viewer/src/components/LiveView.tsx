@@ -81,7 +81,7 @@ function OwnerView({ link, videoRef, picture, active, backRef, onBack, onSetting
   const { zoom, exposure, zooming, adjust } = useAdjust(link, fail)
   const { settings, error: settingsError, save } = useSettings(client, active)
   const canHear = status?.canHear ?? false
-  const sound = useSound(whepUrl, camera.token, canHear, tunnel)
+  const sound = useSound(whepUrl, camera.token, canHear, tunnel, client?.networkSignal)
   const [panel, setPanel] = useState<Panel | null>(null)
   const [confirming, setConfirming] = useState<'siren' | 'restart' | null>(null)
   const [boxes, setBoxes] = useState(loadBoxes)

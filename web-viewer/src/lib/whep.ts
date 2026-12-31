@@ -1,3 +1,4 @@
+import { requestAbort } from './api'
 import type { Tunnel } from './tunnel'
 
 export const ICE_GATHER_TIMEOUT_MS = 2000
@@ -92,9 +93,15 @@ export async function whepConnect(
   pc: RTCPeerConnection,
   whepUrl: string,
   token: string,
-  options: { media?: LiveMedia; iceTimeoutMs?: number; signal?: AbortSignal; tunnel?: Tunnel | null } = {},
+  options: {
+    media?: LiveMedia
+    iceTimeoutMs?: number
+    signal?: AbortSignal
+    networkSignal?: AbortSignal
+    tunnel?: Tunnel | null
+  } = {},
 ): Promise<WhepSession> {
-  const { tunnel } = options
+  const { tunnel, networkSignal, signal } = options
   const send = tunnel?.fetch ?? fetch
   const sound = options.media === 'sound'
   const transceiver = sound
@@ -107,47 +114,59 @@ export async function whepConnect(
   const offerSdp = pc.localDescription?.sdp
   if (!offerSdp) throw new WhepError(`This browser could not start live ${sound ? 'sound' : 'video'}.`)
 
-  let response: Response
+  const request = requestAbort(signal, networkSignal)
   try {
-    response = await send(whepUrl, {
-      method: 'POST',
-      headers: headers(token, { 'Content-Type': 'application/sdp' }),
-      body: offerSdp,
-      signal: options.signal,
-      redirect: 'error',
-    })
-  } catch (error) {
-    if (options.signal?.aborted) throw error
-    throw new WhepError('The camera can\'t be reached.')
-  }
+    if (request.signal.aborted) throw new DOMException('Aborted', 'AbortError')
+    let response: Response
+    try {
+      response = await send(whepUrl, {
+        method: 'POST',
+        headers: headers(token, { 'Content-Type': 'application/sdp' }),
+        body: offerSdp,
+        signal: request.signal,
+        redirect: 'error',
+      })
+    } catch (error) {
+      if (request.signal.aborted) throw error
+      throw new WhepError('The camera can\'t be reached.')
+    }
 
-  if (response.status === 401 || response.status === 403) throw new WhepAuthError()
-  if (response.status === 503) {
-    throw new WhepError(
-      sound ? 'Two people already listen or talk to this camera.' : 'Too many people are watching this camera.',
-    )
-  }
-  if (response.status !== 201) {
-    throw new WhepError(`The camera answered with an error (${response.status}).`)
-  }
+    if (response.status === 401 || response.status === 403) throw new WhepAuthError()
+    if (response.status === 503) {
+      throw new WhepError(
+        sound ? 'Two people already listen or talk to this camera.' : 'Too many people are watching this camera.',
+      )
+    }
+    if (response.status !== 201) {
+      throw new WhepError(`The camera answered with an error (${response.status}).`)
+    }
 
-  const resourceUrl = resolveResource(response.headers.get('Location'), whepUrl)
+    const resourceUrl = resolveResource(response.headers.get('Location'), whepUrl)
 
-  try {
-    const answerSdp = await response.text()
-    await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp })
-  } catch {
-    if (resourceUrl) await whepDisconnect(resourceUrl, token, tunnel)
-    throw new WhepError('The camera sent an invalid answer.')
+    try {
+      const answerSdp = await response.text()
+      if (request.signal.aborted) throw new DOMException('Aborted', 'AbortError')
+      await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp })
+    } catch {
+      if (resourceUrl) await whepDisconnect(resourceUrl, token, tunnel, networkSignal)
+      throw new WhepError('The camera sent an invalid answer.')
+    }
+
+    return { resourceUrl, sender: sound ? transceiver.sender : null }
+  } finally {
+    request.detach()
   }
-
-  return { resourceUrl, sender: sound ? transceiver.sender : null }
 }
 
 /** Best-effort DELETE of the WHEP session resource. */
-export async function whepDisconnect(resourceUrl: string, token: string, tunnel?: Tunnel | null): Promise<void> {
+export async function whepDisconnect(
+  resourceUrl: string, token: string, tunnel?: Tunnel | null, networkSignal?: AbortSignal,
+): Promise<void> {
+  if (networkSignal?.aborted) return
   try {
-    await (tunnel?.fetch ?? fetch)(resourceUrl, { method: 'DELETE', keepalive: true, redirect: 'error', headers: headers(token) })
+    await (tunnel?.fetch ?? fetch)(resourceUrl, {
+      method: 'DELETE', keepalive: true, redirect: 'error', headers: headers(token), signal: networkSignal,
+    })
   } catch {
     // The server expires abandoned sessions on its own.
   }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isGuestCode, type Status } from '../lib/api'
 import type { Camera } from '../lib/cameras'
-import { CameraLink, type LinkState } from '../lib/cameraLink'
+import { CameraLink, LocalNetwork, type LinkState } from '../lib/cameraLink'
 import { stopWaiting } from '../lib/tunnel'
 
 export interface LinkedCamera extends LinkState {
@@ -26,6 +26,7 @@ const linkKey = ({ id, port, token }: Camera) => `${id} ${port} ${token}`
 /** One connection per paired camera, shared by the whole page. */
 export function useCameraLinks(cameras: Camera[], onCamera: (camera: Camera) => void): LinkedCamera[] {
   const links = useRef(new Map<string, CameraLink>())
+  const [network] = useState(() => new LocalNetwork())
   const [states, setStates] = useState<Record<string, LinkState>>({})
   const onCameraRef = useRef(onCamera)
   onCameraRef.current = onCamera
@@ -50,11 +51,12 @@ export function useCameraLinks(cameras: Camera[], onCamera: (camera: Camera) => 
         camera,
         state => setStates(all => ({ ...all, [key]: state })),
         updated => onCameraRef.current(updated),
+        network,
       )
       current.set(key, link)
       link.start()
     }
-  }, [cameras])
+  }, [cameras, network])
 
   useEffect(() => {
     const current = links.current
@@ -63,15 +65,22 @@ export function useCameraLinks(cameras: Camera[], onCamera: (camera: Camera) => 
       stopWaiting()
       current.forEach(link => link.wake())
     }
+    const onNetwork = (event: Event) => {
+      network.change(event.type === 'online')
+      current.forEach(link => link.networkChanged())
+      if (!network.offline) onVisibility()
+    }
     document.addEventListener('visibilitychange', onVisibility)
-    window.addEventListener('online', onVisibility)
+    window.addEventListener('offline', onNetwork)
+    window.addEventListener('online', onNetwork)
     return () => {
       document.removeEventListener('visibilitychange', onVisibility)
-      window.removeEventListener('online', onVisibility)
+      window.removeEventListener('offline', onNetwork)
+      window.removeEventListener('online', onNetwork)
       current.forEach(link => link.stop())
       current.clear()
     }
-  }, [])
+  }, [network])
 
   const applyStatus = useCallback((key: string, status: Status) => links.current.get(key)?.applyStatus(status), [])
 

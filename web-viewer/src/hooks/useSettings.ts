@@ -28,24 +28,30 @@ export function useSettings(client: PerchClient | null, active = true) {
 
   useEffect(() => {
     if (wanted) void load().then(ok => ok && setError(null))
-  }, [wanted, load])
+  }, [wanted, load, client])
 
   const save = (change: SettingsChange, onSaved?: (settings: CameraSettings) => void) => {
+    if (!client) return
+    const stale = () => client !== clientRef.current || client.networkSignal?.aborted
+    if (stale()) return
     waiting.current++
     setPending(current => ({ ...current, ...change }))
     setError(null)
     queue.current = queue.current.then(async () => {
       try {
-        if (!clientRef.current) throw new Error()
-        const settings = await clientRef.current.changeSettings(change)
+        if (stale()) return
+        const settings = await client.changeSettings(change)
+        if (stale()) return
         setSaved(settings)
         onSaved?.(settings)
       } catch (reason) {
+        if (stale()) return
         // The camera may have taken the change although the answer got lost, so ask for the real values.
         await load()
         setError(`Not saved. ${reason instanceof Error && reason.message ? describeError(reason) : "The camera can't be reached."}`)
+      } finally {
+        if (--waiting.current === 0) setPending({})
       }
-      if (--waiting.current === 0) setPending({})
     })
   }
 

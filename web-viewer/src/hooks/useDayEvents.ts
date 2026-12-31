@@ -20,6 +20,7 @@ export interface DayEvents {
 
 interface Loader {
   cameraId: string
+  client: NonNullable<LinkedCamera['client']>
   stop: () => void
   reload: () => void
 }
@@ -41,19 +42,17 @@ export function useDayEvents(links: LinkedCamera[], { from, to }: DayRange, isTo
 
   const loaders = useRef(new Map<string, Loader>())
   const linkKey = (link: LinkedCamera) => link.client ? `${eventPairing(link)} ${link.whepUrl}` : null
-  // Changes when a camera comes, goes, or answers on another address.
-  const reachable = links.map(linkKey).join()
 
   // Each camera loads by itself, so one with bad Wi-Fi does not start the others over.
   useEffect(() => {
     const running = loaders.current
     const wanted = new Map<string, LinkedCamera>()
-    for (const link of linksRef.current) {
+    for (const link of links) {
       const key = linkKey(link)
       if (key) wanted.set(`${key} ${from} ${to} ${isToday}`, link)
     }
     for (const [key, loader] of running) {
-      if (wanted.has(key)) continue
+      if (wanted.get(key)?.client === loader.client) continue
       loader.stop()
       running.delete(key)
     }
@@ -89,6 +88,7 @@ export function useDayEvents(links: LinkedCamera[], { from, to }: DayRange, isTo
       }
       running.set(key, {
         cameraId: camera.id,
+        client,
         stop: () => {
           controller.abort()
           clearTimeout(timer)
@@ -103,7 +103,7 @@ export function useDayEvents(links: LinkedCamera[], { from, to }: DayRange, isTo
       })
       void load()
     }
-  }, [reachable, from, to, isToday])
+  }, [links, from, to, isToday])
 
   useEffect(() => {
     const running = loaders.current

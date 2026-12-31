@@ -4,6 +4,7 @@ import { useMessages } from '../hooks/useMessages'
 import { useSettings } from '../hooks/useSettings'
 import { VIDEO_QUALITIES, type CameraSettings as Settings, type PerchClient, type SettingsChange, type Status } from '../lib/api'
 import { formatBytes } from '../lib/format'
+import { NETWORK_PAUSED } from '../lib/cameraLink'
 import { describeSpace } from '../lib/recording'
 import { Choice, Group, NameField, ReadOnly, Slider, Switch } from './fields'
 
@@ -47,6 +48,7 @@ export function CameraSettings({ link, onRename, onRemove }: CameraSettingsProps
   const { settings, error, save, retry } = useSettings(access ? null : client)
   if (access) return (
     <div className="camera-settings">
+      {link.connection === 'paused' && <p role="status" className="notice">{NETWORK_PAUSED}</p>}
       <p>{!status ? 'Family camera' : access === 'live' ? 'Live view only' : 'Live view and recorded events'}</p>
       <RemoveCamera name={camera.name} onRemove={onRemove} />
     </div>
@@ -58,7 +60,7 @@ export function CameraSettings({ link, onRename, onRemove }: CameraSettingsProps
       {status && <p className="muted">{healthLine(status)}</p>}
       {!client && link.connection !== 'connecting' && (
         <p role="status" className="notice">
-          {link.connection === 'unauthorized'
+          {link.connection === 'paused' ? NETWORK_PAUSED : link.connection === 'unauthorized'
             ? 'This camera has a new code. Add it again with the new code.'
             : "This camera can't be reached. Its settings can be changed when it is back."}
         </p>

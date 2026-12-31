@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { accessOf, type LinkedCamera } from '../hooks/useCameraLinks'
+import { NETWORK_PAUSED } from '../lib/cameraLink'
 import { formatBytes, formatTime } from '../lib/format'
 
 const restartReasons = {
@@ -11,6 +12,7 @@ const restartReasons = {
 const connectionText = {
   connecting: 'Connecting',
   offline: 'Offline · retrying',
+  paused: NETWORK_PAUSED,
   unauthorized: 'New pairing code needed',
   rate_limited: 'Too many attempts · retrying',
   online: 'Online',

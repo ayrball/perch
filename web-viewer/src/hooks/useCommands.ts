@@ -32,16 +32,18 @@ export function useCommands(link: LinkedCamera) {
     { expected = {}, done }: { expected?: Partial<Status>; done?: string } = {},
   ) => {
     const { client, status, applyStatus } = latest.current
-    if (!client || !status || running.current.has(name)) return
+    if (!client || !status || link.client !== client || client.networkSignal?.aborted || running.current.has(name)) return
     running.current.add(name)
     setNotice(null)
     const before = Object.fromEntries(Object.keys(expected).map(key => [key, status[key as keyof Status]]))
     if (Object.keys(expected).length > 0) applyStatus({ ...status, ...expected })
     try {
       const answer = await command(client)
+      if (client.networkSignal?.aborted) return
       if (answer) latest.current.applyStatus(answer)
       if (done) say(done)
     } catch (error) {
+      if (client.networkSignal?.aborted) return
       const now = latest.current
       if (now.status && Object.keys(before).length > 0) now.applyStatus({ ...now.status, ...before })
       fail(error)

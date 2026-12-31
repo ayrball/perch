@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'rea
 import { usePageInUse } from '../hooks/usePageInUse'
 import { useWhepStream } from '../hooks/useWhepStream'
 import type { LinkedCamera } from '../hooks/useCameraLinks'
+import { NETWORK_PAUSED } from '../lib/cameraLink'
 import { videoRect, type Rect } from '../lib/videoRect'
 
 /** Why there is no picture, in one or two plain sentences. */
@@ -11,6 +12,8 @@ function explain({ connection, camera }: LinkedCamera, streamError: string | nul
       return `Connecting to ${camera.name}`
     case 'offline':
       return `${camera.name} can't be reached. Still trying.`
+    case 'paused':
+      return NETWORK_PAUSED
     case 'unauthorized':
       return `${camera.name} has a new code. Paste it in Settings.`
     case 'rate_limited':
@@ -57,7 +60,9 @@ export function LiveVideo({ link, fit, children }: LiveVideoProps) {
   // A camera serves only a few viewers and gets warm from each, so a forgotten tab gives its place back.
   const inUse = usePageInUse()
   const [floating, setFloating] = useState(false)
-  const { stream, error } = useWhepStream(inUse || floating ? link.whepUrl : null, link.camera.token, 'video', link.tunnel)
+  const { stream, error } = useWhepStream(
+    inUse || floating ? link.whepUrl : null, link.camera.token, 'video', link.tunnel, link.client?.networkSignal,
+  )
   const videoRef = useRef<HTMLVideoElement>(null)
   const picture = usePicture(videoRef, stream)
   const unavailable = link.status?.cameraUnavailable === true

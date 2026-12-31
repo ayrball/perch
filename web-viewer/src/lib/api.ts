@@ -188,6 +188,8 @@ export interface CameraChange {
 export interface ClientConfig {
   controlUrl: string
   token: string
+  /** A local address is trusted only until the browser reports a network change. */
+  networkSignal?: AbortSignal
   /** Replaces the browser's own fetch when the camera is on another network. */
   fetch?: typeof fetch | Tunnel['fetch']
 }
@@ -496,13 +498,31 @@ const readProof = (raw: unknown): Proof | null =>
 
 const timedOut = () => new NetworkError('The camera did not answer in time.')
 
+/** Keep both cancellations active through the response body, including on browsers without AbortSignal.any. */
+export function requestAbort(signal?: AbortSignal, networkSignal?: AbortSignal) {
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  if (signal?.aborted || networkSignal?.aborted) cancel()
+  else {
+    signal?.addEventListener('abort', cancel)
+    networkSignal?.addEventListener('abort', cancel)
+  }
+  const detach = () => {
+    signal?.removeEventListener('abort', cancel)
+    networkSignal?.removeEventListener('abort', cancel)
+  }
+  return { signal: controller.signal, cancel, detach }
+}
+
 /** Talks to one camera phone at one address. */
 export class PerchClient {
+  readonly networkSignal?: AbortSignal
   private readonly baseUrl: string
   private readonly token: string
   private readonly fetch: ClientConfig['fetch']
 
   constructor(config: ClientConfig) {
+    this.networkSignal = config.networkSignal
     this.fetch = config.fetch
     this.baseUrl = config.controlUrl.replace(/\/+$/, '')
     this.token = config.token
@@ -559,7 +579,7 @@ export class PerchClient {
 
   /** What the device at this address makes of `challenge`. The access code is not sent. */
   async getProof(challenge: string, { signal, timeoutMs }: RequestOptions = {}): Promise<Proof | null> {
-    const open = new PerchClient({ controlUrl: this.baseUrl, token: '', fetch: this.fetch })
+    const open = new PerchClient({ controlUrl: this.baseUrl, token: '', fetch: this.fetch, networkSignal: this.networkSignal })
     const guest = isGuestCode(this.token) ? '&guest=' + this.token.split('.')[0] : ''
     return open.request('GET', `/api/hello?challenge=${challenge}${guest}`, readProof, undefined, { signal, timeoutMs })
   }
@@ -653,14 +673,12 @@ export class PerchClient {
    * never ends it by itself. The events come without their clip.
    */
   async streamEvents(signal: AbortSignal, onOpen: () => void, onEvent: (event: PerchEvent) => void): Promise<never> {
-    const controller = new AbortController()
-    const cancel = () => controller.abort()
+    const { signal: active, cancel, detach } = requestAbort(signal, this.networkSignal)
     let timer = setTimeout(cancel, REQUEST_TIMEOUT_MS)
-    if (signal.aborted) cancel()
-    signal.addEventListener('abort', cancel)
     try {
-      const response = await this.send('/api/events/stream', { method: 'GET', signal: controller.signal })
+      const response = await this.send('/api/events/stream', { method: 'GET', signal: active })
       await failOnError(response)
+      if (active.aborted) throw new NetworkError()
       onOpen()
       const read = eventReader()
       const decoder = new TextDecoder()
@@ -669,7 +687,7 @@ export class PerchClient {
         clearTimeout(timer)
         timer = setTimeout(cancel, STREAM_SILENCE_MS)
         const { done, value } = await reader.read()
-        if (done || signal.aborted) break
+        if (done || active.aborted) break
         read(decoder.decode(value, { stream: true })).forEach(onEvent)
       }
       throw new NetworkError()
@@ -677,12 +695,14 @@ export class PerchClient {
       throw error instanceof PerchApiError ? error : new NetworkError()
     } finally {
       clearTimeout(timer)
-      signal.removeEventListener('abort', cancel)
+      detach()
       cancel()
     }
   }
 
   private send(path: string, init: RequestInit): Promise<Response> {
+    // Old callbacks can still run before React replaces the controls.
+    if (this.networkSignal?.aborted || init.signal?.aborted) throw new NetworkError()
     const send: Tunnel['fetch'] = this.fetch ?? fetch
     return send(`${this.baseUrl}${path}`, {
       ...init,
@@ -700,11 +720,8 @@ export class PerchClient {
     body?: unknown,
     { signal, timeoutMs = REQUEST_TIMEOUT_MS }: RequestOptions = {},
   ): Promise<T> {
-    const controller = new AbortController()
-    const cancel = () => controller.abort()
+    const { signal: active, cancel, detach } = requestAbort(signal, this.networkSignal)
     const timer = setTimeout(cancel, timeoutMs)
-    if (signal?.aborted) cancel()
-    signal?.addEventListener('abort', cancel)
 
     try {
       let response: Response
@@ -713,22 +730,24 @@ export class PerchClient {
           method,
           headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
           body: body === undefined ? undefined : JSON.stringify(body),
-          signal: controller.signal,
+          signal: active,
         })
       } catch {
-        throw controller.signal.aborted ? timedOut() : new NetworkError()
+        throw active.aborted ? timedOut() : new NetworkError()
       }
       await failOnError(response)
       try {
-        return parse(await response.json())
+        const raw = await response.json()
+        if (active.aborted) throw timedOut()
+        return parse(raw)
       } catch {
-        throw controller.signal.aborted
+        throw active.aborted
           ? timedOut()
           : new HttpError(response.status, 'The camera sent an answer that can\'t be read.')
       }
     } finally {
       clearTimeout(timer)
-      signal?.removeEventListener('abort', cancel)
+      detach()
     }
   }
 
@@ -738,18 +757,14 @@ export class PerchClient {
     signal: AbortSignal,
     onProgress?: (received: number, total: number | null) => void,
   ): Promise<Blob> {
-    const controller = new AbortController()
-    const cancel = () => controller.abort()
+    const { signal: active, cancel, detach } = requestAbort(signal, this.networkSignal)
     let timer = setTimeout(cancel, DOWNLOAD_STALL_MS)
     const moving = () => {
       clearTimeout(timer)
       timer = setTimeout(cancel, DOWNLOAD_STALL_MS)
     }
-    if (signal.aborted) cancel()
-    signal.addEventListener('abort', cancel)
-
     try {
-      const response = await this.send(path, { method: 'GET', signal: controller.signal })
+      const response = await this.send(path, { method: 'GET', signal: active })
       await failOnError(response)
       const length = Number(response.headers.get('Content-Length'))
       const total = length > 0 ? length : null
@@ -765,6 +780,7 @@ export class PerchClient {
       let received = 0
       while (reader) {
         const { done, value } = await reader.read()
+        if (active.aborted) throw timedOut()
         if (done) break
         if (received + value.byteLength > limit) tooLarge()
         moving()
@@ -777,12 +793,12 @@ export class PerchClient {
       }
       return new Blob(chunks, { type })
     } catch (error) {
-      if (error instanceof PerchApiError) throw error
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
-      throw controller.signal.aborted ? timedOut() : new NetworkError()
+      if (error instanceof PerchApiError) throw error
+      throw active.aborted ? timedOut() : new NetworkError()
     } finally {
       clearTimeout(timer)
-      signal.removeEventListener('abort', cancel)
+      detach()
     }
   }
 }
