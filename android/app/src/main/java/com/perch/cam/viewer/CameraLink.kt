@@ -1,6 +1,7 @@
 package com.perch.cam.viewer
 
 import android.content.Context
+import android.net.ConnectivityManager
 import com.perch.cam.away.AwayRoute
 import com.perch.cam.away.ViewerTunnels
 import kotlinx.coroutines.CancellationException
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Dns
 
 sealed interface LinkState {
     object Connecting : LinkState
@@ -27,15 +29,18 @@ sealed interface LinkState {
 }
 
 /** One paired camera and its current state. It only talks to the camera while a screen shows it. */
-class CameraLink(
+class CameraLink internal constructor(
     val id: String,
     scope: CoroutineScope,
     away: AwayRoute? = null,
-    private val camera: () -> PairedCamera,
+    cleanupNetwork: CleanupNetwork = { null },
+    internal val access: AlertAccess? = null, // Only the phone viewing itself has no store entry.
+    private val camera: () -> PairedCamera?,
     private val onStatus: (CameraStatus) -> Unit = {}
 ) {
-    val client = CameraClient(away = away, camera = camera)
-    val name: String get() = camera().name
+    val client = CameraClient(away = away, cleanupNetwork = cleanupNetwork, camera = camera)
+    val name: String get() = camera()?.name ?: "Camera"
+    internal val current: PairedCamera? get() = camera()
 
     val state: StateFlow<LinkState> = flow {
         var failures = 0
@@ -54,6 +59,8 @@ class CameraLink(
                 failures++
                 LinkState.Unreachable
             }
+            // A successful refresh can itself change the service and retire this link.
+            if (camera() == null) return@flow
             // One lost request on Wi-Fi is normal and must not blank the picture.
             if (failures != 1 || next == LinkState.SignedOut) emit(next)
             // The camera blocks an address for a minute after 5 wrong codes, so ask rarely then.
@@ -66,44 +73,42 @@ class CameraLink(
 
 /** One [CameraLink] per paired camera, shared by all screens. */
 class CameraLinks internal constructor(
-    private val paired: StateFlow<List<PairedCamera>>,
+    private val snapshots: StateFlow<CameraSnapshot>,
     private val away: AwayRoute?,
-    private val refresh: (id: String, expectedToken: String, name: String, hosts: List<String>, service: String?) -> Unit
+    private val cleanupNetwork: CleanupNetwork = { null },
+    private val refresh: (AlertAccess, CameraStatus) -> Unit
 ) {
-    // Keep the original pairing in memory. The client's token follows the store and can already be new.
-    private class Entry(val token: String, val scope: CoroutineScope, val link: CameraLink)
-    private val links = HashMap<String, Entry>()
+    private class Entry(val scope: CoroutineScope, val link: CameraLink)
+    private val links = HashMap<AlertAccess, Entry>()
 
     @Synchronized
-    fun forCameras(cameras: List<PairedCamera>): List<CameraLink> {
-        val byId = cameras.associateBy { it.id }
+    fun forCameras(): List<CameraLink> {
+        // A slow screen must never reinstall an older snapshot over a newer one.
+        val snapshot = snapshots.value
         val iterator = links.iterator()
         while (iterator.hasNext()) {
-            val (id, entry) = iterator.next()
-            if (byId[id]?.token != entry.token) {
+            val (access, entry) = iterator.next()
+            if (snapshot.resolve(access) == null) {
                 entry.scope.cancel()
                 iterator.remove()
             }
         }
-        return cameras.map { camera ->
-            links.getOrPut(camera.id) {
+        return snapshot.access.values.map { access ->
+            links.getOrPut(access) {
                 val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-                Entry(camera.token, scope, create(camera, scope))
+                val link = CameraLink(
+                    id = access.id,
+                    scope = scope,
+                    away = away,
+                    cleanupNetwork = cleanupNetwork,
+                    access = access,
+                    camera = { snapshots.value.resolve(access) },
+                    onStatus = { refresh(access, it) }
+                )
+                Entry(scope, link)
             }.link
         }
     }
-
-    private fun create(first: PairedCamera, scope: CoroutineScope) = CameraLink(
-        id = first.id,
-        scope = scope,
-        away = away,
-        camera = { paired.value.firstOrNull { it.id == first.id } ?: first },
-        onStatus = { s ->
-            if (s.hosts.isNotEmpty() || s.service != null) {
-                refresh(s.cameraId, first.token, s.name.ifBlank { first.name }, s.hosts, s.service)
-            }
-        }
-    )
 
     companion object {
         @Volatile
@@ -111,7 +116,14 @@ class CameraLinks internal constructor(
 
         fun get(context: Context): CameraLinks = instance ?: synchronized(this) {
             val store = CameraStore.get(context)
-            instance ?: CameraLinks(store.cameras, ViewerTunnels.get(context), store::refresh).also { instance = it }
+            val connectivity = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+            instance ?: CameraLinks(store.snapshots, ViewerTunnels.get(context), cleanupNetwork = {
+                connectivity?.activeNetwork?.let { network ->
+                    network.socketFactory to object : Dns {
+                        override fun lookup(hostname: String) = network.getAllByName(hostname).toList()
+                    }
+                }
+            }, refresh = store::refresh).also { instance = it }
         }
 
         /** The camera phone looking at its own clips, through the same API as every other viewer. */

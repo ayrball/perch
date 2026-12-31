@@ -401,6 +401,22 @@ An old connection cannot use the new code, post alerts or mark events as seen af
 This also applies if you immediately restore the original code or remove and add the same camera.
 Perch keeps healthy connections when Android starts monitoring again. It restarts cancelled connections.
 
+In 2.0.0-beta68 (72), the Android viewer checks the pairing before each camera request.
+Changing the code or the Perch service ends the old link. Removing the camera also ends it.
+Restoring the same code or adding the camera again creates a new link, even after a quick switch.
+A late status reply cannot change the new pairing. Name and address updates keep the same link.
+If the pairing changes while you choose a download location, open the clip again and restart the download.
+A request already sent can finish. Perch tries to delete any partial download if the pairing changes.
+The viewer now checks camera identity before sending a code to a saved local address, even without the Perch service.
+Older camera versions without the hello check cannot connect this way. Update the camera phone before pairing again.
+If the camera refuses the code, clip playback stops. Scan the camera code again to restore access.
+Before closing a live session over Wi-Fi, Perch checks the camera again on the same Android network as the close request.
+Perch skips the close request if it cannot use that network or confirm the camera's identity.
+
+When you turn off the Perch service, the viewer keeps the camera's saved local addresses.
+If the service was the only route and the camera reports no local address, the viewer keeps the last saved pairing.
+It may still try the old service. Scan a new code when the camera has a local address.
+
 ## Interrupted backups
 
 After an outage, one backup run can upload all waiting clips.

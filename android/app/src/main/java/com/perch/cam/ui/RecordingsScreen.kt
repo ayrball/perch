@@ -32,7 +32,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.perch.cam.control.FamilyCode
 import com.perch.cam.util.formatBytes
 import com.perch.cam.viewer.CameraEvent
 import com.perch.cam.viewer.CameraHttpException
@@ -58,11 +57,11 @@ internal fun RecordingEntry.playbackWarning() = when {
     else -> null
 }
 
-internal fun CameraLink.hasOwnerCode() = FamilyCode.selector(client.token).isEmpty()
+internal fun CameraLink.hasOwnerCode() = !client.isFamily
 
 @Composable
 internal fun RemoteRecordingsScreen(link: CameraLink, appScope: CoroutineScope, onBack: () -> Unit) {
-    val state = link.state.collectAsState().value
+    val state = key(link) { link.state.collectAsState().value }
     val offline = state == LinkState.Connecting || state == LinkState.Unreachable
     val owner = (state as? LinkState.Online)?.status?.access == "owner"
     if (!link.hasOwnerCode() || (!owner && !offline)) {
@@ -73,7 +72,7 @@ internal fun RemoteRecordingsScreen(link: CameraLink, appScope: CoroutineScope, 
         return
     }
     // Leaving this branch on sign-out or a role change discards the entire library.
-    key(link, link.client.token) {
+    key(link) {
         var verified by remember { mutableStateOf(false) }
         if (owner) SideEffect { verified = true }
         if (offline && !verified) {

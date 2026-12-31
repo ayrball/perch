@@ -1,16 +1,19 @@
 package com.perch.cam.viewer
 
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
+import org.junit.Assert.fail
 import org.junit.Test
 
 class FamilyEventTest {
-    private var camera = PairedCamera("cam", "Camera", 8080, "owner", emptyList())
+    private var camera = PairedCamera("cam", "Camera", 8080, "owner", listOf("home"))
     private val client = CameraClient { camera }
 
     private fun switchToFamily() {
@@ -100,11 +103,11 @@ class FamilyEventTest {
     }
 
     @Test fun linksKeepAddressAndNameUpdatesButResetStatusForEveryNewCode() {
-        val paired = MutableStateFlow(listOf(camera))
-        val links = CameraLinks(paired, null) { _, _, _, _, _ -> }
+        val paired = CameraListState(CameraSnapshot(listOf(camera), AlertCameraIds(listOf(camera.id))))
+        val links = CameraLinks(paired.snapshots, null) { _, _ -> }
         fun update(): CameraLink {
-            paired.value = listOf(camera)
-            return links.forCameras(paired.value).single()
+            paired.add(camera, { _, _ -> }) {}
+            return links.forCameras().single()
         }
         try {
             val owner = update()
@@ -128,8 +131,89 @@ class FamilyEventTest {
             assertNotSame(owner, newOwner)
             assertFalse(newOwner.client.isFamily)
         } finally {
-            links.forCameras(emptyList())
+            paired.edit({ emptyList() }) {}
+            links.forCameras()
         }
+    }
+
+    @Test fun skippedReplacementsCannotReviveAClientOrApplyLateStatus() {
+        val original = camera.copy(hosts = listOf("127.0.0.1"), service = "https://one.example")
+        val state = CameraListState(CameraSnapshot(listOf(original), AlertCameraIds(listOf(original.id))))
+        val links = CameraLinks(state.snapshots, null) { _, _ -> }
+        val late = requireNotNull(CameraStatus.from(mapOf(
+            "cameraId" to original.id, "cameraName" to "Late", "hosts" to listOf("old")
+        )))
+        switchToFamily()
+        // Simulate a slow collector. Only reconcile after the list looks exactly the same again.
+        for (middle in listOf(original.copy(token = camera.token), original.copy(service = null), null)) {
+            val before = state.snapshots.value
+            val link = links.forCameras().single()
+            val access = before.access.getValue(original.id)
+            if (middle == null) state.edit({ emptyList() }) {} else state.add(middle, { _, _ -> }) {}
+            assertNull(link.current)
+            assertEquals("Camera", link.name)
+            assertNull(link.client.token)
+            assertTrue(link.client.isFamily)
+            assertNull(link.client.awayServers())
+            assertThrows(CancellationException::class.java) { runBlocking { link.client.status() } }
+
+            state.add(original, { _, _ -> }) {}
+            assertEquals(before.cameras, state.snapshots.value.cameras)
+            assertNotSame(before, state.snapshots.value)
+            assertNull(link.current)
+            assertThrows(CancellationException::class.java) { runBlocking { link.client.settings() } }
+            state.refresh(access, late) { fail("Saved an obsolete status") }
+            assertEquals(original, state.snapshots.value.cameras.single())
+            val replacement = links.forCameras().single()
+            assertNotSame(link, replacement)
+            assertSame(LinkState.Connecting, replacement.state.value)
+            assertFalse(replacement.client.isFamily)
+        }
+        state.edit({ emptyList() }) {}
+        assertTrue(links.forCameras().isEmpty())
+    }
+
+    @Test fun currentStatusFollowsDetailsAndServiceChangeRetiresTheLink() {
+        val state = CameraListState(CameraSnapshot(listOf(camera), AlertCameraIds(listOf(camera.id))))
+        val links = CameraLinks(state.snapshots, null) { _, _ -> }
+        val link = links.forCameras().single()
+        val access = requireNotNull(link.access)
+        val status = requireNotNull(CameraStatus.from(mapOf(
+            "cameraId" to camera.id, "cameraName" to "Porch", "hosts" to listOf("new")
+        )))
+        state.refresh(access, status.copy(cameraId = "other")) { fail("Wrong camera") }
+        state.refresh(access, status) { assertTrue(Thread.holdsLock(ViewerAlertPrivacy)) }
+        assertSame(link, links.forCameras().single())
+        assertEquals("Porch", link.name)
+        assertEquals(listOf("new"), link.current?.hosts)
+        state.refresh(access, status.copy(name = "", hosts = emptyList(), service = "https://new.example")) {}
+        assertNull(link.current)
+        val replacement = links.forCameras().single()
+        assertNotSame(link, replacement)
+        assertEquals("Porch", replacement.name)
+        assertEquals(listOf("new"), replacement.current?.hosts)
+        state.edit({ emptyList() }) {}
+        links.forCameras()
+    }
+
+    @Test fun disabledServiceUsesSavedHostsAndNeverPersistsAnUnreachablePairing() {
+        val serviceOnly = camera.copy(token = "test-code", hosts = emptyList(), service = "https://old.example")
+        val state = CameraListState(CameraSnapshot(listOf(serviceOnly), AlertCameraIds(listOf(camera.id))))
+        val before = state.snapshots.value
+        val access = before.access.getValue(camera.id)
+        val disabled = requireNotNull(CameraStatus.from(mapOf("cameraId" to camera.id)))
+        state.refresh(access, disabled) { fail("Lost the only route") }
+        assertSame(before, state.snapshots.value)
+        assertFalse(state.edit({ listOf(serviceOnly.copy(service = null)) }) { fail("Saved an invalid pairing") })
+
+        val home = serviceOnly.copy(hosts = listOf("192.168.1.8"))
+        state.add(home, { _, _ -> fail("Unexpected cleanup") }) {}
+        var saved: String? = null
+        state.refresh(access, disabled) { saved = it }
+        assertNull(state.snapshots.value.resolve(access))
+        val restored = readCameraSnapshot(requireNotNull(saved)) { it }
+        assertTrue(restored.alerts.complete)
+        assertEquals(home.copy(service = null), restored.cameras.single())
     }
 
     @Test fun familyIgnoresLegacyBackupStatusEvenWhenAccessIsMissing() {

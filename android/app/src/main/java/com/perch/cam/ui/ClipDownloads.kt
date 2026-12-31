@@ -17,16 +17,18 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.perch.cam.data.PerchPreferences
+import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.PhoneRole
 import com.perch.cam.viewer.CameraLink
-import com.perch.cam.viewer.CameraStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.io.OutputStream
 import java.util.UUID
 
 private const val PICKER_STATE = "perch.clip.download"
@@ -63,8 +65,35 @@ internal class PendingClipDownload<R : Any, T : Any> {
 }
 
 internal class ClipDownloadRequest(val link: CameraLink, val clipId: Long, val role: PhoneRole) {
-    // The same ID can be paired again. Compare credentials in memory only.
-    val token = link.client.token
+    fun current(now: PerchSettings): Boolean {
+        if (now.role != role) return false
+        return when (role) {
+            PhoneRole.CAMERA -> link.access == null && now.cameraId == link.id && now.controlToken == link.current?.token
+            PhoneRole.VIEWER -> link.access != null && link.current != null
+            PhoneRole.UNSET -> false
+        }
+    }
+
+    suspend fun transfer(now: () -> PerchSettings, open: () -> OutputStream?, deletePartial: () -> Unit): Boolean {
+        var opened = false
+        try {
+            // The camera address may have changed while the picker was open.
+            if (link.client.status().cameraId != link.id || !current(now())) return false
+            currentCoroutineContext().ensureActive()
+            (open() ?: return false).use {
+                opened = true
+                link.client.downloadClip(clipId, it)
+            }
+            currentCoroutineContext().ensureActive()
+            if (!current(now())) throw IOException("Camera changed")
+            return true
+        } catch (e: Exception) {
+            // Close the output before asking the document provider to remove it.
+            if (opened) runCatching { deletePartial() }
+            if (e is CancellationException) throw e
+            return false
+        }
+    }
 }
 
 // Never retain an activity, launcher, or unlock decision across rotation.
@@ -107,17 +136,7 @@ internal class ClipDownloads(
     private fun locked(role: PhoneRole) = role == PhoneRole.UNSET ||
         (role == PhoneRole.VIEWER && viewer.lockEnabled && !viewer.unlocked)
 
-    private fun current(request: ClipDownloadRequest): Boolean {
-        val now = settings.value
-        if (now.role != request.role) return false
-        return when (now.role) {
-            PhoneRole.CAMERA -> now.cameraId == request.link.id && now.controlToken == request.token
-            PhoneRole.VIEWER -> CameraStore.get(activity).cameras.value.any {
-                it.id == request.link.id && it.token == request.token
-            }
-            PhoneRole.UNSET -> false
-        }
-    }
+    private fun current(request: ClipDownloadRequest) = request.current(settings.value)
 
     fun choose(link: CameraLink, clipId: Long, filename: String) {
         val role = settings.value.role
@@ -151,26 +170,11 @@ internal class ClipDownloads(
             try {
                 val ok = withContext(Dispatchers.IO) {
                     val resolver = activity.contentResolver
-                    var opened = false
-                    try {
-                        // The camera address may have changed while the picker was open.
-                        if (request.link.client.status().cameraId != request.link.id || !current(request)) {
-                            throw IOException("Camera changed")
-                        }
-                        ensureActive()
-                        (resolver.openOutputStream(target) ?: throw IOException()).use {
-                            opened = true
-                            request.link.client.downloadClip(request.clipId, it)
-                            ensureActive()
-                            if (!current(request)) throw IOException("Camera changed")
-                        }
-                        true
-                    } catch (e: Exception) {
-                        // A partial clip must not look like a successful download.
-                        if (opened) runCatching { DocumentsContract.deleteDocument(resolver, target) }
-                        if (e is CancellationException) throw e
-                        false
-                    }
+                    request.transfer(
+                        now = { settings.value },
+                        open = { resolver.openOutputStream(target) },
+                        deletePartial = { DocumentsContract.deleteDocument(resolver, target) }
+                    )
                 }
                 if (resumed && !locked(request.role) && current(request)) report(ok)
             } finally {

@@ -26,7 +26,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -44,19 +43,54 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.perch.cam.viewer.CameraClient
 import com.perch.cam.viewer.CameraEvent
 import com.perch.cam.viewer.CameraLink
-import com.perch.cam.viewer.CameraStore
 import com.perch.cam.viewer.ClipState
 import com.perch.cam.viewer.EventKind
 import com.perch.cam.viewer.LinkState
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val LEAD_IN_MS = 3_000L
+
+internal fun clipSignedOut(previous: Boolean, state: LinkState, refused: Boolean): Boolean = when {
+    refused || state == LinkState.SignedOut -> true
+    state is LinkState.Online -> false
+    else -> previous
+}
+
+// A replacement tunnel can have the same Online status. Only recheck the local address here.
+// The shared link owns discovery. Give it up to a minute before showing Retry.
+internal suspend fun awaitClipPlayback(
+    states: StateFlow<LinkState>, allowed: () -> Boolean, resolve: () -> CameraClient.Playback?
+): CameraClient.Playback? {
+    for (attempt in 0..60) {
+        currentCoroutineContext().ensureActive()
+        val state = states.value
+        if (state == LinkState.SignedOut || !allowed()) return null
+        if (state is LinkState.Online) resolve()?.let { return it }
+        if (attempt < 60) withTimeoutOrNull(1_000) { states.first { it != state } }
+    }
+    return null
+}
+
+internal fun clipUnavailableMessage(state: ClipState, paired: Boolean, family: Boolean): String = when {
+    !paired -> "This camera pairing is no longer available."
+    state == ClipState.RECORDING -> "The camera is still recording this clip.\nIt plays here when it is finished."
+    state == ClipState.DRIVE_ONLY -> "This clip is no longer on the camera phone.\nIt is saved in Google Drive."
+    state == ClipState.DELETED -> "This clip was deleted to make space."
+    family -> "No clip is available on the camera phone."
+    else -> "There is no clip for this event."
+}
 
 /** Step through the day or the current recordings page in the supplied order. */
 @Suppress("UNUSED_PARAMETER") // Keep appScope for existing callers. ViewerSession owns downloads.
@@ -79,16 +113,24 @@ fun ClipScreen(
             Note("No clip available.", Modifier.padding(16.dp))
             return@Screen
         }
-        val link = links.firstOrNull { it.id == listed.cameraId }
-        // CameraLink survives re-pairing. Observe the store even when the event list stays unchanged.
-        val cameras by remember(context) { CameraStore.get(context).cameras }.collectAsState()
-        val family = remember(link, cameras) { link?.client?.isFamily != false }
-        var current by remember(listed.key, listed.clipId) { mutableStateOf(listed) }
+        val link = links.firstOrNull { it.id == listed.cameraId && it.current != null }
+        val family = link?.client?.isFamily != false
+        var current by remember(link, listed.key, listed.clipId) { mutableStateOf(listed) }
         val event = current.forViewer(family)
 
+        // Only the shared link polls for recovery after a refusal. A network outage cannot clear it.
+        var signedOut by remember(link) {
+            mutableStateOf(link != null && clipSignedOut(false, link.state.value, link.client.playbackRefused))
+        }
+        WhileVisible(link) {
+            if (link != null) link.state.collect { state ->
+                signedOut = clipSignedOut(signedOut, state, link.client.playbackRefused)
+            }
+        }
+
         // Asks again while the camera is still writing this clip.
-        WhileVisible(listed.key, listed.clipId, link, family) {
-            while (link != null && current.clipState == ClipState.RECORDING) {
+        WhileVisible(listed.key, listed.clipId, link, family, signedOut) {
+            while (!signedOut && link != null && current.clipState == ClipState.RECORDING) {
                 delay(3_000)
                 try {
                     link.client.events(current.timestamp, current.timestamp + 1).firstOrNull { it.id == current.id }?.let { current = it }
@@ -108,31 +150,28 @@ fun ClipScreen(
         val older = index < playable.lastIndex
         val newer = index > 0
         val clipId = event.clipId
-        if (event.clipState == ClipState.READY && link != null && clipId != null) {
-            key(link.id, clipId, event.id) {
+        if (!signedOut && event.clipState == ClipState.READY && link != null && clipId != null) {
+            key(link, clipId, event.id) {
                 Player(link, clipId, if (library) 0 else (event.timestamp - event.clipStart - LEAD_IN_MS).coerceAtLeast(0).toInt(), Modifier.weight(1f), older, newer, move)
             }
         } else {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
-                    when (event.clipState) {
-                        ClipState.RECORDING -> "The camera is still recording this clip.\nIt plays here when it is finished."
-                        ClipState.DRIVE_ONLY -> "This clip is no longer on the camera phone.\nIt is saved in Google Drive."
-                        ClipState.DELETED -> "This clip was deleted to make space."
-                        else -> if (family) "No clip is available on the camera phone." else "There is no clip for this event."
-                    },
+                    if (signedOut) "Signed out of this camera. Scan the camera code again."
+                    else clipUnavailableMessage(event.clipState, link != null, family),
                     Modifier.padding(24.dp), textAlign = TextAlign.Center, color = palette.muted, fontSize = 16.sp, lineHeight = 23.sp
                 )
             }
             Steps(older, newer, move) {}
         }
+        if (signedOut) return@Screen
 
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                if (event.clipBackedUp && event.driveFileId != null) "Saved to Drive" else if (event.clipState == ClipState.READY) "On the camera phone" else "",
+                if (event.clipBackedUp && event.driveFileId != null) "Saved to Drive" else if (link != null && event.clipState == ClipState.READY) "On the camera phone" else "",
                 Modifier.weight(1f), color = palette.muted, fontSize = 15.sp
             )
             if (event.kind == EventKind.MESSAGE && link != null && !family) {
@@ -202,14 +241,13 @@ private fun Player(
     }
 
     WhileVisible(video) {
-        // Resolve again for each new view. Finding the first address must not restart this effect.
-        var url = link.client.url(path)
-        while (url == null) {
-            runCatching { link.client.status() }
-            url = link.client.url(path)
-            if (url == null) delay(2_000)
+        fun allowed() = link.current != null && !link.client.playbackRefused
+        val playback = awaitClipPlayback(link.state, ::allowed) { link.client.playback(clipId) }
+        if (playback == null) {
+            if (allowed() && link.state.value != LinkState.SignedOut) failed = true
+            return@WhileVisible
         }
-        address = url
+        address = playback.url
         video.setOnPreparedListener { p ->
             length = p.duration
             // An event near the end of a short clip still shows something.
@@ -218,9 +256,15 @@ private fun Player(
         }
         video.setOnCompletionListener { position = length; playWhenReady = false }
         video.setOnErrorListener { _, _, _ -> failed = true; true }
-        video.setVideoURI(Uri.parse(url), mapOf("Authorization" to "Bearer ${link.client.token}"))
+        ensureActive()
+        if (!allowed() || link.state.value == LinkState.SignedOut) return@WhileVisible
+        if (link.state.value !is LinkState.Online) {
+            failed = true
+            return@WhileVisible
+        }
+        video.setVideoURI(Uri.parse(playback.url), playback.headers)
         try {
-            while (true) {
+            while (link.current != null) {
                 playing = video.isPlaying
                 if (playing && !dragging) position = video.currentPosition
                 delay(200)

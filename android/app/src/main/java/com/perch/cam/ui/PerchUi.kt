@@ -31,6 +31,7 @@ import com.perch.cam.data.PhoneRole
 import com.perch.cam.data.ViewerMode
 import com.perch.cam.util.PermissionHelper
 import com.perch.cam.receiver.ResumeNotifier
+import com.perch.cam.viewer.AlertAccess
 import com.perch.cam.viewer.AlertStart
 import com.perch.cam.viewer.ViewerAlertService
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -55,7 +56,7 @@ internal sealed interface Page {
     data class CameraSettings(val id: String) : Page
     data class Messages(val id: String) : Page
     data class Live(val id: String) : Page
-    data class Clip(val events: List<CameraEvent>, val event: CameraEvent) : Page
+    data class Clip(val events: List<CameraEvent>, val event: CameraEvent, val access: Set<AlertAccess> = emptySet()) : Page
 }
 
 // Save destinations only. The viewer must unlock before the Drive page can read the account.
@@ -164,10 +165,10 @@ fun PerchUi(
     }
     val snapshot by store.snapshots.collectAsState()
     val cameras = snapshot.cameras
-    // CameraLinks reuses links for address and name updates, but replaces them on re-pairing.
-    val links = remember(cameras, viewer.order) {
-        val byId = CameraLinks.get(context).forCameras(cameras).associateBy { it.id }
-        cameraOrder(viewer.order, cameras.map { it.id }).map { byId.getValue(it) }
+    // The camera list can look identical after a rapid replacement or removal and re-add.
+    val links = remember(snapshot, viewer.order) {
+        val byId = CameraLinks.get(context).forCameras().associateBy { it.id }
+        cameraOrder(viewer.order, byId.keys.toList()).map { byId.getValue(it) }
     }
     val back: () -> Unit = { pages.removeLastOrNull() }
     BackHandler(pages.isNotEmpty()) { back() }
@@ -282,7 +283,7 @@ fun PerchUi(
                         it, onMessages = { pages.add(Page.Messages(page.id)) },
                         onRecordings = { pages.add(Page.Recordings(page.id)) },
                         onRemove = {
-                            when (store.remove(page.id)) {
+                            when (store.remove(it.access)) {
                                 CameraStore.Removal.BLOCKED -> viewer.warnAboutCameraList()
                                 CameraStore.Removal.REMOVED -> back()
                                 CameraStore.Removal.ALERTS_PENDING -> viewer.warnRemovalBlocked()
@@ -296,7 +297,11 @@ fun PerchUi(
                 ?: LaunchedEffect(page) { back() }
             is Page.Messages -> links.firstOrNull { it.id == page.id }?.let { MessagesScreen(it, back) } ?: LaunchedEffect(page) { back() }
             is Page.Live -> links.firstOrNull { it.id == page.id }?.let { LiveScreen(it, { pages.add(Page.CameraSettings(page.id)) }, back) } ?: LaunchedEffect(page) { back() }
-            is Page.Clip -> ClipScreen(links, page.events, page.event, appScope, back)
+            is Page.Clip -> {
+                // An old event must never start playback through a replacement link with the same ID.
+                val original = links.filter { it.access != null && it.access in page.access }
+                ClipScreen(original, page.events, page.event, appScope, back)
+            }
             else -> if (links.isEmpty()) NoCameras(
                 onAdd = { pages.add(Page.AddCamera) },
                 onDrive = if (currentSettings.googleDriveConnected) ({ pages.add(Page.LocalDrive) }) else null
@@ -333,7 +338,7 @@ private fun ViewerHome(
             ViewerMode.DAY -> DayView(
                 links, live = true, onLive = { open(Page.Live(it.id)) },
                 dayRequest = dayRequest, onDayOpened = onDayOpened
-            ) { all, e -> open(Page.Clip(all, e)) }
+            ) { all, e -> open(Page.Clip(all, e, links.mapNotNull { it.access }.toSet())) }
         }
         if (!full.active) ModeBar(s.viewerMode, { m -> prefs.updateSettings { it.copy(viewerMode = m) } }, { open(Page.Settings) })
     }

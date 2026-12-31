@@ -98,15 +98,18 @@ fun LiveView(
     Box(modifier.clipToBounds().background(around), contentAlignment = Alignment.Center) {
         // Without cropping, this box is exactly as large as the picture, and so is what lies over it.
         Box(if (fill) Modifier.fillMaxSize() else Modifier) {
-          AndroidView(
-            factory = { renderer },
-            update = {
-                it.setScalingType(
-                    if (fill) RendererCommon.ScalingType.SCALE_ASPECT_FILL else RendererCommon.ScalingType.SCALE_ASPECT_FIT
-                )
-            },
-            modifier = if (fill) Modifier.fillMaxSize() else Modifier
-          )
+          // AndroidView keeps its factory result until its key changes.
+          key(renderer) {
+              AndroidView(
+                  factory = { renderer },
+                  update = {
+                      it.setScalingType(
+                          if (fill) RendererCommon.ScalingType.SCALE_ASPECT_FILL else RendererCommon.ScalingType.SCALE_ASPECT_FIT
+                      )
+                  },
+                  modifier = if (fill) Modifier.fillMaxSize() else Modifier
+              )
+          }
           if (online && problem == null) overlay()
         }
         val message = when (state) {

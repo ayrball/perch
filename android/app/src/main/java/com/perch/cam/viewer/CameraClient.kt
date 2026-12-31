@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
@@ -23,6 +24,8 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
+import okhttp3.ConnectionPool
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -34,11 +37,16 @@ import org.webrtc.PeerConnection
 import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.Proxy
 import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
+
+internal typealias CleanupNetwork = () -> Pair<SocketFactory, Dns>?
 
 /** The camera answered, but not with success. */
 class CameraHttpException(val status: Int) : IOException(cameraStatusMessage(status))
@@ -128,11 +136,15 @@ internal fun viewerErrorMessage(error: Exception): String = when (error) {
  * one that answers as the right camera is used until it stops working. When none does, [away] finds
  * it from another network.
  */
-class CameraClient(
+class CameraClient internal constructor(
     private val connectTimeoutMs: Int = 3_000,
     private val away: AwayRoute? = null,
-    private val camera: () -> PairedCamera
+    private val cleanupNetwork: CleanupNetwork = { null },
+    camera: () -> PairedCamera?
 ) {
+    // Links resolve to null as soon as their pairing expires, even before the UI catches up.
+    private val resolve = camera
+    private fun camera() = resolve() ?: throw CancellationException("Camera pairing changed")
 
     private class Refusal(val token: String, val untilNs: Long)
 
@@ -146,8 +158,9 @@ class CameraClient(
      */
     private val refusals = ConcurrentHashMap<String, Refusal>()
 
-    val token: String get() = camera().token
-    internal val isFamily: Boolean get() = FamilyCode.selector(token).isNotEmpty()
+    // Synchronous UI reads deny owner privileges during disposal. Requests require camera().
+    internal val token: String? get() = resolve()?.token
+    internal val isFamily: Boolean get() = token?.let { FamilyCode.selector(it).isNotEmpty() } ?: true
 
     /** Rediscover the camera on the new network without forgetting refused codes. */
     private var alertGeneration: Long? = null
@@ -186,7 +199,31 @@ class CameraClient(
     private fun metadataClient(host: String) = if (host == AWAY) awayMetadata else localMetadata
 
     /** Null until an address has answered. */
-    fun url(path: String): String? = host?.let { runCatching { address(it, path) }.getOrNull() }
+    fun url(path: String): String? {
+        val target = host ?: return null
+        return runCatching {
+            val url = address(target, path)
+            camera()
+            url
+        }.getOrNull()
+    }
+
+    internal class Playback(val url: String, val headers: Map<String, String>)
+
+    internal val playbackRefused: Boolean
+        get() {
+            val target = host ?: return false
+            return refused(target, token ?: return false)
+        }
+
+    /** Resolve both parts together. A tunnel lookup can overlap a pairing change. */
+    internal fun playback(clipId: Long): Playback? {
+        val target = host ?: return null
+        return runCatching {
+            val url = address(target, "/api/clips/$clipId/video")
+            Playback(url, mapOf("Authorization" to authorization(target)))
+        }.getOrNull()
+    }
 
     private fun address(host: String, path: String): String {
         if (host != AWAY) return "http://$host:${camera().port}$path"
@@ -195,11 +232,15 @@ class CameraClient(
     }
 
     /** Null while the camera is on this network; otherwise what live video needs to get across. */
-    fun awayServers(): List<PeerConnection.IceServer>? = if (host == AWAY) away?.iceServers(camera()).orEmpty() else null
+    fun awayServers(): List<PeerConnection.IceServer>? {
+        if (host != AWAY) return null
+        val current = resolve() ?: return null
+        return away?.iceServers(current).orEmpty()
+    }
 
     private class StatusResponse(val status: CameraStatus, val timestamp: Long?)
 
-    suspend fun status(): CameraStatus = statusResponse().status
+    suspend fun status(): CameraStatus = statusResponse().status.also { camera() }
 
     private suspend fun statusResponse(): StatusResponse {
         host?.let { current ->
@@ -223,8 +264,9 @@ class CameraClient(
     }
 
     private suspend fun findHost(): StatusResponse = coroutineScope {
-        val service = camera().service
-        val hosts = camera().hosts + listOfNotNull(AWAY.takeIf { away != null && service != null })
+        val initial = camera()
+        val service = initial.service
+        val hosts = initial.hosts + listOfNotNull(AWAY.takeIf { away != null && service != null })
         val results = Channel<Pair<String, Result<StatusResponse>>>(hosts.size)
         hosts.forEach { h ->
             async {
@@ -233,11 +275,15 @@ class CameraClient(
                         // At home the direct way answers first, and nothing leaves the house.
                         if (hosts.size > 1) delay(HOME_FIRST_MS)
                         away!!.connect(camera())
-                    } else if (service != null) prove(h)
+                    } else if (service != null || h != "127.0.0.1") {
+                        // Saved addresses can outlive the service. Only literal loopback stays on this phone.
+                        prove(h)
+                    }
                     Result.success(statusFrom(h))
-                } catch (e: CancellationException) {
-                    throw e
                 } catch (e: Exception) {
+                    // A stale provider can throw cancellation in an otherwise active child.
+                    // Report that result too, or the parent will wait for it forever.
+                    ensureActive()
                     Result.failure(e)
                 }
                 results.send(h to r)
@@ -246,6 +292,7 @@ class CameraClient(
         var problem: Throwable? = null
         repeat(hosts.size) {
             val (h, result) = results.receive()
+            camera()
             result.onSuccess { status ->
                 host = h
                 coroutineContext.cancelChildren()
@@ -260,20 +307,33 @@ class CameraClient(
      * So the camera shows that it knows the code before it is sent there.
      */
     private suspend fun prove(host: String) = withContext(Dispatchers.IO) {
+        val expected = camera()
         val challenge = AwayKeys.newChallenge()
-        val path = "/api/hello?challenge=$challenge${FamilyCode.selector(token)}"
+        val path = helloPath(expected, challenge)
         val request = getBuilder(host, path).build()
         val answer = executeCancellable(metadataClient(host), request) { result ->
             if (result.code == 200) result.body?.let { readMetadataResponse(it, path) }.orEmpty() else ""
         }
-        val m = MiniJson.parseObject(answer)
-        val proof = m?.get("proof") as? String
-        // Another camera of the same owner can have this address now.
-        if (proof == null || m["cameraId"] != camera().id) throw IOException("Not this camera")
-        if (!AwayKeys(token).isProof(proof, challenge)) throw CameraHttpException(401)
+        verifyHello(expected, challenge, answer)
     }
 
-    private suspend fun currentHost(): String = host?.takeIf { it != AWAY || away?.port(camera()) != null } ?: run { status(); host ?: throw IOException("Camera not reachable") }
+    private fun helloPath(expected: PairedCamera, challenge: String) =
+        "/api/hello?challenge=$challenge${FamilyCode.selector(expected.token)}"
+
+    private fun verifyHello(expected: PairedCamera, challenge: String, answer: String) {
+        val m = MiniJson.parseObjectStrict(answer)
+        val proof = m?.get("proof") as? String
+        // Another camera of the same owner can have this address now.
+        if (proof == null || m["cameraId"] != expected.id) throw IOException("Not this camera")
+        if (!AwayKeys(expected.token).isProof(proof, challenge)) throw CameraHttpException(401)
+    }
+
+    private suspend fun currentHost(): String {
+        val current = camera()
+        host?.takeIf { it != AWAY || away?.port(current) != null }?.let { return it }
+        status()
+        return host ?: throw IOException("Camera not reachable")
+    }
 
     suspend fun recordings(before: Long? = null): RecordingPage {
         require(before == null || before > 0)
@@ -440,22 +500,95 @@ class CameraClient(
     suspend fun focusAt(x: Float, y: Float) = action("/api/camera", """{"focus":{"x":$x,"y":$y}}""")
     private suspend fun action(path: String, body: String) { request(currentHost(), "POST", path, body) }
 
-    /** Sends a WebRTC offer; returns the answer and the path that ends the session. */
-    suspend fun openLive(offer: String, fromAway: Boolean = false): Pair<String, String?> = withContext(Dispatchers.IO) {
-        val conn = open(currentHost(), "POST", "/api/whep")
+    // Only the exact session we opened can be closed after retirement. Never rediscover a host
+    // or look up credentials for cleanup. Keep the authorization out of generated toString().
+    class LiveSession internal constructor(
+        internal val endpoint: URL, internal val camera: PairedCamera, internal val viaTunnel: Boolean
+    )
+
+    suspend fun openLive(offer: String, fromAway: Boolean = false): Pair<String, LiveSession?> {
+        var session: LiveSession? = null
         try {
-            conn.setRequestProperty("Content-Type", "application/sdp")
-            if (fromAway) conn.setRequestProperty("X-Perch-Away", "1")
-            conn.doOutput = true
-            conn.outputStream.use { it.write(offer.toByteArray()) }
-            val answer = read(conn)
-            answer to conn.getHeaderField("Location")?.takeIf { it.startsWith("/api/whep/") }
-        } finally {
-            conn.disconnect()
+            val answer = withContext(Dispatchers.IO) {
+                val target = currentHost()
+                val expected = camera()
+                val auth = authorization(target, expected.token)
+                val conn = open(target, "POST", "/api/whep", auth)
+                try {
+                    conn.setRequestProperty("Content-Type", "application/sdp")
+                    if (fromAway) conn.setRequestProperty("X-Perch-Away", "1")
+                    conn.doOutput = true
+                    conn.outputStream.use { it.write(offer.toByteArray()) }
+                    failOnError(conn.responseCode, target)
+                    conn.getHeaderField("Location")?.takeIf(LIVE_PATH::matches)?.let { path ->
+                        session = LiveSession(URL(conn.url, path), expected, target == AWAY)
+                    }
+                    conn.inputStream.bufferedReader().use { it.readText() }
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            camera()
+            return answer to session
+        } catch (e: Throwable) {
+            // Cancellation on the way back from IO can discard the answer before the caller owns it.
+            session?.let { withContext(NonCancellable) { runCatching { closeLive(it) } } }
+            throw e
         }
     }
 
-    suspend fun closeLive(path: String) { request(currentHost(), "DELETE", path) }
+    internal suspend fun closeLive(session: LiveSession): Unit = withContext(Dispatchers.IO) {
+        val endpoint = session.endpoint
+        val expected = session.camera
+        val direct = !session.viaTunnel && endpoint.host != "127.0.0.1" && !endpoint.host.equals("localhost", true)
+        val builder = streams.newBuilder().proxy(Proxy.NO_PROXY)
+        if (direct) {
+            // Two Wi-Fi networks can have identical IPs. Bind both connections and DNS to one network.
+            val (sockets, dns) = runCatching { cleanupNetwork() }.getOrNull() ?: return@withContext
+            builder.socketFactory(sockets).dns(dns).connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+        }
+        // The server closes the hello socket. Refuse a changed peer on the next connection.
+        var provedRoute: Pair<InetAddress, InetAddress>? = null
+        val cleanup = builder
+            .callTimeout(1, TimeUnit.SECONDS).connectTimeout(1, TimeUnit.SECONDS).readTimeout(1, TimeUnit.SECONDS)
+            .addNetworkInterceptor { chain ->
+                val request = chain.request()
+                val socket = chain.connection()?.socket() ?: throw IOException("No camera connection")
+                if (direct) {
+                    val route = socket.localAddress to socket.inetAddress
+                    if (request.method == "GET") provedRoute = route
+                    else {
+                        if (route != provedRoute) throw IOException("Camera route changed")
+                        provedRoute = null
+                    }
+                } else if (!socket.inetAddress.isLoopbackAddress) throw IOException("Expected loopback")
+                chain.proceed(request)
+            }.build()
+        try {
+            if (session.viaTunnel) {
+                // A closed tunnel's loopback port may have been reused.
+                if (away?.port(expected) != endpoint.port) return@withContext
+            } else if (direct) {
+                // Even a home-only address may now belong to a different device.
+                val challenge = AwayKeys.newChallenge()
+                val path = helloPath(expected, challenge)
+                val hello = Request.Builder().url(URL(endpoint, path)).build()
+                cleanup.newCall(hello).execute().use { response ->
+                    if (response.code != 200) return@withContext
+                    val body = response.body ?: return@withContext
+                    verifyHello(expected, challenge, readMetadataResponse(body, path))
+                }
+            }
+            ensureActive()
+            val delete = Request.Builder().url(endpoint).delete()
+                .header("Authorization", "Bearer ${expected.token}").build()
+            cleanup.newCall(delete).execute().close()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best effort only. Never retry cleanup through a new pairing or address.
+        }
+    }
 
     suspend fun snapshot(eventId: Long): ByteArray =
         readGet(currentHost(), "/api/events/$eventId/snapshot", ::readSnapshotResponse)
@@ -470,6 +603,7 @@ class CameraClient(
                     ensureActive()
                     val bitmap = SnapshotDecoder.decode(jpeg, maxEdge)
                     ensureActive()
+                    camera()
                     bitmap
                 }
             }
@@ -483,21 +617,25 @@ class CameraClient(
         readGet(currentHost(), "/api/messages/$id/audio", ::readVoiceResponse)
 
     suspend fun downloadClip(clipId: Long, out: OutputStream) = withContext(Dispatchers.IO) {
-        val conn = open(currentHost(), "GET", "/api/clips/$clipId/video")
+        val target = currentHost()
+        val conn = open(target, "GET", "/api/clips/$clipId/video")
         try {
-            failOnError(conn)
+            failOnError(conn.responseCode, target)
             val expected = conn.contentLengthLong
             var copied = 0L
             conn.inputStream.use { input ->
                 val buffer = ByteArray(64 * 1024)
                 while (true) {
                     ensureActive()
+                    camera()
                     val n = input.read(buffer)
                     if (n < 0) break
+                    camera()
                     out.write(buffer, 0, n)
                     copied += n
                 }
             }
+            camera()
             if (expected in 0..Long.MAX_VALUE && copied != expected) throw IOException("The download stopped early")
         } finally {
             conn.disconnect()
@@ -539,9 +677,11 @@ class CameraClient(
             try { awaitCancellation() } finally { call.cancel() }
         }
         try {
+            camera()
             call.execute().use { result ->
                 ensureActive()
-                read(result)
+                camera()
+                read(result).also { camera() }
             }
         } catch (e: IOException) {
             ensureActive() // call.cancel() can surface as a socket error.
@@ -560,38 +700,36 @@ class CameraClient(
                     conn.doOutput = true
                     conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 }
-                read(conn)
+                failOnError(conn.responseCode, host)
+                conn.inputStream.bufferedReader().use { it.readText() }.also { camera() }
             } finally {
                 conn.disconnect()
             }
         }
 
-    private fun authorization(host: String): String {
-        val token = token
-        refusals[host]?.let { r ->
-            if (r.token == token && System.nanoTime() - r.untilNs < 0) throw CameraHttpException(401)
-        }
+    private fun refused(host: String, token: String) =
+        refusals[host]?.let { it.token == token && System.nanoTime() - it.untilNs < 0 } == true
+
+    private fun authorization(host: String, token: String = camera().token): String {
+        if (refused(host, token)) throw CameraHttpException(401)
         return "Bearer $token"
     }
 
-    private fun open(host: String, method: String, path: String): HttpURLConnection {
-        val auth = authorization(host)
-        return connection(host, method, path).apply { setRequestProperty("Authorization", auth) }
+    private fun open(host: String, method: String, path: String, auth: String = authorization(host)): HttpURLConnection {
+        val url = URL(address(host, path))
+        camera()
+        return connection(url, method, if (host == AWAY) AWAY_READ_TIMEOUT_MS else READ_TIMEOUT_MS)
+            .apply { setRequestProperty("Authorization", auth) }
     }
 
-    private fun connection(host: String, method: String, path: String) =
-        (URL(address(host, path)).openConnection() as HttpURLConnection).apply {
+    private fun connection(url: URL, method: String, timeout: Int) =
+        (url.openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = connectTimeoutMs
-            readTimeout = if (host == AWAY) AWAY_READ_TIMEOUT_MS else READ_TIMEOUT_MS
+            readTimeout = timeout
             instanceFollowRedirects = false // a redirect must never carry the token elsewhere
             useCaches = false
         }
-
-    private fun read(conn: HttpURLConnection): String {
-        failOnError(conn)
-        return conn.inputStream.bufferedReader().use { it.readText() }
-    }
 
     // Check the status before reading any payload. Error bodies are untrusted and can be unbounded.
     internal fun failOnError(conn: HttpURLConnection) = failOnError(conn.responseCode, conn.url.host)
@@ -603,8 +741,9 @@ class CameraClient(
             refusals.remove(host)
             return
         }
-        val refused = status == 401 || (status == 429 && refusals[host]?.token == token)
-        if (refused) {
+        if (status == 401 || status == 429) {
+            val token = camera().token
+            if (status == 429 && refusals[host]?.token != token) throw CameraHttpException(status)
             refusals[host] = Refusal(token, System.nanoTime() + REFUSED_WAIT_NS)
             throw CameraHttpException(401)
         }
@@ -614,6 +753,7 @@ class CameraClient(
     private companion object {
         /** Stands for the tunnel in place of an address; no address looks like this. */
         const val AWAY = "(away)"
+        val LIVE_PATH = Regex("/api/whep/[A-Za-z0-9_-]+")
         const val HOME_FIRST_MS = 1_200L
         const val READ_TIMEOUT_MS = 8_000
         const val AWAY_READ_TIMEOUT_MS = 15_000

@@ -52,6 +52,8 @@ internal class CameraSnapshot(
         if (!alerts.complete) return null
         val next = change(cameras)
         if (next == cameras) return this
+        // PairingCode cannot read back a camera without any route. Keep the last valid list.
+        if (next.any { it.hosts.isEmpty() && it.service == null }) return null
         persist(MiniJson.stringify(mapOf("cameras" to next.map { it.toMap() })))
         return CameraSnapshot(next, AlertCameraIds(next.map { it.id }), this)
     }
@@ -104,10 +106,21 @@ internal class CameraListState(initial: CameraSnapshot) {
             true
         }
 
+    // A delayed status can outlive a removal or two code changes. Check identity inside the edit lock.
+    fun refresh(expected: AlertAccess, status: CameraStatus, persist: (String) -> Unit) {
+        synchronized(ViewerAlertPrivacy) {
+            val camera = current.value.resolve(expected) ?: return
+            if (status.cameraId != camera.id) return
+            // Empty reported hosts keep saved addresses. A service-only pairing needs a new address first.
+            if (status.service == null && status.hosts.isEmpty() && camera.hosts.isEmpty()) return
+            edit(refreshPairing(camera.id, camera.token, status.name.ifBlank { camera.name }, status.hosts, status.service), persist)
+        }
+    }
+
     fun add(camera: PairedCamera, cancel: (String, Int) -> Unit, persist: (String) -> Unit): CameraStore.Addition =
         synchronized(ViewerAlertPrivacy) {
             val before = current.value
-            if (!before.alerts.complete) return CameraStore.Addition.BLOCKED
+            if (!before.alerts.complete || (camera.hosts.isEmpty() && camera.service == null)) return CameraStore.Addition.BLOCKED
             val replacing = before.cameras.any { it.id == camera.id && it.token != camera.token }
             if (replacing && !ViewerAlertPrivacy.clearCamera(camera.id, cancel)) {
                 return CameraStore.Addition.ALERTS_PENDING
@@ -166,17 +179,17 @@ class CameraStore private constructor(context: Context, private val cipher: Secr
 
     enum class Removal { BLOCKED, REMOVED, ALERTS_PENDING }
 
-    fun remove(id: String): Removal {
-        if (!alertIds.complete) return Removal.BLOCKED
-        return ViewerAlertPrivacy.removeCamera(app, id) {
-            edit { list -> list.filterNot { it.id == id } }
+    internal fun remove(expected: AlertAccess?): Removal = synchronized(ViewerAlertPrivacy) {
+        // A confirmation from the previous screen must not remove the replacement or clear its alerts.
+        val snapshot = snapshots.value
+        if (!snapshot.alerts.complete || expected == null || snapshot.resolve(expected) == null) return Removal.BLOCKED
+        ViewerAlertPrivacy.removeCamera(app, expected.id) {
+            edit { list -> list.filterNot { it.id == expected.id } }
         }
     }
 
     /** Keeps up with a camera whose address or name changed. */
-    fun refresh(id: String, expectedToken: String, name: String, hosts: List<String>, service: String?) {
-        edit(refreshPairing(id, expectedToken, name, hosts, service))
-    }
+    internal fun refresh(expected: AlertAccess, status: CameraStatus) = state.refresh(expected, status, ::persist)
 
     private fun edit(change: (List<PairedCamera>) -> List<PairedCamera>): Boolean =
         state.edit(change, ::persist)

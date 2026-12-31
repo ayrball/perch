@@ -805,3 +805,12 @@ The new JVM tests cover changed access, rapid reversals, stale alert delivery, r
 Android lint reported 0 errors, 79 warnings and 6 hints.
 The emulator ran debug builds. The ARM APK passed signature, alignment, test exclusion and asset checks.
 No physical phone or live account tests. Web and connection service code did not change.
+
+### Beta 68 viewer access and clip recovery
+
+794 JVM tests, 168 Android 15 PerchTest tests and 3 isolated UI tests passed.
+New tests cover pairing replacement, saved address checks, live session cleanup and interrupted downloads.
+Playback tests include an address that returns while camera status stays unchanged.
+Lint reported 0 errors, 79 warnings and 6 hints. PerchTest ran debug builds.
+The ARM APK passed signature, alignment, test exclusion and asset checks.
+No physical network switch, real camera or live service tests. Web and service code did not change.

@@ -140,7 +140,7 @@ fun RemoteSettingsScreen(
     val scope = rememberCoroutineScope()
     var settings by remember(link) { mutableStateOf<RemoteSettings?>(null) }
     var problem by remember(link) { mutableStateOf<String?>(null) }
-    var askRemove by remember { mutableStateOf(false) }
+    var askRemove by remember(link) { mutableStateOf(false) }
     val messages = remember(link) { SettingsMessages { link.client.messages() } }
 
     val status = (state as? LinkState.Online)?.status
