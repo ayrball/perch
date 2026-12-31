@@ -161,7 +161,12 @@ Within each group the latest start wins, then the highest clip ID.
 If a newer file is still recording, events from its start through the camera's current time show `recording`.
 Unmatched events show `recording` for up to 20 seconds while indexing finishes. Unmatched events ahead of the camera clock and system events show `none`.
 
-The event happens `timestamp - clipStart` ms into the clip. The other clip fields are `null` when there is no clip.
+The camera uses the same matching rules for owners and family viewers, including `PRIVATE_LOCAL` clips.
+If a private clip wins, family viewers keep the event with `clipState: "none"` and `clipBackedUp: false`.
+The camera sets `clipId`, `clipStart`, `clipSeconds`, `clipBytes` and `driveFileId` to `null`.
+It never substitutes an overlapping clip, a clip within the extra second or the indexing state `recording`.
+
+For a matched clip, the event occurs `timestamp - clipStart` ms after the clip starts.
 
 ### `GET /api/events/stream`
 Stays open and sends each new event at once, as server-sent events: a line `data: <event object>` and an empty line. The clip fields are not included. A line with only `:` comes about every 50 seconds as a sign of life. A browser's `EventSource` cannot send the token, so read it with `fetch`. At most 8 are open; a new one closes the oldest.
@@ -196,7 +201,7 @@ Each item in `items` includes `clipId`, `clipStart`, `clipSeconds`, `clipBytes`,
 Only the owner's catalog can include `privateLocal: true` for a recovered motion clip with no confirmed save decision.
 These entries require `recovered: true`, `clipState: "ready"`, `clipBackedUp: false` and `driveFileId: null`.
 Older cameras omit the flag. An absent flag means the viewer has no special label for this clip.
-Family codes cannot list these clips, match them to events or retrieve the files.
+Family codes cannot list private clips, see their details in events or retrieve the files.
 The catalog omits file paths and names. A local copy can expire between listing and playback.
 
 ### `GET /api/clips/{id}/video`
@@ -323,5 +328,5 @@ A family viewer can read reduced status and open video-only live sessions.
 It can close only its own live sessions. Clip access also permits event lists, streams, snapshots and recorded videos.
 Videos can contain audio. Family codes do not permit controls, calls or separate voice messages.
 For family codes, event rows always return `driveFileId: null` and `clipBackedUp: false`.
-When the camera no longer has a local copy, it sends `clipState: "none"` without clip metadata.
+For private clips and clips without a local copy, the camera sends `clipState: "none"` without clip metadata.
 The owner still receives the original state and backup fields.

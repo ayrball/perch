@@ -380,8 +380,8 @@ class ControlApi(
         suspend fun window(start: Long, end: Long): ClipMatcher? {
             val clips = backend.clips(start, end + 1)
             if (start != end && clips.size >= CLIP_RANGE_LIMIT) return null
-            val visible = if (family) clips.filter { it.visibleToFamily() } else clips
-            return ClipMatcher(visible, current, now)
+            // Hiding private clips before matching can link the event to older shared footage.
+            return ClipMatcher(clips, current, now)
         }
         val ordered = events.sortedBy { it.timestamp }
         val matches = mutableMapOf<AlertEvent, ClipMatcher.Match>()

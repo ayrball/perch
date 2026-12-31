@@ -3,6 +3,7 @@ package com.perch.cam.control
 import com.perch.cam.data.AlertEvent
 import com.perch.cam.data.AlertType
 import com.perch.cam.data.RecordingItem
+import com.perch.cam.data.UploadStatus
 
 /** Finds the saved clip that shows an event. An event is listed before its clip is finished. */
 class ClipMatcher(
@@ -12,9 +13,11 @@ class ClipMatcher(
 ) {
     /** [state]: `ready`, `recording`, `drive_only`, `deleted` or `none`. */
     data class Match(val state: String, val clip: RecordingItem? = null) {
-        fun forFamily(): Match = when (state) {
-            "drive_only", "deleted" -> Match("none")
-            else -> if (clip?.driveFileId == null) this else copy(clip = clip.copy(driveFileId = null))
+        fun forFamily(): Match = when {
+            clip?.uploadStatus == UploadStatus.PRIVATE_LOCAL -> Match("none")
+            state == "drive_only" || state == "deleted" -> Match("none")
+            clip?.driveFileId != null -> copy(clip = clip.copy(driveFileId = null))
+            else -> this
         }
 
         fun toJsonMap(): Map<String, Any?> = mapOf(

@@ -1,8 +1,16 @@
-# Perch 2.0 beta 74
+# Perch 2.0 beta 75
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Family event playback
+
+Update the camera phone to 2.0.0-beta75 (79).
+Perch now selects the clip for an event before it checks family access.
+If the clip is private, family viewers see the event without a video link or clip details.
+Previously, Perch could link to older shared footage when clips overlapped or ended within one second of the event.
+Owners can still play the private clip. Family viewers can still play shared clips that match their events.
 
 ## Pausing recording
 

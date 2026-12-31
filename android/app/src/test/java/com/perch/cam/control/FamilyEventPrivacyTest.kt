@@ -55,12 +55,12 @@ class FamilyEventPrivacyTest {
     }
     private val api = ControlApi(backend, clock = { 510_000L }, guests = { listOf(family) }) { "owner" }
 
-    private suspend fun get(token: String, path: String) = api.handle(ControlApi.Request(
+    private suspend fun get(token: String, path: String, camera: ControlApi = api) = camera.handle(ControlApi.Request(
         "GET", path, headers = mapOf("authorization" to "Bearer $token")
     ))
 
-    private suspend fun body(token: String): String {
-        val response = get(token, "/api/events")
+    private suspend fun body(token: String, camera: ControlApi = api): String {
+        val response = get(token, "/api/events", camera)
         assertEquals(200, response.status)
         return response.body
     }
@@ -85,6 +85,55 @@ class FamilyEventPrivacyTest {
             row(4, "recording")
         )
         assertEquals(MiniJson.stringify(expected), body(family.token))
+    }
+
+    private suspend fun assertEventMatch(
+        at: Long,
+        clips: List<RecordingItem>,
+        ownerClip: RecordingItem,
+        familyClip: RecordingItem?
+    ) {
+        val event = events.first().copy(timestamp = at)
+        val source = FakeBackend().apply {
+            eventList = listOf(event)
+            clipList = clips
+        }
+        val camera = ControlApi(source, clock = { 440_000L }, guests = { listOf(family) }) { "owner" }
+        fun expected(clip: RecordingItem?): String {
+            val match = if (clip == null) ClipMatcher.Match("none") else ClipMatcher.Match("ready", clip)
+            return MiniJson.stringify(listOf(event.toJsonMap() + match.toJsonMap()))
+        }
+        assertEquals(expected(ownerClip), body("owner", camera))
+        assertEquals(expected(familyClip), body(family.token, camera))
+    }
+
+    @Test fun privateOverlapDoesNotExposeAnOlderSharedClip() = runBlocking {
+        val older = sharedClip.copy(startedAtTimestamp = 390_000)
+        assertEventMatch(405_000, listOf(older, privateClip), privateClip, null)
+    }
+
+    @Test fun privateMatchDoesNotFallBackToTheLastSecondOfASharedClip() = runBlocking {
+        val previous = sharedClip.copy(startedAtTimestamp = 370_000)
+        assertEventMatch(401_000, listOf(privateClip, previous), privateClip, null)
+    }
+
+    @Test fun privateTailWinsOverAnOlderTailButNotExactSharedCoverage() = runBlocking {
+        val older = sharedClip.copy(startedAtTimestamp = 399_500)
+        assertEventMatch(430_500, listOf(older, privateClip), privateClip, null)
+        val exact = older.copy(durationSeconds = 32)
+        assertEventMatch(430_500, listOf(privateClip, exact), exact, exact.copy(driveFileId = null))
+    }
+
+    @Test fun highestIdWinsEqualStartsBeforeFamilyRedaction() = runBlocking {
+        val lower = sharedClip.copy(startedAtTimestamp = privateClip.startedAt)
+        assertEventMatch(400_000, listOf(lower, privateClip), privateClip, null)
+        val higher = lower.copy(id = 5)
+        assertEventMatch(400_000, listOf(privateClip, higher), higher, higher.copy(driveFileId = null))
+    }
+
+    @Test fun recentPrivateClipDoesNotAppearAsRecording() = runBlocking {
+        // The event is still inside the 20-second indexing window.
+        assertEventMatch(429_000, listOf(privateClip), privateClip, null)
     }
 
     @Test fun onlyOwnerCanDownloadPrivateClipById() = runBlocking {
