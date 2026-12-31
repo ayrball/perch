@@ -46,10 +46,12 @@ internal class DriveConnector(context: Context) {
             consent = consent,
             error = error
         ) { accountName, info ->
-            preferences.updateSettings { it.copy(googleDriveConnected = true, googleDriveAccount = accountName) }
-            status.recordHealthy()
-            status.recordQuota(info.quota)
-            BackupNotifier.cancel(appContext)
+            status.sessions.replace {
+                preferences.updateSettings { it.copy(googleDriveConnected = true, googleDriveAccount = accountName) }
+                status.recordHealthy()
+                status.recordQuota(info.quota)
+                BackupNotifier.cancel(appContext)
+            }
             val scheduler = BackupScheduler(appContext)
             scheduler.schedulePeriodicBackup()
             scheduler.scheduleImmediateBackup()
@@ -57,10 +59,11 @@ internal class DriveConnector(context: Context) {
     }
 
     fun disconnect() = attempts.disconnect {
-        preferences.updateSettings { it.copy(googleDriveConnected = false, googleDriveAccount = "") }
+        status.sessions.replace {
+            preferences.updateSettings { it.copy(googleDriveConnected = false, googleDriveAccount = "") }
+            status.clear()
+            BackupNotifier.cancel(appContext)
+        }
         BackupScheduler(appContext).cancelAllBackups()
-        // Wait for any sign-in notification under the status lock before cancelling it.
-        status.clear()
-        BackupNotifier.cancel(appContext)
     }
 }

@@ -30,6 +30,7 @@ class BackupStatusStore internal constructor(private val prefs: SharedPreference
         context.applicationContext.getSharedPreferences("perch_backup_status", Context.MODE_PRIVATE)
     )
 
+    internal val sessions = DriveSessions(this)
     private val _status = MutableStateFlow(load())
     val status: StateFlow<BackupStatus> = _status.asStateFlow()
 

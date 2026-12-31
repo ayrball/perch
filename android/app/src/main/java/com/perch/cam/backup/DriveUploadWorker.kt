@@ -9,7 +9,6 @@ import androidx.work.WorkerParameters
 import com.perch.cam.PerchApp
 import com.perch.cam.camera.SegmentedRecorder
 import com.perch.cam.data.PerchPreferences
-import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.UploadStatus
 import com.perch.cam.storage.RetentionManager
 import kotlinx.coroutines.CancellationException
@@ -40,31 +39,30 @@ class DriveUploadWorker(
 
     private suspend fun upload(): Result {
         val prefs = PerchPreferences(applicationContext)
-        val settings = prefs.settingsFlow.value
-
-        val guard = BackupRunGuard(settings, { prefs.settingsFlow.value }, ::activeNetworkUnmetered)
+        val status = BackupStatusStore.get(applicationContext)
+        val guard = status.sessions.start({ prefs.settingsFlow.value }, ::activeNetworkUnmetered)
         val result = withBackupDatabaseRecovery(
             runAttemptCount, guard::current,
-            status = { BackupStatusStore.get(applicationContext) }
+            status = { status }
         ) {
-            uploadQueue(prefs, settings, guard::current, guard::canClaim)
+            uploadQueue(prefs, status, guard)
         }
         return guard.finish(result, runAttemptCount)
     }
 
     private suspend fun uploadQueue(
         prefs: PerchPreferences,
-        settings: PerchSettings,
-        current: () -> Boolean,
-        canClaim: () -> Boolean
+        status: BackupStatusStore,
+        guard: BackupRunGuard
     ): Result {
+        val settings = guard.start
+        val current = guard::current
         val recordingDao = PerchApp.instance.database.recordingDao()
         // A previous run may have drained every queued clip while this job waited for runLock.
         if (shouldSkipImmediateBackup(tags, runAttemptCount, recordingDao::countByStatus)) {
             return Result.success()
         }
 
-        val status = BackupStatusStore.get(applicationContext)
         if (!current()) return Result.success()
 
         // A kill mid-upload leaves rows in UPLOADING forever; nothing else is uploading now.
@@ -79,7 +77,7 @@ class DriveUploadWorker(
         Log.d(tag, "Found ${pending.size} pending recordings to upload")
 
         val cleanup = DriveCleanup(
-            settings.driveKeepDays, settings.driveMaxGb, current,
+            settings.driveKeepDays, settings.driveMaxGb, current, statusLock = status,
             fetchQuota = drive::fetchQuota,
             recordQuota = status::recordQuota,
             list = { drive.listClips(current = current) },
@@ -101,29 +99,26 @@ class DriveUploadWorker(
             val result = runUploadAttempt(
                 recordingDao, item,
                 // The row claim holds the storage lock. Check the network outside it in send.
-                current = canClaim,
+                current = guard::canClaim,
                 send = { cleanup.uploadWithQuotaRecovery(::send) },
                 acknowledge = { drive.acknowledge(file) }
             )
-            if (!current()) return Result.success()
+            val canContinue = canContinueAfterAttempt(result, guard, status, status::recordHealthy) {
+                BackupNotifier.cancel(applicationContext)
+            }
+            if (!canContinue) return Result.success()
             when (result) {
                 null -> continue
-                is DriveResult.Success -> {
-                    status.recordHealthy()
-                    if (!current()) return Result.success()
-                    BackupNotifier.cancel(applicationContext)
-                    if (!current()) return Result.success()
-                    retention.enforce()
-                }
+                is DriveResult.Success -> retention.enforce()
                 is DriveResult.AuthRequired -> return needsAuth()
                 is DriveResult.QuotaExceeded -> {
-                    status.recordDriveFull()
-                    if (!current()) return Result.success()
-                    BackupNotifier.notifyDriveFull(applicationContext)
+                    writeDriveStatus(current, status, status::recordDriveFull) {
+                        BackupNotifier.notifyDriveFull(applicationContext)
+                    }
                     return Result.success()
                 }
                 is DriveResult.Failed -> {
-                    status.recordError()
+                    if (!writeDriveStatus(current, status, status::recordError)) return Result.success()
                     uploadFailed = true
                 }
             }

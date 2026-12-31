@@ -757,3 +757,13 @@ the retry limit, cancellation, pending sign-in warnings, and changes to backup s
 The emulator ran the debug build. The ARM APK passed signature, alignment and asset checks.
 Tests simulated network changes. No real phone or Google Drive account was used.
 The web viewer and connection service did not change. Their tests did not run again.
+
+### Beta 63 Drive status after reconnection
+
+Twelve new JVM tests cover account changes, warning updates, interrupted uploads and network checks.
+743 JVM tests passed. Android lint reported 0 errors, 90 warnings and 5 hints on the final source.
+The first Android 15 emulator run timed out during process startup before any tests ran.
+The main thread was runnable in Android framework code. The cause remains unconfirmed.
+All 157 PerchTest tests passed on the same installation after startup.
+The ARM APK passed signature, alignment and asset checks. The emulator ran the debug build.
+No physical phone or Google account checks. The web viewer and connection service did not change.

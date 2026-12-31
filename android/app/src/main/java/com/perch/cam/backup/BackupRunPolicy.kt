@@ -24,10 +24,28 @@ internal object BackupRunPolicy {
         matches(start, latest) && (!latest.wifiOnly || unmetered == true)
 }
 
+// Owned by the process-wide status store. Connector takes attempts -> store -> preferences.
+// Guard callbacks may hold the guard or storage lock, so they only read the volatile generation.
+internal class DriveSessions(private val statusLock: Any) {
+    @Volatile private var generation = 0L
+
+    fun replace(reset: () -> Unit) = synchronized(statusLock) {
+        generation++
+        reset()
+    }
+
+    fun start(latest: () -> PerchSettings, unmetered: () -> Boolean?): BackupRunGuard =
+        synchronized(statusLock) {
+            val captured = generation
+            BackupRunGuard(latest(), latest, { generation == captured }, unmetered)
+        }
+}
+
 // One guard covers the queue, transfer callbacks, cleanup and database recovery.
 internal class BackupRunGuard(
-    private val start: PerchSettings,
+    val start: PerchSettings,
     private val latest: () -> PerchSettings,
+    private val sameSession: () -> Boolean = { true },
     private val unmetered: () -> Boolean?
 ) {
     private var interrupted = false
@@ -36,7 +54,7 @@ internal class BackupRunGuard(
 
     private fun observe(): PerchSettings {
         val settings = latest()
-        if (!BackupRunPolicy.matches(start, settings)) {
+        if (!sameSession() || !BackupRunPolicy.matches(start, settings)) {
             interrupted = true
             retryEligible = false
         }
@@ -72,6 +90,7 @@ internal class BackupRunGuard(
             unknownNetwork && retryEligible
         }
         context.ensureActive()
+        if (!sameSession()) return Result.success()
         return if (retry) boundedBackupRetry(runAttemptCount) else result
     }
 }
