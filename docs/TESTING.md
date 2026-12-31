@@ -767,3 +767,14 @@ The main thread was runnable in Android framework code. The cause remains unconf
 All 157 PerchTest tests passed on the same installation after startup.
 The ARM APK passed signature, alignment and asset checks. The emulator ran the debug build.
 No physical phone or Google account checks. The web viewer and connection service did not change.
+
+### Beta 64 viewer alert cleanup
+
+Tests cover failed alert cancellation, interrupted camera removal, incomplete camera lists,
+encrypted retries and manual confirmation after a lost retry tag.
+The final build passed 751 JVM tests and 168 Android 15 PerchTest tests.
+An earlier run hit a connection reset in rejectsOversizedBodiesAndChunkedUploads.
+The unchanged test passed in the complete rerun. Final lint reported 0 errors, 79 warnings and 5 hints.
+The ARM APK passed signature, alignment and asset checks. The emulator ran the debug build.
+The tests simulate Android notification failures. No physical phone or live accounts were used.
+The web viewer and connection service did not change.

@@ -80,7 +80,30 @@ internal class ViewerSession(private val activity: ComponentActivity) {
         }
     }
 
+    var manualClearRequired by mutableStateOf(ViewerAlertPrivacy.needsManualClear(prefs))
+        private set
+
+    fun confirmManualClear() {
+        ViewerAlertPrivacy.confirmManualClear(prefs)
+        manualClearRequired = ViewerAlertPrivacy.needsManualClear(prefs)
+    }
+
+    fun warnRemovalBlocked() {
+        notifyUser("Camera still paired. Clear old Perch alerts manually, then try removal again.")
+    }
+
+    fun warnIfCleanupPending() {
+        if (ViewerAlertPrivacy.cleanupPending(prefs)) {
+            notifyUser("Old Perch alerts may show details. Clear them manually, including snoozed alerts.")
+        }
+    }
+
+    fun warnAboutCameraList() {
+        notifyUser("Cannot read the full camera list. Perch blocked camera changes. Restart Perch.")
+    }
+
     fun refreshLock() {
+        manualClearRequired = ViewerAlertPrivacy.needsManualClear(prefs)
         // Another activity can enable protection while this one is stopped.
         lockEnabled = ViewerAlertPrivacy.locked(prefs)
     }
@@ -96,8 +119,9 @@ internal class ViewerSession(private val activity: ComponentActivity) {
     }
 
     private fun updateLock(enabled: Boolean) {
-        ViewerAlertPrivacy.setLock(prefs, enabled) { ViewerAlertPrivacy.clearAlerts(activity) }
+        val cleared = ViewerAlertPrivacy.setLock(prefs, enabled) { ViewerAlertPrivacy.clearAlerts(activity) }
         lockEnabled = enabled
+        if (!cleared) notifyUser("Viewer lock is on. Clear old Perch alerts manually, including snoozed alerts.")
     }
 
     private fun notifyUser(message: CharSequence) = Toast.makeText(activity, message, Toast.LENGTH_LONG).show()

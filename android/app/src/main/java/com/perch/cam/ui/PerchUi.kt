@@ -135,6 +135,12 @@ fun PerchUi(
     }
     val store = remember { CameraStore.get(context) }
     val cameras by store.cameras.collectAsState()
+    LaunchedEffect(role, store) {
+        if (role == PhoneRole.VIEWER) {
+            viewer.warnIfCleanupPending()
+            if (!store.alertIds.complete) viewer.warnAboutCameraList()
+        }
+    }
     // CameraLinks reuses links for address and name updates, but replaces them on re-pairing.
     val links = remember(cameras, viewer.order) {
         val byId = CameraLinks.get(context).forCameras(cameras).associateBy { it.id }
@@ -231,13 +237,21 @@ fun PerchUi(
                 prefs, links, { pages.add(Page.CameraSettings(it.id)) }, { pages.add(Page.AddCamera) },
                 { pages.add(Page.LocalDrive) }, becomeCamera, back
             )
-            Page.AddCamera -> AddCameraScreen({ store.add(it); back() }, back)
+            Page.AddCamera -> AddCameraScreen({
+                if (store.add(it)) back() else viewer.warnAboutCameraList()
+            }, back)
             is Page.CameraSettings -> links.firstOrNull { it.id == page.id }
                 ?.let {
                     RemoteSettingsScreen(
                         it, onMessages = { pages.add(Page.Messages(page.id)) },
                         onRecordings = { pages.add(Page.Recordings(page.id)) },
-                        onRemove = { back(); store.remove(page.id) }, onBack = back
+                        onRemove = {
+                            when (store.remove(page.id)) {
+                                CameraStore.Removal.BLOCKED -> viewer.warnAboutCameraList()
+                                CameraStore.Removal.REMOVED -> back()
+                                CameraStore.Removal.ALERTS_PENDING -> viewer.warnRemovalBlocked()
+                            }
+                        }, onBack = back
                     )
                 }
                 ?: LaunchedEffect(page) { back() }

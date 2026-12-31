@@ -1,4 +1,4 @@
-# Perch 2.0 beta 63
+# Perch 2.0 beta 64
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
@@ -355,7 +355,23 @@ Android must keep the camera service running for these checks to work.
 
 Enable **Settings > Lock viewer** on the viewer phone. Confirm with your device.
 Tap a visitor message to open Day for its camera and local date after unlocking.
-Perch removes existing viewer event and offline alerts when you enable the lock.
+In 2.0.0-beta64 (68), Perch tries to clear old event and offline alerts when you enable the viewer lock.
+If Android cannot clear all alerts, the lock stays on. Old alerts can still show details.
+If Perch warns you, clear old Perch alerts manually from Android notifications.
+Perch retries cleanup at the next app start if the lock stays on. It leaves unrelated notifications alone.
+Perch cancels both camera alerts before removing a camera. If cancellation fails, the camera stays paired.
+Clear old alerts manually, then try removal again. Perch encrypts failed notification tags for retry even with the lock off.
+When you enable the lock, Perch uses these tags to clear alerts even if Android snoozed them.
+Perch drops each saved tag when both alerts clear, even if another camera still needs cleanup.
+If Perch cannot read the full camera list, it tries all available tags and keeps cleanup pending.
+Perch blocks pairing changes, camera removal and automatic address updates to protect the original list.
+You can still use valid pairings. Restart Perch to retry reading the list.
+
+If Android cannot encrypt a failed tag, Perch keeps it in memory and saves only a pending count.
+If Perch stops first, it cannot identify every snoozed alert. An empty notification list cannot prove cleanup.
+After a removal or lock warning, dismiss old Perch camera alerts in Android. Dismiss snoozed alerts when they return.
+If Settings > Viewer shows **I cleared the old alerts**, select it only after manual cleanup.
+This confirms only missing tags. Perch still retries known failures at the next locked startup.
 New alerts hide camera names and event details, even while the phone is unlocked.
 Perch skips downloading alert pictures while the lock is enabled.
 Tap the alert and unlock the viewer to check your cameras.

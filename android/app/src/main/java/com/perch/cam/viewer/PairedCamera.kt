@@ -54,9 +54,11 @@ object PairingCode {
         return MiniJson.parseObject(json)?.let(::fromMap)
     }
 
+    internal fun cameraId(value: Any?): String? = (value as? String)?.takeIf(ID::matches)
+
     internal fun fromMap(m: Map<String, Any?>): PairedCamera? {
         if (m["v"] != 1L) return null
-        val id = (m["id"] as? String)?.takeIf(ID::matches) ?: return null
+        val id = cameraId(m["id"]) ?: return null
         val token = (m["token"] as? String)?.takeIf(TOKEN::matches) ?: return null
         val port = (m["port"] as? Long)?.takeIf { it in 1..65535 }?.toInt() ?: return null
         val hosts = (m["hosts"] as? List<*>)?.map { h -> (h as? String)?.takeIf(::isHost) ?: return null }.orEmpty()

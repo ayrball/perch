@@ -31,6 +31,13 @@ fun ViewerOptions() {
     SwitchRow("Lock viewer", viewer.lockEnabled, "Unlock with your device when you return to Perch. Alerts hide camera names, event details and photos even when your phone is unlocked.") {
         if (it) viewer.authenticate(enable = true) else viewer.disableLock()
     }
+    if (viewer.manualClearRequired) {
+        Note("Perch cannot find every old alert. Clear old Perch alerts in Android. Clear snoozed alerts when they return.",
+            Modifier.padding(16.dp), danger = true)
+        QuietButton("I cleared the old alerts", Modifier.padding(horizontal = 16.dp)) {
+            viewer.confirmManualClear()
+        }
+    }
     Line()
     SwitchRow("Full screen in landscape", viewer.fullscreen, "Hide controls on the wall and live picture.", viewer::useFullscreen)
     if (viewer.supportsPip) {

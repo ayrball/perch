@@ -19,42 +19,77 @@ internal fun refreshPairing(
     }
 }
 
+internal class AlertCameraIds(val ids: List<String>, val complete: Boolean = true)
+
+// An ID can still identify an old notification even when its pairing cannot grant access.
+internal class CameraSnapshot(val cameras: List<PairedCamera>, val alerts: AlertCameraIds) {
+    fun edit(change: (List<PairedCamera>) -> List<PairedCamera>, persist: (String) -> Unit): CameraSnapshot? {
+        // Never rewrite a partial list, even for an automatic address refresh.
+        if (!alerts.complete) return null
+        val next = change(cameras)
+        if (next == cameras) return this
+        persist(MiniJson.stringify(mapOf("cameras" to next.map { it.toMap() })))
+        return CameraSnapshot(next, AlertCameraIds(next.map { it.id }))
+    }
+}
+
+internal fun readCameraSnapshot(stored: String?, decrypt: (String) -> String): CameraSnapshot {
+    if (stored == null) return CameraSnapshot(emptyList(), AlertCameraIds(emptyList()))
+    val json = decrypt(stored)
+    // Preserve the legacy pairing parser even for ambiguous data.
+    val strict = MiniJson.parseObjectStrict(json)
+    val rows = (strict ?: MiniJson.parseObject(json))?.get("cameras") as? List<*>
+        ?: return CameraSnapshot(emptyList(), AlertCameraIds(emptyList(), false))
+    val ids = mutableListOf<String>()
+    @Suppress("UNCHECKED_CAST")
+    val cameras = rows.mapNotNull { row ->
+        val fields = row as? Map<String, Any?> ?: return@mapNotNull null
+        PairingCode.cameraId(fields["id"])?.let { ids.add(it) }
+        PairingCode.fromMap(fields)
+    }
+    val complete = cameras.size == rows.size && strict != null
+    return CameraSnapshot(cameras, AlertCameraIds(ids, complete))
+}
+
 /** The paired cameras. Stored encrypted, because each entry holds an access token. */
 class CameraStore private constructor(context: Context, private val cipher: SecretCipher) {
 
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("perch_cameras", Context.MODE_PRIVATE)
-    private val _cameras = MutableStateFlow(load())
+    @Volatile
+    private var snapshot = readCameraSnapshot(prefs.getString(KEY, null), cipher::decrypt)
+    internal val alertIds: AlertCameraIds get() = snapshot.alerts
+    private val _cameras = MutableStateFlow(snapshot.cameras)
     val cameras: StateFlow<List<PairedCamera>> = _cameras.asStateFlow()
-
-    private fun load(): List<PairedCamera> {
-        val json = cipher.decrypt(prefs.getString(KEY, "").orEmpty())
-        val list = MiniJson.parseObject(json)?.get("cameras") as? List<*> ?: return emptyList()
-        @Suppress("UNCHECKED_CAST")
-        return list.mapNotNull { (it as? Map<String, Any?>)?.let(PairingCode::fromMap) }
-    }
 
     /** Pairing a camera again replaces its old entry, in the same place. */
     fun add(camera: PairedCamera) = edit { list ->
         if (list.any { it.id == camera.id }) list.map { if (it.id == camera.id) camera else it } else list + camera
     }
 
-    fun remove(id: String) {
-        edit { list -> list.filterNot { it.id == id } }
-        ViewerAlertPrivacy.removed(app, id)
+    enum class Removal { BLOCKED, REMOVED, ALERTS_PENDING }
+
+    fun remove(id: String): Removal {
+        if (!snapshot.alerts.complete) return Removal.BLOCKED
+        // Enter privacy first. No store edit acquires the privacy monitor.
+        return ViewerAlertPrivacy.removeCamera(app, id) {
+            edit { list -> list.filterNot { it.id == id } }
+        }
     }
 
     /** Keeps up with a camera whose address or name changed. */
-    fun refresh(id: String, expectedToken: String, name: String, hosts: List<String>, service: String?) =
+    fun refresh(id: String, expectedToken: String, name: String, hosts: List<String>, service: String?) {
         edit(refreshPairing(id, expectedToken, name, hosts, service))
+    }
 
     @Synchronized
-    private fun edit(change: (List<PairedCamera>) -> List<PairedCamera>) {
-        val next = change(_cameras.value)
-        if (next == _cameras.value) return
-        val json = MiniJson.stringify(mapOf("cameras" to next.map { it.toMap() }))
-        prefs.edit().putString(KEY, cipher.encrypt(json)).apply()
-        _cameras.value = next
+    private fun edit(change: (List<PairedCamera>) -> List<PairedCamera>): Boolean {
+        val updated = snapshot.edit(change) { json ->
+            prefs.edit().putString(KEY, cipher.encrypt(json)).apply()
+        } ?: return false
+        snapshot = updated
+        _cameras.value = updated.cameras
+        return true
     }
 
     companion object {
