@@ -87,7 +87,7 @@ class CameraStartupTest {
         engine.value = CameraEngineState(isInitialized = true, actualQuality = VideoQuality.HD, isBound = true)
         runCurrent()
         assertEquals(listOf(CameraStatus.BOUND), updates)
-        advanceTimeBy(60_000)
+        advanceTimeBy(59_999)
         assertEquals(CameraStatus.BOUND, startup.status.value)
         engine.value = engine.value.copy(isRecording = true)
         runCurrent()
@@ -99,6 +99,149 @@ class CameraStartupTest {
             runCurrent()
         }
         assertEquals(2, updates.size)
+    }
+
+    private val bound = CameraEngineState(isInitialized = true, actualQuality = VideoQuality.HD, isBound = true)
+
+    @Test fun onlyGapsShownAsMonitoringRefreshOnResume() = runTest {
+        val recording = bound.copy(isRecording = true)
+        engine.value = recording
+        watch()
+        runCurrent()
+        assertEquals(1, updates.size)
+
+        engine.value = bound
+        advanceTimeBy(500)
+        startup.onMonitoringPosted()
+        runCurrent()
+        assertEquals(1, updates.size)
+        engine.value = recording
+        runCurrent()
+        assertEquals(2, updates.size)
+
+        engine.value = bound
+        advanceTimeBy(500)
+        engine.value = recording
+        runCurrent()
+        assertEquals(2, updates.size)
+
+        // The notification can sample a gap before the observer sees either transition.
+        engine.value = bound
+        startup.onMonitoringPosted()
+        engine.value = recording
+        runCurrent()
+        assertEquals(3, updates.size)
+
+        engine.value = bound
+        advanceTimeBy(59_999)
+        startup.onMonitoringPosted()
+        runCurrent()
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(CameraStatus.NOT_RECORDING, startup.status.value)
+    }
+
+    private fun TestScope.expectGapWarning() {
+        advanceTimeBy(59_999)
+        assertEquals(CameraStatus.BOUND, startup.status.value)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(CameraStatus.NOT_RECORDING, startup.status.value)
+        assertEquals(false, startup.unavailable(settings.value, engine.value))
+    }
+
+    @Test fun boundWithoutRecordingWarnsOnceLocallyDespiteUnrelatedChanges() = runTest {
+        engine.value = bound
+        watch()
+        advanceTimeBy(30_000)
+        engine.value = bound.copy(isNight = true)
+        settings.value = settings.value.copy(zoom = 2f)
+        advanceTimeBy(29_999)
+        assertEquals(listOf(CameraStatus.BOUND), updates)
+        advanceTimeBy(1)
+        runCurrent()
+        val warning = startup.status.value
+        val requested = settings.value
+        assertEquals("Not recording", warning.forDisplay(requested, bound).label)
+        assertEquals(CameraStatus.BOUND, warning.forDisplay(requested, bound.copy(isRecording = true)))
+        assertEquals(CameraStatus.STARTING, warning.forDisplay(requested, bound.copy(isBound = false)))
+        assertEquals(CameraStatus.PAUSED, warning.forDisplay(requested.copy(continuousRecording = false), bound))
+        assertEquals(false, startup.unavailable(settings.value, engine.value))
+        advanceTimeBy(120_000)
+        assertEquals(listOf(CameraStatus.BOUND, CameraStatus.NOT_RECORDING), updates)
+        engine.value = bound.copy(isRecording = true)
+        runCurrent()
+        assertEquals(listOf(CameraStatus.BOUND, CameraStatus.NOT_RECORDING, CameraStatus.BOUND), updates)
+    }
+
+    @Test fun eachGapAfterSuccessGetsItsOwnDeadlineWithoutSegmentRefreshes() = runTest {
+        engine.value = bound.copy(isRecording = true)
+        watch()
+        advanceTimeBy(90_000) // Motion mode can record without saving a clip.
+        repeat(2) {
+            engine.value = bound
+            advanceTimeBy(59_999)
+            engine.value = bound.copy(isRecording = true)
+            advanceTimeBy(1_000)
+        }
+        assertEquals(listOf(CameraStatus.BOUND), updates)
+        repeat(2) {
+            engine.value = bound
+            expectGapWarning()
+            engine.value = bound.copy(isRecording = true)
+            runCurrent()
+            assertEquals(CameraStatus.BOUND, startup.status.value)
+        }
+        assertEquals(5, updates.size)
+    }
+
+    @Test fun pauseCancelsPendingAndVisibleWarningsAndResumeStartsFresh() = runTest {
+        engine.value = bound
+        watch()
+        advanceTimeBy(59_999)
+        settings.value = settings.value.copy(continuousRecording = false)
+        advanceTimeBy(90_000)
+        assertEquals(CameraStatus.PAUSED, startup.status.value)
+        settings.value = settings.value.copy(continuousRecording = true)
+        expectGapWarning()
+        settings.value = settings.value.copy(continuousRecording = false)
+        runCurrent()
+        assertEquals(CameraStatus.PAUSED, startup.status.value)
+    }
+
+    @Test fun unbindSwitchesToStartupDeadlineAndRebindRestartsRecordingWait() = runTest {
+        engine.value = bound
+        watch()
+        expectGapWarning()
+        engine.value = bound.copy(isBound = false)
+        runCurrent()
+        assertEquals(CameraStatus.STARTING, startup.status.value)
+        advanceTimeBy(30_000)
+        runCurrent()
+        assertEquals(CameraStatus.UNAVAILABLE, startup.status.value)
+        engine.value = bound
+        advanceTimeBy(59_999)
+        assertEquals(CameraStatus.BOUND, startup.status.value)
+        engine.value = bound.copy(actualQuality = null)
+        advanceTimeBy(5_000)
+        assertEquals(CameraStatus.STARTING, startup.status.value)
+        engine.value = bound
+        expectGapWarning()
+    }
+
+    @Test fun shutdownCancelsRecordingWaitAndClearsVisibleWarningWithoutRefresh() = runTest {
+        engine.value = bound
+        val pending = watch()
+        advanceTimeBy(59_999)
+        pending.cancel()
+        advanceTimeBy(90_000)
+        assertEquals(listOf(CameraStatus.BOUND), updates)
+        val active = watch()
+        expectGapWarning()
+        active.cancel()
+        runCurrent()
+        assertEquals(CameraStatus.BOUND, startup.status.value)
+        assertEquals(listOf(CameraStatus.BOUND, CameraStatus.NOT_RECORDING), updates)
     }
 
     @Test fun pausedAtStartupThenBoundBeforeResumeNeedsOnlyOneUpdate() = runTest {

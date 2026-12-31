@@ -132,6 +132,13 @@ If reconnection fails during a pause, the 30-second wait starts when you resume 
 The warning clears when Perch connects the camera successfully, starts recording or you pause recording. **Stop** cancels the wait.
 The warning does not check individual clips or change camera retries.
 
+From 2.0.0-beta60 (64), the camera phone shows **Not recording** after 60 seconds without recording.
+The timer runs only while the camera is fully connected and recording is on in settings.
+It also covers gaps after a successful recording. Short gaps between files do not trigger a warning.
+Only the camera screen and the existing Android notification show this warning. Viewers see no change.
+Recording, pausing, stopping or losing the camera connection clears the warning and resets the timer.
+A lost connection uses the separate 30-second camera warning. Retry and storage rules stay the same.
+
 If CameraX cannot provide the camera at startup, Perch tries again after 1, 2, 4, 8 and 16 seconds.
 It then waits 30 seconds between attempts. These retries continue for reported failures.
 In beta 57, Perch also retries if CameraX gives no answer for 30 seconds.

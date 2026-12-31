@@ -437,17 +437,23 @@ class RecordingService : Service() {
         }
     }
 
-    private data class OngoingContent(val uptime: String, val details: String, val sirenActive: Boolean)
+    private data class OngoingContent(
+        val uptime: String, val details: String, val sirenActive: Boolean, val monitoring: Boolean
+    )
     private var lastContent: OngoingContent? = null
+        set(value) {
+            field = value
+            if (value?.monitoring == true) startup.onMonitoringPosted()
+        }
 
     private fun ongoingContent(): OngoingContent {
         val elapsedMin = (System.currentTimeMillis() - serviceStartTime) / 60_000
         val uptime = String.format(java.util.Locale.US, "%d:%02d", elapsedMin / 60, elapsedMin % 60)
 
         val engine = cameraEngine.engineState.value
+        val status = cameraStatus.value.forDisplay(preferences.settingsFlow.value, engine)
+        val recording = status == CameraStatus.BOUND && engine.isRecording
         val details = buildList {
-            val status = cameraStatus.value
-            val recording = status == CameraStatus.BOUND && engine.isRecording
             add(if (recording) "Recording" else status.label)
             if (recording && engine.isRecordingAudio) add("with sound")
             when (engine.streamState) {
@@ -459,7 +465,7 @@ class RecordingService : Service() {
             if (engine.isThermalThrottled) add("reduced quality (phone is hot)")
         }.joinToString(" · ")
 
-        return OngoingContent(uptime, details, siren.active.value)
+        return OngoingContent(uptime, details, siren.active.value, monitoring = status == CameraStatus.BOUND && !recording)
     }
 
     private fun buildOngoingNotification(content: OngoingContent): Notification {

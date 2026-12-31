@@ -732,3 +732,11 @@ legacy status, recovery, stale person indicators and pause or resume requests.
 The web build passed. Android lint reported 0 errors, 90 warnings and 5 hints.
 The ARM APK passed signature, alignment and bundled asset checks. The emulator ran the debug build.
 No physical phone, real browser or deployment checks. The service and Drive layout did not change.
+
+### Beta 60 camera recording gaps
+
+Six new virtual-time tests cover the 60-second recording warning and notification refresh.
+They check startup, gaps after success, normal file changes, pause, recovery, camera reconnection and shutdown.
+725 JVM tests and 157 Android 15 PerchTest tests passed. Android lint reported 0 errors, 90 warnings and 5 hints.
+The ARM APK passed signature, alignment and bundled asset checks. The emulator ran the debug build.
+No physical phone test. The web viewer and service did not change, so their tests did not run again.

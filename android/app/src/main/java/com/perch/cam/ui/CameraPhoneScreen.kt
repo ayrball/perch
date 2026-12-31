@@ -80,7 +80,7 @@ fun CameraPhoneScreen(
     val s by prefs.settingsFlow.collectAsState()
     val idle = remember { MutableStateFlow(CameraEngineState()) }
     val engine by (service?.cameraEngine?.engineState ?: idle).collectAsState()
-    val startup = service?.cameraStatus?.collectAsState()?.value
+    val startup = service?.cameraStatus?.collectAsState()?.value?.forDisplay(s, engine)
     val noBattery = remember { MutableStateFlow(BatteryStatus()) }
     val battery by (service?.battery ?: noBattery).collectAsState()
     val noViewers = remember { MutableStateFlow(0) }
@@ -111,6 +111,7 @@ fun CameraPhoneScreen(
                     stopped -> "Not recording"
                     !s.continuousRecording -> CameraStatus.PAUSED.label
                     startup == CameraStatus.UNAVAILABLE -> CameraStatus.UNAVAILABLE.label
+                    startup == CameraStatus.NOT_RECORDING -> CameraStatus.NOT_RECORDING.label
                     !engine.isRecording -> "Starting"
                     ClipPolicy.effectiveMode(s) == RecordMode.CONTINUOUS -> "Recording everything"
                     engine.isSavingClip -> "Recording a clip now"
