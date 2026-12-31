@@ -50,6 +50,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.perch.cam.util.PermissionHelper
 import com.perch.cam.viewer.CameraHttpException
 import com.perch.cam.viewer.CameraLink
+import com.perch.cam.viewer.LinkState
 import com.perch.cam.viewer.viewerErrorMessage
 import com.perch.cam.voice.MessageStore
 import com.perch.cam.voice.SavedMessage
@@ -58,6 +59,7 @@ import com.perch.cam.voice.VoiceRecorder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okio.ByteString
@@ -72,20 +74,58 @@ internal fun messageChangeError(e: Exception): String =
 // SavedMessage.ID excludes colons. "new" itself is a valid saved message ID.
 internal const val DRAFT_VOICE_KEY = "draft:voice"
 
+internal fun LinkState.deniesMessages(): Boolean = when (this) {
+    LinkState.SignedOut -> true
+    is LinkState.Online -> status.access != "owner"
+    LinkState.Connecting, LinkState.Unreachable -> false
+}
+
 internal class MessageListState(
     private val player: VoicePlayer = VoicePlayer(),
+    private val onDenied: (() -> Unit)? = null,
     private val read: suspend () -> List<SavedMessage>
 ) {
     var rows by mutableStateOf<List<SavedMessage>?>(null)
         private set
 
+    var denied = false
+        private set
+
+    // The shared status poll must stay active even after watch() has a complete list.
+    suspend fun watchAccess(states: StateFlow<LinkState>) {
+        states.first { it.deniesMessages() }
+        deny()
+    }
+
+    private fun deny() {
+        if (onDenied == null || denied) return
+        denied = true
+        revision++
+        rows = null
+        player.stop()
+        onDenied()
+    }
+
+    // An action can receive a refusal before the next status poll.
+    suspend fun <T> request(action: suspend () -> T): T {
+        if (denied) throw CancellationException()
+        try {
+            val result = action()
+            if (denied) throw CancellationException()
+            return result
+        } catch (e: CameraHttpException) {
+            if (e.status == 401 || e.status == 403) deny()
+            throw e
+        }
+    }
+
     private fun hasAudio(key: String): Boolean =
         key == DRAFT_VOICE_KEY || rows.orEmpty().any { it.id == key && it.isVoice }
 
-    fun canPlay(key: String, recording: Boolean): Boolean = !recording && hasAudio(key)
+    fun canPlay(key: String, recording: Boolean): Boolean = !denied && !recording && hasAudio(key)
 
     suspend fun playIfAllowed(key: String, recording: Boolean, load: suspend () -> ByteArray) {
-        if (canPlay(key, recording)) player.play(key, load)
+        if (canPlay(key, recording)) player.play(key) { request(load) }
     }
 
     private fun updateRows(latest: List<SavedMessage>?) {
@@ -101,7 +141,7 @@ internal class MessageListState(
         private set
     private var revision = 0
     private var storageError by mutableStateOf(false)
-    val shouldRetryRead: Boolean get() = rows == null && !storageError
+    val shouldRetryRead: Boolean get() = !denied && rows == null && !storageError
 
     // Another viewer may have freed space since the last refresh. Never gate writes on this count.
     val limitNote: String?
@@ -118,17 +158,17 @@ internal class MessageListState(
     }
 
     suspend fun refresh() {
-        val request = ++revision
+        val requestId = ++revision
         try {
-            val latest = read()
-            if (request != revision) return
+            val latest = request(read)
+            if (requestId != revision) return
             updateRows(latest)
             storageError = false
             refreshProblem = null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (request != revision) return
+            if (requestId != revision) return
             storageError = e is CameraHttpException && e.status == 500
             if (storageError) {
                 updateRows(null)
@@ -176,7 +216,7 @@ internal class MessageListState(
         changing = true
         try {
             try {
-                write()
+                request(write)
             } catch (e: CameraHttpException) {
                 // A full list and an invalid message both return 400. Check the count.
                 if (removedId == null && e.status == 400) refresh()
@@ -196,30 +236,42 @@ fun MessagesScreen(link: CameraLink, onBack: () -> Unit) = Screen {
     TopBar("Messages", onBack)
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
         Note("Tap a message and ${link.name} says it out loud.", Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-        MessagesPanel(link)
+        MessagesPanel(link, onDenied = if (link.access != null) onBack else null)
     }
 }
 
 /** Everything the camera phone can say: stored messages, a new text, or a recording of your own voice. */
 @Composable
-fun ColumnScope.MessagesPanel(link: CameraLink) = key(link) {
-    LinkedMessagesPanel(link)
+fun ColumnScope.MessagesPanel(link: CameraLink, onDenied: (() -> Unit)? = null) = key(link) {
+    LinkedMessagesPanel(link, onDenied)
 }
 
 @Composable
-private fun ColumnScope.LinkedMessagesPanel(link: CameraLink) {
+private fun ColumnScope.LinkedMessagesPanel(link: CameraLink, onDenied: (() -> Unit)?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val player = rememberVoicePlayer()
     val capture = remember { DraftCapture(VoiceRecorder(context)) { VisitorFiles.reserveCache(context) } }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val messages = remember(link, player) { MessageListState(player, link.client::messages) }
-    var text by rememberSaveable { mutableStateOf("") }
+    // Standalone viewer drafts belong only to this opening, never to restored Android state.
+    var text by if (onDenied != null) remember { mutableStateOf("") } else rememberSaveable { mutableStateOf("") }
+    var voice by remember { mutableStateOf<VoiceDraft?>(null) }
+    val messages = remember(link, player, capture) {
+        val close = onDenied?.let { leave ->
+            {
+                capture.cancel()
+                voice?.dispose()
+                voice = null
+                text = ""
+                leave()
+            }
+        }
+        MessageListState(player, close, link.client::messages)
+    }
     var note by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
     val recording = capture.recording
     var seconds by remember { mutableIntStateOf(0) }
-    var voice by remember { mutableStateOf<VoiceDraft?>(null) }
     var removing by remember { mutableStateOf<SavedMessage?>(null) }
 
     fun perform(errorMessage: (Exception) -> String = ::viewerErrorMessage, action: suspend () -> Unit) =
@@ -254,7 +306,7 @@ private fun ColumnScope.LinkedMessagesPanel(link: CameraLink) {
     fun confirmed(message: String?) { failed = false; note = message }
 
     fun run(done: String? = null, action: suspend () -> Unit) = perform {
-        action()
+        messages.request(action)
         confirmed(done)
     }
 
@@ -275,10 +327,12 @@ private fun ColumnScope.LinkedMessagesPanel(link: CameraLink) {
         }
     }
 
-    WhileVisible(link) { messages.watch() }
+    if (onDenied != null) WhileVisible(messages) { messages.watchAccess(link.state) }
+    WhileVisible(messages) { messages.watch() }
 
     fun startRecording() {
-        if (capture.recording || voice != null || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        if (messages.denied || capture.recording || voice != null) return
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
         player.stop()
         note = null
         seconds = 0

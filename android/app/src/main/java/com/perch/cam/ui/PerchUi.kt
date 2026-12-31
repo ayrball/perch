@@ -10,8 +10,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,9 +54,15 @@ internal sealed interface Page {
     object ShowCode : Page
     object AddCamera : Page
     object OwnClips : Page
+    object OwnMessages : Page
     data class Recordings(val id: String) : Page
     data class CameraSettings(val id: String) : Page
-    data class Messages(val id: String) : Page
+    // Each opening owns one pairing. A late refusal can remove only that opening.
+    class Messages(private val access: AlertAccess) : Page {
+        fun original(links: List<CameraLink>) = links.firstOrNull {
+            it.access === access && it.hasOwnerCode() && !it.state.value.deniesMessages()
+        }
+    }
     data class Live(val id: String) : Page
     data class Clip(val events: List<CameraEvent>, val event: CameraEvent, val access: Set<AlertAccess> = emptySet()) : Page
 }
@@ -229,7 +237,7 @@ fun PerchUi(
                     prefs, service?.cameraEngine?.engineState?.collectAsState()?.value?.streamState ?: StreamState.IDLE,
                     supported = service?.cameraEngine?.engineState?.collectAsState()?.value?.supportedQualities.orEmpty().map { it.label },
                     onMicrophone = { service?.onMicrophoneAllowed() },
-                    onMessages = { pages.add(Page.Messages(own.id)) },
+                    onMessages = { pages.add(Page.OwnMessages) },
                     onBecomeViewer = {
                         actions.stopCamera()
                         prefs.updateSettings { it.copy(role = PhoneRole.VIEWER, controlServerEnabled = false) }
@@ -237,7 +245,7 @@ fun PerchUi(
                     onBack = back
                 )
                 Page.ShowCode -> ShowCodeScreen(prefs, back)
-                is Page.Messages -> MessagesScreen(own, back)
+                Page.OwnMessages -> MessagesScreen(own, back)
                 Page.OwnClips -> Screen {
                     TopBar("Clips", back) {
                         QuietButton("Recordings", enabled = recordingsAvailable) { pages.add(Page.Recordings(own.id)) }
@@ -280,7 +288,7 @@ fun PerchUi(
             is Page.CameraSettings -> links.firstOrNull { it.id == page.id }
                 ?.let {
                     RemoteSettingsScreen(
-                        it, onMessages = { pages.add(Page.Messages(page.id)) },
+                        it, onMessages = { it.access?.let { access -> pages.add(Page.Messages(access)) } },
                         onRecordings = { pages.add(Page.Recordings(page.id)) },
                         onRemove = {
                             when (store.remove(it.access)) {
@@ -295,7 +303,14 @@ fun PerchUi(
             is Page.Recordings -> links.firstOrNull { it.id == page.id }
                 ?.let { RemoteRecordingsScreen(it, appScope, back) }
                 ?: LaunchedEffect(page) { back() }
-            is Page.Messages -> links.firstOrNull { it.id == page.id }?.let { MessagesScreen(it, back) } ?: LaunchedEffect(page) { back() }
+            is Page.Messages -> key(page) {
+                val link = page.original(links)
+                if (link == null) {
+                    SideEffect { pages.remove(page) }
+                } else {
+                    MessagesScreen(link) { pages.remove(page) }
+                }
+            }
             is Page.Live -> links.firstOrNull { it.id == page.id }?.let { LiveScreen(it, { pages.add(Page.CameraSettings(page.id)) }, back) } ?: LaunchedEffect(page) { back() }
             is Page.Clip -> {
                 // An old event must never start playback through a replacement link with the same ID.

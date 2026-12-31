@@ -1,13 +1,23 @@
-# Perch 2.0 beta 75
+# Perch 2.0 beta 76
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
 
+## Viewer message privacy
+
+Update the Android viewer to 2.0.0-beta76 (80).
+The viewer checks owner access while **Settings > Messages** stays open, even after the list loads.
+If the camera signs you out or denies owner access, the viewer closes Messages.
+It stops voice playback and recording on the viewer and discards unsaved drafts.
+Removing or replacing the pairing also closes Messages, even if the camera ID stays the same.
+
+A temporary connection loss keeps your drafts while the page stays open for the same pairing.
+This change does not affect Messages on the camera phone or the **Say** panel in live view.
+
 ## Family event playback
 
-Update the camera phone to 2.0.0-beta75 (79).
-Perch now selects the clip for an event before it checks family access.
+In 2.0.0-beta75 (79), the camera phone selects the clip for an event before it checks family access.
 If the clip is private, family viewers see the event without a video link or clip details.
 Previously, Perch could link to older shared footage when clips overlapped or ended within one second of the event.
 Owners can still play the private clip. Family viewers can still play shared clips that match their events.
