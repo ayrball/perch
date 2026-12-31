@@ -17,6 +17,27 @@ function showHealth(fields: Record<string, unknown>) {
 }
 
 describe('Camera health', () => {
+  it('counts a confirmed recording gap and replaces standby', () => {
+    showHealth({ recordingGap: true, recording: false })
+    expect(screen.getByText('Not recording')).toBeDefined()
+    expect(screen.getByText(/Not recording ·/)).toBeDefined()
+    expect(screen.getByText(/1 needs attention/)).toBeDefined()
+    expect(screen.queryByText(/Standby/)).toBeNull()
+  })
+
+  it('keeps standby for legacy cameras', () => {
+    showHealth({ recording: false, recordingGap: undefined })
+    expect(screen.getByText(/Standby/)).toBeDefined()
+    expect(screen.getByText(/0 need attention/)).toBeDefined()
+  })
+
+  it.each([{}, { recordingGap: 'true' }, { recordingGap: false }, { paused: true, recordingGap: true },
+    { recording: true, recordingGap: true }, { cameraUnavailable: true, recordingGap: true },
+    { access: 'clips', recordingGap: true }, { access: 'live', recordingGap: true }])(
+    'ignores invalid recording gaps %o', fields => {
+      expect(normalizeStatus({ recording: false, ...fields }).recordingGap).toBe(false)
+    })
+
   it('counts unavailable cameras and replaces standby', () => {
     showHealth({ cameraUnavailable: true, recording: false })
     expect(screen.getByText('Camera unavailable')).toBeDefined()

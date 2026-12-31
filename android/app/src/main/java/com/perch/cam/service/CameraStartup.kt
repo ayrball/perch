@@ -44,6 +44,9 @@ internal class CameraStartup(
         status.value == CameraStatus.UNAVAILABLE && !camera.isRecording &&
             phase(s, camera) == CameraStatus.STARTING
 
+    fun recordingGap(s: PerchSettings, camera: CameraEngineState): Boolean =
+        status.value.forDisplay(s, camera) == CameraStatus.NOT_RECORDING
+
     private val recordingAnnounced = MutableStateFlow(false)
 
     fun onMonitoringPosted() {

@@ -23,6 +23,7 @@ function warnings(link: LinkedCamera) {
   const { battery, storage, backup } = status
   return [
     status.cameraUnavailable && 'Camera unavailable',
+    status.recordingGap && 'Not recording',
     status.paused && 'Recording paused',
     status.throttled && 'Performance limited',
     battery && !battery.charging && (battery.percent ?? 100) <= 20 && 'Low battery',
@@ -65,7 +66,7 @@ export function Health({ links, bar, onOpen, onManage }: Props) {
                 <>
                   <dl>
                     <dt>Recording</dt>
-                    <dd>{status.paused ? 'Paused' : status.recording ? 'Recording' : status.cameraUnavailable ? 'Not recording' : 'Standby'} · {status.videoQuality}</dd>
+                    <dd>{status.paused ? 'Paused' : status.recording ? 'Recording' : status.cameraUnavailable || status.recordingGap ? 'Not recording' : 'Standby'} · {status.videoQuality}</dd>
                     {status.autoRestarts != null && status.autoRestarts > 0 && (
                       <>
                         <dt title="Attempts since the camera service started">Auto restarts</dt>

@@ -66,7 +66,8 @@ data class StatusSnapshot(
     val service: String?,
     val autoRestarts: Int = 0,
     val lastAutoRestart: String? = null,
-    val cameraUnavailable: Boolean = false
+    val cameraUnavailable: Boolean = false,
+    val recordingGap: Boolean = false
 ) {
     fun toJsonMap(): Map<String, Any?> = linkedMapOf(
         "deviceName" to deviceName,
@@ -131,7 +132,9 @@ data class StatusSnapshot(
         "autoRestarts" to autoRestarts,
         "lastAutoRestart" to lastAutoRestart,
         "service" to service
-    )
+    ).apply {
+        if (recordingGap && !paused && !recording && !cameraUnavailable) put("recordingGap", true)
+    }
 }
 
 fun AlertEvent.toJsonMap(): Map<String, Any?> = linkedMapOf(

@@ -740,3 +740,11 @@ They check startup, gaps after success, normal file changes, pause, recovery, ca
 725 JVM tests and 157 Android 15 PerchTest tests passed. Android lint reported 0 errors, 90 warnings and 5 hints.
 The ARM APK passed signature, alignment and bundled asset checks. The emulator ran the debug build.
 No physical phone test. The web viewer and service did not change, so their tests did not run again.
+
+### Beta 61 owner recording warnings
+
+Tests check the 60-second recording gap flag, owner labels, family privacy, legacy status and recovery.
+725 JVM tests, 349 web tests and 157 Android 15 PerchTest tests passed. The web build passed.
+Android lint reported 0 errors, 90 warnings and 5 hints. The emulator ran the debug build.
+The ARM APK passed signature, alignment and asset checks. Both bundled viewers include the new status field.
+No physical phone or real browser checks. The connection service did not change. No deployment.

@@ -67,6 +67,7 @@ export function makeStatus(overrides: Partial<Status> = {}): Status {
     timestamp: 1_730_000_000_000,
     recording: true,
     cameraUnavailable: false,
+    recordingGap: false,
     recordingSeconds: 252,
     segmentMinutes: 5,
     motion: false,

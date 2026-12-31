@@ -101,6 +101,7 @@ export interface Status {
   supportedQualities: VideoQuality[]
   paused: boolean
   cameraUnavailable?: boolean
+  recordingGap?: boolean
   /** It is dark and the camera works with its night settings. */
   night: boolean
   zoom: number
@@ -316,6 +317,8 @@ export function normalizeStatus(raw: unknown): Status {
   if (!isRecord(raw)) throw new TypeError('Status is not an object.')
   const objects = normalizeObjects(raw.objects)
   const { autoRestarts, lastAutoRestart } = raw
+  const ownerWaiting = raw.access !== 'live' && raw.access !== 'clips' &&
+    raw.paused !== true && raw.recording !== true
   return {
     ...(raw.access === 'live' || raw.access === 'clips' ? { access: raw.access } : {}),
     deviceName: stringOr(raw.deviceName, 'Phone'),
@@ -328,8 +331,8 @@ export function normalizeStatus(raw: unknown): Status {
     viewers: numberOr(raw.viewers, 0),
     timestamp: numberOr(raw.timestamp, 0),
     recording: raw.recording === true,
-    cameraUnavailable: raw.access !== 'live' && raw.access !== 'clips' && raw.cameraUnavailable === true &&
-      raw.paused !== true && raw.recording !== true,
+    cameraUnavailable: ownerWaiting && raw.cameraUnavailable === true,
+    recordingGap: ownerWaiting && raw.recordingGap === true && raw.cameraUnavailable !== true,
     recordingSeconds: numberOr(raw.recordingSeconds, 0),
     ...(typeof autoRestarts === 'number' && Number.isSafeInteger(autoRestarts) && autoRestarts >= 0
       ? { autoRestarts }
@@ -509,7 +512,7 @@ export class PerchClient {
     const status = normalizeStatus(raw)
     if (!isGuestCode(this.token)) return status
     // Legacy phones may omit access and include the owner's backup details.
-    return { ...status, access: status.access ?? 'live', backup: null, cameraUnavailable: false }
+    return { ...status, access: status.access ?? 'live', backup: null, cameraUnavailable: false, recordingGap: false }
   }
 
   getStatus(options?: RequestOptions): Promise<Status> {

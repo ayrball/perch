@@ -285,6 +285,7 @@ class RecordingService : Service() {
         val database = PerchApp.instance.database
         val backend = ServiceControlBackend(
             cameraUnavailable = startup::unavailable,
+            recordingGap = startup::recordingGap,
             context = this,
             cameraEngine = cameraEngine,
             preferences = preferences,

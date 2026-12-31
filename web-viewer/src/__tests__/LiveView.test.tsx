@@ -54,6 +54,21 @@ beforeEach(() => {
 })
 
 describe('controls', () => {
+  it('keeps the picture, people, siren and controls during a recording gap', async () => {
+    await openLive({ recording: false, recordingGap: true, people: 1 })
+    const surface = await showPicture()
+    expect(screen.getByText('Person in view, Not recording')).toBeDefined()
+    expect(button('Pause recording').hasAttribute('disabled')).toBe(false)
+    phone.status = { ...phone.status, sirenActive: true }
+    await wait(STATUS_POLL_MS)
+    expect(screen.getByText('Siren is on, Not recording')).toBeDefined()
+    expect(button('Focus on the middle of the picture')).toBe(surface)
+    phone.status = { ...phone.status, recording: true, sirenActive: false }
+    await wait(STATUS_POLL_MS)
+    expect(screen.queryByText(/Not recording/)).toBeNull()
+    expect(screen.getByText('Person in view')).toBeDefined()
+  })
+
   it('warns over a stalled picture and clears on recovery before recording starts', async () => {
     await openLive({ recording: false })
     await showPicture()

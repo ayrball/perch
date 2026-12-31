@@ -158,10 +158,15 @@ class CameraStartupTest {
         settings.value = settings.value.copy(zoom = 2f)
         advanceTimeBy(29_999)
         assertEquals(listOf(CameraStatus.BOUND), updates)
+        assertEquals(false, startup.recordingGap(settings.value, engine.value))
         advanceTimeBy(1)
         runCurrent()
         val warning = startup.status.value
         val requested = settings.value
+        assertEquals(true, startup.recordingGap(requested, bound))
+        assertEquals(false, startup.recordingGap(requested, bound.copy(isRecording = true)))
+        assertEquals(false, startup.recordingGap(requested, bound.copy(isBound = false)))
+        assertEquals(false, startup.recordingGap(requested.copy(continuousRecording = false), bound))
         assertEquals("Not recording", warning.forDisplay(requested, bound).label)
         assertEquals(CameraStatus.BOUND, warning.forDisplay(requested, bound.copy(isRecording = true)))
         assertEquals(CameraStatus.STARTING, warning.forDisplay(requested, bound.copy(isBound = false)))

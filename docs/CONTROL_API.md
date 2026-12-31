@@ -108,6 +108,11 @@ These deadlines do not apply to the ongoing alert stream, video, voice, photos o
 - `cameraUnavailable` is an optional owner-only boolean from beta59. It becomes true after 30 seconds of requested recording without a camera connection.
   A successful connection, a pause or active recording clears it. Never infer it from `recording: false`.
   Older cameras and both family access levels omit it. Treat a missing field as false. Family clients ignore it.
+- From beta61, owner status includes `recordingGap: true` only after 60 seconds without recording while the camera stays fully connected and recording stays enabled.
+  The camera checks the current settings and camera state again before reporting the gap.
+  Recording, pausing, stopping or losing the connection clears the warning. Live video can still work during a gap.
+  Older cameras and both family access levels omit the field. Treat absence as false. Ignore it for known family codes.
+  Never infer a gap from `recording: false`.
 - Owner status includes `autoRestarts`, the number of automatic camera restart attempts since service start.
 - `lastAutoRestart` is `null`, `camera_closed`, `frames_stalled` or `recording_stalled`. Older cameras and family responses omit both fields. An attempt does not confirm recovery.
 - `night`: it is dark and the camera works with its night settings.

@@ -1,5 +1,6 @@
 package com.perch.cam.control
 
+import com.perch.cam.ui.liveStatusLabel
 import com.perch.cam.ui.now
 import com.perch.cam.ui.recordingLabel
 import com.perch.cam.ui.restartNote
@@ -14,10 +15,11 @@ import org.junit.Test
 class AutoRestartStatusTest {
     @Test fun onlyOwnerReceivesRecoveryFields() = runBlocking {
         val fake = FakeBackend()
+        var gap = false
         val backend = object : ControlBackend by fake {
             override suspend fun status() = fake.status().copy(
                 autoRestarts = 2, lastAutoRestart = "frames_stalled",
-                cameraUnavailable = true, recording = false, paused = false
+                cameraUnavailable = !gap, recordingGap = gap, recording = false, paused = false
             )
         }
         val family = listOf(FamilyCode.create("Live", false), FamilyCode.create("Clips", true))
@@ -40,8 +42,20 @@ class AutoRestartStatusTest {
         assertEquals("2 automatic restart attempts since the service started. Last trigger: video frames stopped arriving.",
             viewer.restartNote())
 
+        assertFalse("recordingGap" in owner)
+        for (code in family) assertFalse("cameraUnavailable" in status(code.token))
+        gap = true
+        val warning = status("owner-token")
+        assertEquals(true, warning["recordingGap"])
+        assertFalse(requireNotNull(CameraStatus.from(warning, family = true)).recordingGap)
+        val active = requireNotNull(CameraStatus.from(warning))
+        assertEquals("Not recording", recordingLabel(active))
+        assertEquals("Not recording", liveStatusLabel(active.copy(people = 0, motion = false, siren = false)))
+        assertEquals("Siren · Person now · Not recording", liveStatusLabel(active.copy(people = 1, siren = true)))
         for (code in family) {
             val guest = status(code.token)
+            assertFalse("recordingGap" in guest)
+            assertFalse(requireNotNull(CameraStatus.from(guest + ("recordingGap" to true))).recordingGap)
             assertFalse("cameraUnavailable" in guest)
             assertFalse(requireNotNull(CameraStatus.from(guest + ("cameraUnavailable" to true))).cameraUnavailable)
             assertFalse("autoRestarts" in guest)
@@ -56,6 +70,11 @@ class AutoRestartStatusTest {
         val old = read("recording" to false)
         assertEquals("Live, not recording", now(old))
         assertEquals("Waiting for video", recordingLabel(old))
+        assertFalse(old.recordingGap)
+        assertFalse(read("recordingGap" to "true").recordingGap)
+        assertFalse(read("recordingGap" to true, "paused" to true).recordingGap)
+        assertFalse(read("recordingGap" to true, "recording" to true).recordingGap)
+        assertFalse(read("recordingGap" to true, "cameraUnavailable" to true).recordingGap)
         assertFalse(read("cameraUnavailable" to "true").cameraUnavailable)
         assertFalse(read("cameraUnavailable" to true, "recording" to true).cameraUnavailable)
         assertEquals("Paused", now(read("cameraUnavailable" to true, "paused" to true)))

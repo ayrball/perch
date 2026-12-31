@@ -49,7 +49,8 @@ data class CameraStatus(
     val service: String? = null,
     val autoRestarts: Int = 0,
     val lastAutoRestart: String? = null,
-    val cameraUnavailable: Boolean = false
+    val cameraUnavailable: Boolean = false,
+    val recordingGap: Boolean = false
 ) {
     val hasLivePerson: Boolean get() = !cameraUnavailable && people > 0
     val liveObjects get() = if (cameraUnavailable) emptyList() else objects
@@ -90,6 +91,8 @@ data class CameraStatus(
                 canHear = m["canHear"] == true,
                 speaking = m["speaking"] == true,
                 access = access,
+                recordingGap = access == "owner" && m["recordingGap"] == true &&
+                    m["paused"] != true && m["recording"] != true && m["cameraUnavailable"] != true,
                 cameraUnavailable = access == "owner" && m["cameraUnavailable"] == true &&
                     m["paused"] != true && m["recording"] != true,
                 charging = battery?.get("charging") == true,

@@ -110,6 +110,17 @@ private fun <T : Any> rememberSteady(link: CameraLink, send: suspend (T) -> Unit
     return channel
 }
 
+internal fun liveStatusLabel(s: CameraStatus): String {
+    if (!s.recordingGap || s.access != "owner") {
+        return listOf(now(s), s.quality).filter(String::isNotEmpty).joinToString(", ")
+    }
+    return listOfNotNull(
+        "Siren".takeIf { s.siren },
+        now(s).takeIf { s.hasLivePerson || s.motion },
+        "Not recording"
+    ).joinToString(" · ")
+}
+
 internal fun recordingAction(paused: Boolean, requestedPause: Boolean?): String = when {
     requestedPause == true && !paused -> "Pause requested"
     requestedPause == false && paused -> "Resume requested"
@@ -205,6 +216,7 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val line: @Composable () -> Unit = {
         val person = status?.hasLivePerson == true
+        val gap = owner && status?.recordingGap == true
         val special = message ?: sound.problem ?: when {
             sound.isTalking && sound.isConnected -> "Talking to ${link.name}"
             sound.isTalking || (sound.isListening && !sound.isConnected) -> "Connecting the sound"
@@ -212,9 +224,14 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
             else -> null
         }
         Text(
-            special ?: status?.let { listOf(now(it), it.quality).filter(String::isNotEmpty).joinToString(", ") }.orEmpty(),
+            special ?: status?.let(::liveStatusLabel).orEmpty(),
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (landscape) 6.dp else 12.dp),
-            color = if (special == null && person) palette.accent else palette.muted, fontSize = 15.sp
+            color = when {
+                special != null -> palette.muted
+                person -> palette.accent
+                gap -> palette.danger
+                else -> palette.muted
+            }, fontSize = 15.sp
         )
     }
     val lightOn = light.shown(status?.flashlight == true)

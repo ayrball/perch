@@ -135,7 +135,7 @@ fun GroupTitle(text: String) = Text(
 )
 
 @Composable
-fun ValueRow(label: String, value: String, enabled: Boolean = true, icon: ImageVector? = null, onClick: (() -> Unit)? = null) {
+fun ValueRow(label: String, value: String, enabled: Boolean = true, icon: ImageVector? = null, danger: Boolean = false, onClick: (() -> Unit)? = null) {
     Row(
         Modifier.fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else Modifier)
@@ -148,7 +148,7 @@ fun ValueRow(label: String, value: String, enabled: Boolean = true, icon: ImageV
         }
         Text(
             value, Modifier.weight(1f, fill = false), fontSize = 16.sp, maxLines = 2, textAlign = TextAlign.End, overflow = TextOverflow.Ellipsis,
-            color = if (onClick != null && enabled) palette.accent else palette.muted
+            color = if (danger) palette.danger else if (onClick != null && enabled) palette.accent else palette.muted
         )
     }
 }

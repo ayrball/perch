@@ -117,6 +117,14 @@ describe('Family clip privacy', () => {
     expect(await client.getStatus()).toMatchObject({ access: access ?? 'live', backup: null, cameraUnavailable: false })
   })
 
+  it('ignores a recording gap for a known family code even without access', async () => {
+    const client = new PerchClient({
+      token, controlUrl: 'http://phone.local',
+      fetch: async () => jsonResponse(makeStatus({ recording: false, recordingGap: true })),
+    })
+    expect((await client.getStatus()).recordingGap).toBe(false)
+  })
+
   it('limits family codes to live view when legacy status omits access', async () => {
     phones[FRONT].token = token
     saveCameras([makeCamera({ hosts: ['10.0.0.1'], token })])

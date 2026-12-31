@@ -135,7 +135,10 @@ The warning does not check individual clips or change camera retries.
 From 2.0.0-beta60 (64), the camera phone shows **Not recording** after 60 seconds without recording.
 The timer runs only while the camera is fully connected and recording is on in settings.
 It also covers gaps after a successful recording. Short gaps between files do not trigger a warning.
-Only the camera screen and the existing Android notification show this warning. Viewers see no change.
+In beta60, only the camera screen and the existing Android notification show this warning.
+From 2.0.0-beta61 (65), owners also see **Not recording** in Android and web camera health.
+The live status line can show the same warning while video and controls stay available.
+Family viewers do not receive this warning. Older cameras keep their usual standby labels.
 Recording, pausing, stopping or losing the camera connection clears the warning and resets the timer.
 A lost connection uses the separate 30-second camera warning. Retry and storage rules stay the same.
 

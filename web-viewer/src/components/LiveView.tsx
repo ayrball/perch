@@ -146,7 +146,7 @@ function OwnerView({ link, videoRef, picture, active, backRef, onBack, onSetting
             <h2>{camera.name}</h2>
             <p>
               <span className={status ? 'dot on' : 'dot'} />
-              {[text, paused && 'recording paused', status?.night && 'night'].filter(Boolean).join(', ')}
+              {[text, status?.recordingGap && 'Not recording', paused && 'recording paused', status?.night && 'night'].filter(Boolean).join(', ')}
             </p>
           </div>
           <DisplayControls videoRef={videoRef} />
