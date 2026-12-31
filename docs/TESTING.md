@@ -713,3 +713,13 @@ It checks the two replacement limit, late replies, normal failure retries, Pause
 The ARM APK passed signature, alignment, version and asset checks.
 We did not reproduce a hardware startup hang. CameraX may return the same pending request.
 We skipped live accounts and the unchanged web, service and Drive layout suites.
+
+### Beta 58 camera startup warning
+
+CameraStartupTest checks the 30-second warning with virtual time, including failed reconnection during pause.
+It checks resume, successful recovery, cancellation and extra updates at recording segment boundaries.
+OptionalNotificationInstrumentedTest verified both notification manager attempts with the foreground guard active.
+715 JVM tests and 157 Android 15 PerchTest tests passed. Lint reported 0 errors, 90 warnings and 5 hints.
+The ARM APK passed signature, alignment, version and asset checks.
+We did not cause a physical camera failure or check the warning layout on Samsung.
+We skipped live accounts and the unchanged web, service and Drive layout suites.

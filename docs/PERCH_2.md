@@ -1,4 +1,4 @@
-# Perch 2.0 beta 57
+# Perch 2.0 beta 58
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
@@ -121,6 +121,13 @@ It retries after 1, 3 and 10 seconds. A confirmed entry can trigger immediate ba
 The camera leaves unconfirmed files for later recovery. Closing the app ends these short retries.
 
 ## Camera recovery
+
+If Perch requests recording for 30 seconds without a camera connection, it shows **Camera unavailable. Not recording.**
+The camera screen and the existing Android notification show this message. Perch sends no viewer alert for this warning.
+A failed reconnection counts even if Perch still shows the last video quality.
+If reconnection fails during a pause, the 30-second wait starts when you resume recording.
+The warning clears when Perch connects the camera successfully or you pause recording. **Stop** cancels the wait.
+The warning does not check individual clips or change camera retries.
 
 If CameraX cannot provide the camera at startup, Perch tries again after 1, 2, 4, 8 and 16 seconds.
 It then waits 30 seconds between attempts. These retries continue for reported failures.

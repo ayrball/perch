@@ -51,6 +51,7 @@ import com.perch.cam.camera.ClipPolicy
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.RecordMode
 import com.perch.cam.data.RecordingSummary
+import com.perch.cam.service.CameraStatus
 import com.perch.cam.service.RecordingService
 import com.perch.cam.util.BatteryStatus
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +80,7 @@ fun CameraPhoneScreen(
     val s by prefs.settingsFlow.collectAsState()
     val idle = remember { MutableStateFlow(CameraEngineState()) }
     val engine by (service?.cameraEngine?.engineState ?: idle).collectAsState()
+    val startup = service?.cameraStatus?.collectAsState()?.value
     val noBattery = remember { MutableStateFlow(BatteryStatus()) }
     val battery by (service?.battery ?: noBattery).collectAsState()
     val noViewers = remember { MutableStateFlow(0) }
@@ -107,7 +109,9 @@ fun CameraPhoneScreen(
                 when {
                     !hasCamera -> "Perch can't use the camera"
                     stopped -> "Not recording"
-                    !engine.isRecording -> if (s.continuousRecording) "Starting" else "Recording is paused"
+                    !s.continuousRecording -> CameraStatus.PAUSED.label
+                    startup == CameraStatus.UNAVAILABLE -> CameraStatus.UNAVAILABLE.label
+                    !engine.isRecording -> "Starting"
                     ClipPolicy.effectiveMode(s) == RecordMode.CONTINUOUS -> "Recording everything"
                     engine.isSavingClip -> "Recording a clip now"
                     else -> "Recording motion"

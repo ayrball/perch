@@ -84,6 +84,8 @@ class RecordingService : Service() {
     private val serviceLifecycleOwner = ServiceLifecycleOwner()
     lateinit var cameraEngine: CameraEngine
         private set
+    private lateinit var startup: CameraStartup
+    internal val cameraStatus get() = startup.status
     val battery get() = batteryMonitor.status
     val viewerCount get() = whep.viewerCount
 
@@ -138,6 +140,7 @@ class RecordingService : Service() {
         }
         heartbeat = Heartbeat(this)
         cameraEngine = CameraEngine(this, segmentedRecorder, alertManager, preferences)
+        startup = CameraStartup(preferences.settingsFlow, cameraEngine.engineState)
         retention = RetentionManager(database.recordingDao(), preferences, SegmentedRecorder.recordingDirectory(this))
         publisher = WebRTCPublisher(this, serviceScope)
         siren = SirenPlayer(this)
@@ -384,6 +387,7 @@ class RecordingService : Service() {
         foregroundStarted = true
         // Collect the initial value once, only after Android accepts the foreground service.
         serviceScope.launch { cameraEngine.observeRecording() }
+        serviceScope.launch { startup.observe { updateNotification() } }
     }
 
     /**
@@ -392,21 +396,27 @@ class RecordingService : Service() {
      * listens, or a visitor leaves a message.
      */
     private fun startForegroundCompat() {
+        val content = ongoingContent()
+        val notification = buildOngoingNotification(content)
+        fun start(types: Int) {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, types)
+            lastContent = content
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildOngoingNotification(), 0)
+            start(0)
             return
         }
         val camera = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
         if (PermissionHelper.hasAudioPermission(this)) {
             try {
                 val both = camera or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                ServiceCompat.startForeground(this, NOTIFICATION_ID, buildOngoingNotification(), both)
+                start(both)
                 return
             } catch (e: SecurityException) {
                 Log.w(tag, "The microphone cannot be used from here; going on without it")
             }
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, buildOngoingNotification(), camera)
+        start(camera)
     }
 
     /** The user just allowed the microphone, with the app on screen. */
@@ -416,24 +426,29 @@ class RecordingService : Service() {
 
     /** Refreshes the status notification; once a minute is plenty for a phone that never sleeps. */
     private fun startTimer() {
-        timerJob?.cancel()
+        if (timerJob?.isActive == true) return
         timerJob = serviceScope.launch {
             while (isActive) {
-                updateNotification()
                 heartbeat.beat()
                 delay(NOTIFICATION_REFRESH_MS)
+                updateNotification()
             }
         }
     }
 
-    private fun buildOngoingNotification(): Notification {
+    private data class OngoingContent(val uptime: String, val details: String, val sirenActive: Boolean)
+    private var lastContent: OngoingContent? = null
+
+    private fun ongoingContent(): OngoingContent {
         val elapsedMin = (System.currentTimeMillis() - serviceStartTime) / 60_000
         val uptime = String.format(java.util.Locale.US, "%d:%02d", elapsedMin / 60, elapsedMin % 60)
 
         val engine = cameraEngine.engineState.value
         val details = buildList {
-            add(if (engine.isRecording) "Recording" else "Monitoring")
-            if (engine.isRecordingAudio) add("with sound")
+            val status = cameraStatus.value
+            val recording = status == CameraStatus.BOUND && engine.isRecording
+            add(if (recording) "Recording" else status.label)
+            if (recording && engine.isRecordingAudio) add("with sound")
             when (engine.streamState) {
                 StreamState.LIVE -> add("streaming live")
                 StreamState.CONNECTING, StreamState.RECONNECTING -> add("connecting stream")
@@ -443,6 +458,11 @@ class RecordingService : Service() {
             if (engine.isThermalThrottled) add("reduced quality (phone is hot)")
         }.joinToString(" · ")
 
+        return OngoingContent(uptime, details, siren.active.value)
+    }
+
+    private fun buildOngoingNotification(content: OngoingContent): Notification {
+        val (uptime, details, sirenActive) = content
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -466,7 +486,7 @@ class RecordingService : Service() {
             .setContentIntent(pendingOpen)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", pendingStop)
 
-        if (siren.active.value) {
+        if (sirenActive) {
             val silence = PendingIntent.getService(
                 this, 2,
                 Intent(this, RecordingService::class.java).apply { action = ACTION_STOP_SIREN },
@@ -477,9 +497,16 @@ class RecordingService : Service() {
         return builder.build()
     }
 
-    private fun updateNotification() = optionalNotification {
-        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager.notify(NOTIFICATION_ID, buildOngoingNotification())
+    private fun updateNotification() {
+        if (!foregroundStarted || shutdown.started) return
+        optionalNotification {
+            val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val content = ongoingContent()
+            if (content != lastContent) {
+                notificationManager.notify(NOTIFICATION_ID, buildOngoingNotification(content))
+                lastContent = content
+            }
+        }
     }
 
     private val shutdown = RecordingShutdown(

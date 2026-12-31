@@ -116,7 +116,9 @@ data class CameraEngineState(
     /** What this camera says it can record. */
     val supportedQualities: List<VideoQuality> = emptyList(),
     val lastAutoRestart: String? = null,
-    val autoRestarts: Int = 0
+    val autoRestarts: Int = 0,
+    /** Last completed binding attempt. A successful rebind never publishes a temporary failure. */
+    val isBound: Boolean = false
 ) {
     val people: Int get() = objects.count { it.kind == ObjectKind.PERSON }
 }
@@ -392,6 +394,7 @@ class CameraEngine(
             }
             forgetScene()
             useCasesBound = true
+            _engineState.update { it.copy(isBound = true) }
             lifetime.cancelBindRetry()
             applyZoom()
             applyExposure()
@@ -399,6 +402,7 @@ class CameraEngine(
         } catch (e: Exception) {
             Log.e(tag, "Camera setup failed")
             if (!useCasesBound) {
+                _engineState.update { it.copy(isBound = false) }
                 lifetime.scheduleBindRetry {
                     lifetime.requestRebind()
                     rebindAndResumeIfRequested()

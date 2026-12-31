@@ -52,6 +52,10 @@ class OptionalNotificationInstrumentedTest {
             isAccessible = true
             invoke(service, context)
         }
+        RecordingService::class.java.getDeclaredField("foregroundStarted").apply {
+            isAccessible = true
+            setBoolean(service, true)
+        }
         val update = RecordingService::class.java.getDeclaredMethod("updateNotification")
         update.isAccessible = true
         repeat(2) { update.invoke(service) }
