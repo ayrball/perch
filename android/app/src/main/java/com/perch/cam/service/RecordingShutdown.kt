@@ -45,6 +45,7 @@ internal class RecordingShutdown(
     private val stopSelf: () -> Unit,
     private val warn: (String) -> Unit
 ) {
+    @Volatile // The microphone worker also checks this before sending sound alerts.
     var started = false
         private set
 

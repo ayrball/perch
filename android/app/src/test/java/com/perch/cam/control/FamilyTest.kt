@@ -1,6 +1,7 @@
 package com.perch.cam.control
 
 import com.perch.cam.detection.SoundGate
+import com.perch.cam.detection.SoundTarget
 import com.perch.cam.viewer.CameraStatus
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -86,12 +87,13 @@ class FamilyTest {
 
     @Test fun soundLabelsAndCooldown() {
         val gate = SoundGate()
-        assertNull(gate.accept("Music", 1f, 100))
-        assertNull(gate.accept("Bark", 0.1f, 100))
-        assertNotNull(gate.accept("Bark", 0.9f, 101))
-        assertNull(gate.accept("Bark", 0.9f, 150))
-        assertNotNull(gate.accept("Fire alarm", 0.9f, 155))
-        assertNotNull(gate.accept("Bark", 0.9f, 60101))
+        val clip = { SoundTarget.CLIP }
+        assertNull(gate.accept("Music", 1f, 100, clip))
+        assertNull(gate.accept("Bark", 0.1f, 100, clip))
+        assertNotNull(gate.accept("Bark", 0.9f, 101, clip))
+        assertNull(gate.accept("Bark", 0.9f, 150, clip))
+        assertNotNull(gate.accept("Fire alarm", 0.9f, 155, clip))
+        assertNotNull(gate.accept("Bark", 0.9f, 60101, clip))
     }
 
     @Test fun healthFromStatus() {

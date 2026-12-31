@@ -1,8 +1,25 @@
-# Perch 2.0 beta 73
+# Perch 2.0 beta 74
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Pausing recording
+
+In 2.0.0-beta74 (78), pausing clears the recording timer, sound indicator and current clip status immediately.
+Android can still take time to finish the file. Live video detection can continue during the pause.
+Late motion, person, delivery or sound results cannot turn a quiet paused file into a shared clip.
+They cannot mark a new clip after you resume recording or reconnect the camera.
+During uninterrupted recording, pending results can mark the next file and keep eligible footage from the previous file.
+
+Pausing recording also pauses sound monitoring.
+During uninterrupted recording, Perch can send a sound alert between files and mark the next file when it starts.
+These alerts share a 60-second limit per sound category with alerts during recording retries and storage waits.
+This limit does not block the first sound alert with a clip.
+
+Perch keeps activity it confirmed before the pause, including eligible footage just before the event.
+If stopping fails, Perch keeps a quiet motion clip for the owner only and skips automatic backup.
+When you stop the camera during recording, Perch still waits for pending video detection results.
 
 ## Recording rollover recovery
 

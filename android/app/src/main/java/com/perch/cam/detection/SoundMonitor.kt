@@ -12,9 +12,14 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlinx.coroutines.*
 
+internal enum class SoundTarget { CLIP, GAP, STALE }
+
 internal class SoundGate {
-    private val last = mutableMapOf<String, Long>()
-    fun accept(label: String, score: Float, now: Long): String? {
+    // Both maps have at most three entries, one per recognized sound category.
+    private val lastRecorded = mutableMapOf<String, Long>()
+    private val lastWithoutClip = mutableMapOf<String, Long>()
+
+    fun accept(label: String, score: Float, now: Long, target: (() -> SoundTarget)?): String? {
         if (score !in 0.55f..1f) return null
         val event = when (label) {
             "Bark", "Bow-wow" -> "Possible barking"
@@ -22,9 +27,22 @@ internal class SoundGate {
             "Smoke detector, smoke alarm", "Fire alarm", "Alarm", "Car alarm" -> "Possible alarm"
             else -> return null
         }
-        if (now - (last[event] ?: -60_000L) < 60_000L) return null
-        last[event] = now
+        if (now - (lastRecorded[event] ?: -COOLDOWN_MS) < COOLDOWN_MS) return null
+        // A gap alert must not suppress the first sound with footage. Only a successful
+        // mark on an open file starts the recorded cooldown.
+        when (target?.invoke()) {
+            SoundTarget.CLIP -> lastRecorded[event] = now
+            SoundTarget.GAP -> {
+                if (now - (lastWithoutClip[event] ?: -COOLDOWN_MS) < COOLDOWN_MS) return null
+                lastWithoutClip[event] = now
+            }
+            SoundTarget.STALE, null -> return null
+        }
         return event
+    }
+
+    private companion object {
+        const val COOLDOWN_MS = 60_000L
     }
 }
 
@@ -59,7 +77,7 @@ internal class SoundMonitor(private val context: Context) {
     private val gate = SoundGate()
 
     @SuppressLint("MissingPermission")
-    suspend fun run(available: () -> Boolean, alert: (String) -> Unit) {
+    suspend fun run(available: () -> Boolean, captureEventClip: () -> (() -> SoundTarget)?, alert: (String) -> Unit) {
         fun enabled() = options.getBoolean("enabled", false) && available()
         while (currentCoroutineContext().isActive) {
             delay(2_000)
@@ -73,17 +91,24 @@ internal class SoundMonitor(private val context: Context) {
                             16_000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)))
                     try {
                         val chunk = ShortArray(model.sampleCount)
+                        if (!enabled()) continue
                         mic.startRecording()
                         check(mic.recordingState == AudioRecord.RECORDSTATE_RECORDING)
                         var used = 0
+                        var target: (() -> SoundTarget)? = null
                         while (currentCoroutineContext().isActive && enabled()) {
+                            if (used == 0) target = captureEventClip()
                             val read = mic.read(chunk, used, minOf(1_600, chunk.size - used))
                             check(read > 0)
                             used += read
                             if (used < chunk.size) continue
                             used = 0
-                            for ((label, score) in model.classify(chunk)) {
-                                val event = gate.accept(label, score, SystemClock.elapsedRealtime())
+                            if (!enabled()) break
+                            if (target == null) continue
+                            val scores = model.classify(chunk)
+                            if (!currentCoroutineContext().isActive || !enabled()) break
+                            for ((label, score) in scores) {
+                                val event = gate.accept(label, score, SystemClock.elapsedRealtime(), target)
                                 if (event != null && enabled()) alert(event)
                             }
                         }

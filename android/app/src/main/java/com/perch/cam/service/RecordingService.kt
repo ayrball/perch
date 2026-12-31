@@ -173,13 +173,10 @@ class RecordingService : Service() {
         serviceScope.launch(Dispatchers.IO) {
             com.perch.cam.detection.SoundMonitor(this@RecordingService).run({
                 val s = preferences.settingsFlow.value
-                foregroundStarted && s.continuousRecording && !s.recordAudio && !s.takeMessages &&
+                foregroundStarted && s.continuousRecording && !shutdown.started && !s.recordAudio && !s.takeMessages &&
                     !siren.active.value && !greeter.speaking.value && whep.callCount.value == 0 &&
                     !batteryMonitor.status.value.isOverheating && PermissionHelper.hasAudioPermission(this@RecordingService)
-            }) { label ->
-                cameraEngine.keepEventClip()
-                alertManager.onSound(label)
-            }
+            }, cameraEngine::captureEventClip, alertManager::onSound)
         }
     }
 

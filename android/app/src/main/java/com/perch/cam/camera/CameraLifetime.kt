@@ -1,6 +1,7 @@
 package com.perch.cam.camera
 
 import com.perch.cam.data.PerchSettings
+import com.perch.cam.detection.SoundTarget
 import com.perch.cam.util.RestartBackoff
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -15,11 +16,13 @@ import java.util.concurrent.TimeUnit
 
 /** Main-thread camera ownership. The scheduler returns a function that cancels the delayed task. */
 internal class CameraLifetime(
+    private val stopActivity: (drain: Boolean) -> Unit = {},
     private val schedule: (Long, () -> Unit) -> () -> Unit
 ) {
     @Volatile
     var released = false
         private set
+    @Volatile
     var recordingRequested = false
         private set
     var rebindPending = false
@@ -30,22 +33,30 @@ internal class CameraLifetime(
         private var complete: Boolean? = null
         private var finish: ((Boolean) -> Unit)? = null
         private var finalized = false
+        private var stopping = false
         var stopFailed = false
             private set
 
         // Pause can clear the recording handle before shutdown sees this file.
-        fun tryStop(stop: () -> Unit): Boolean = try {
-            stop()
-            true
-        } catch (_: Exception) {
-            stopFailed = true
-            false
+        fun tryStop(stop: () -> Unit): Boolean {
+            stopping = true
+            return try {
+                stop()
+                true
+            } catch (_: Exception) {
+                stopFailed = true
+                false
+            } finally {
+                stopping = false
+                deliver()
+            }
         }
 
-        fun onFinalize(saveOrDiscard: (forceKeep: Boolean) -> Unit) {
+        fun onFinalize(waitForDrain: Boolean = true, saveOrDiscard: (forceKeep: Boolean) -> Unit) {
             if (finalized) return
             finalized = true
             finish = saveOrDiscard
+            if (!waitForDrain && complete == null) complete = true
             deliver()
         }
 
@@ -56,11 +67,18 @@ internal class CameraLifetime(
         }
 
         private fun deliver() {
+            // A callback inside stop must wait for its success or failure.
+            if (stopping) return
             val drained = complete ?: return
             val action = finish ?: return
             finish = null
             action(stopFailed || !drained)
         }
+    }
+
+    /** Only the last file belongs to shutdown. Older callbacks still finish their own files. */
+    fun finalizeFile(file: FinalFile, lastFile: FinalFile?, saveOrDiscard: (Boolean) -> Unit) {
+        file.onFinalize(waitForDrain = released && file === lastFile, saveOrDiscard = saveOrDiscard)
     }
 
     private class Retry {
@@ -191,15 +209,26 @@ internal class CameraLifetime(
         pending?.cancel?.invoke()
     }
 
-    private var retry: Retry? = null
+    @Volatile private var retry: Retry? = null
     val retryPending: Boolean get() = retry != null
 
     class Storage internal constructor() {
         internal var cancel: (() -> Unit)? = null
     }
 
-    private var storage: Storage? = null
+    @Volatile private var storage: Storage? = null
     val storagePending: Boolean get() = storage != null
+
+    /** The microphone worker can report a sound only while the same recording wait is active. */
+    fun captureSoundWait(): (() -> SoundTarget)? {
+        if (released || !recordingRequested) return null
+        val owner = retry ?: storage ?: return null
+        return {
+            if (!released && recordingRequested && (retry === owner || storage === owner)) {
+                SoundTarget.GAP
+            } else SoundTarget.STALE
+        }
+    }
 
     fun startStorage(launch: (Storage) -> () -> Unit) {
         if (!recordingRequested || storagePending || retryPending) return
@@ -277,6 +306,9 @@ internal class CameraLifetime(
     }
 
     fun pause() {
+        // Close the file to workers before cancelling tasks or asking CameraX to stop.
+        // Only full shutdown waits for pending analysis and detection results.
+        stopActivity(released)
         recordingRequested = false
         val pending = retry
         retry = null
