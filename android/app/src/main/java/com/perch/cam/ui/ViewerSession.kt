@@ -88,6 +88,10 @@ internal class ViewerSession(private val activity: ComponentActivity) {
         manualClearRequired = ViewerAlertPrivacy.needsManualClear(prefs)
     }
 
+    fun warnReplacementBlocked() {
+        notifyUser("Perch kept the old pairing. Clear old alerts, including snoozed alerts, then try pairing again.")
+    }
+
     fun warnRemovalBlocked() {
         notifyUser("Camera still paired. Clear old Perch alerts manually, then try removal again.")
     }

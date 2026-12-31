@@ -1,5 +1,6 @@
 package com.perch.cam.viewer
 
+import android.app.NotificationManager
 import android.content.Context
 import com.perch.cam.data.KeystoreSecretCipher
 import com.perch.cam.data.SecretCipher
@@ -27,14 +28,32 @@ internal fun refreshPairing(
 internal class AlertCameraIds(val ids: List<String>, val complete: Boolean = true)
 
 // An ID can still identify an old notification even when its pairing cannot grant access.
-internal class CameraSnapshot(val cameras: List<PairedCamera>, val alerts: AlertCameraIds) {
+internal class CameraSnapshot(
+    val cameras: List<PairedCamera>,
+    val alerts: AlertCameraIds,
+    previous: CameraSnapshot? = null
+) {
+    // Compare consecutive publications, never just the two values a slow collector observes.
+    // Keep only the identity, not a chain of old snapshots or credentials.
+    private val byId = cameras.distinctBy { it.id }.associateBy { it.id }
+    val access: Map<String, AlertAccess> = byId.mapValues { (id, camera) ->
+        val retained = previous?.let { prior ->
+            val old = prior.byId[id]
+            if (old != null && old.token == camera.token && old.service == camera.service) prior.access[id] else null
+        }
+        retained ?: AlertAccess(id)
+    }
+
+    fun resolve(expected: AlertAccess): PairedCamera? =
+        if (access[expected.id] === expected) byId[expected.id] else null
+
     fun edit(change: (List<PairedCamera>) -> List<PairedCamera>, persist: (String) -> Unit): CameraSnapshot? {
         // Never rewrite a partial list, even for an automatic address refresh.
         if (!alerts.complete) return null
         val next = change(cameras)
         if (next == cameras) return this
         persist(MiniJson.stringify(mapOf("cameras" to next.map { it.toMap() })))
-        return CameraSnapshot(next, AlertCameraIds(next.map { it.id }))
+        return CameraSnapshot(next, AlertCameraIds(next.map { it.id }), this)
     }
 }
 
@@ -66,7 +85,7 @@ internal fun readCameraSnapshot(stored: String?, decrypt: (String) -> String): C
     return CameraSnapshot(cameras, AlertCameraIds(ids, complete))
 }
 
-/** Reads can overlap. Only edits and publication share a monitor, never alert cleanup. */
+/** Reads can overlap. Serialize publication with final alert checks. Never hold a list lock during cleanup. */
 internal class CameraListState(initial: CameraSnapshot) {
     private val current = MutableStateFlow(initial)
     val snapshots = current.asStateFlow()
@@ -78,12 +97,27 @@ internal class CameraListState(initial: CameraSnapshot) {
         paired.value = next.cameras
     }
 
-    @Synchronized
-    fun edit(change: (List<PairedCamera>) -> List<PairedCamera>, persist: (String) -> Unit): Boolean {
-        val updated = current.value.edit(change, persist) ?: return false
-        publish(updated)
-        return true
-    }
+    fun edit(change: (List<PairedCamera>) -> List<PairedCamera>, persist: (String) -> Unit): Boolean =
+        synchronized(ViewerAlertPrivacy) {
+            val updated = current.value.edit(change, persist) ?: return false
+            publish(updated)
+            true
+        }
+
+    fun add(camera: PairedCamera, cancel: (String, Int) -> Unit, persist: (String) -> Unit): CameraStore.Addition =
+        synchronized(ViewerAlertPrivacy) {
+            val before = current.value
+            if (!before.alerts.complete) return CameraStore.Addition.BLOCKED
+            val replacing = before.cameras.any { it.id == camera.id && it.token != camera.token }
+            if (replacing && !ViewerAlertPrivacy.clearCamera(camera.id, cancel)) {
+                return CameraStore.Addition.ALERTS_PENDING
+            }
+            edit({ list ->
+                if (list.none { it.id == camera.id }) list + camera
+                else list.map { if (it.id == camera.id) camera else it }
+            }, persist)
+            CameraStore.Addition.ADDED
+        }
 
     suspend fun retry(read: suspend () -> String?, decrypt: (String) -> String) {
         val before = current.value
@@ -103,10 +137,10 @@ internal class CameraListState(initial: CameraSnapshot) {
             }
         } ?: return
         val context = currentCoroutineContext()
-        synchronized(this) {
+        synchronized(ViewerAlertPrivacy) {
             context.ensureActive()
             // Another viewer may already have recovered the list and edited it.
-            if (current.value === before) publish(recovered)
+            if (current.value === before) publish(CameraSnapshot(recovered.cameras, recovered.alerts, before))
         }
     }
 }
@@ -124,16 +158,16 @@ class CameraStore private constructor(context: Context, private val cipher: Secr
 
     internal suspend fun retryIfIncomplete() = state.retry({ stored() }, cipher::decrypt)
 
-    /** Pairing a camera again replaces its old entry, in the same place. */
-    fun add(camera: PairedCamera) = edit { list ->
-        if (list.any { it.id == camera.id }) list.map { if (it.id == camera.id) camera else it } else list + camera
-    }
+    enum class Addition { BLOCKED, ADDED, ALERTS_PENDING }
+
+    fun add(camera: PairedCamera): Addition = state.add(camera, { tag, number ->
+        app.getSystemService(NotificationManager::class.java).cancel(tag, number)
+    }, ::persist)
 
     enum class Removal { BLOCKED, REMOVED, ALERTS_PENDING }
 
     fun remove(id: String): Removal {
         if (!alertIds.complete) return Removal.BLOCKED
-        // Enter privacy first. No store edit acquires the privacy monitor.
         return ViewerAlertPrivacy.removeCamera(app, id) {
             edit { list -> list.filterNot { it.id == id } }
         }
@@ -145,9 +179,11 @@ class CameraStore private constructor(context: Context, private val cipher: Secr
     }
 
     private fun edit(change: (List<PairedCamera>) -> List<PairedCamera>): Boolean =
-        state.edit(change) { json ->
-            prefs.edit().putString(KEY, cipher.encrypt(json)).apply()
-        }
+        state.edit(change, ::persist)
+
+    private fun persist(json: String) {
+        prefs.edit().putString(KEY, cipher.encrypt(json)).apply()
+    }
 
     companion object {
         private const val KEY = "cameras"

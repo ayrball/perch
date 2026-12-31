@@ -35,8 +35,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -71,7 +69,7 @@ class ViewerAlertService : Service() {
 
     private val tag = "Perch:ViewerAlerts"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val watchers = HashMap<String, Job>()
+    private var watchers: AlertWatchers? = null
     private val connected = ConcurrentHashMap.newKeySet<String>()
     /** Cameras with an older Perch that cannot send alerts. */
     private val outdated = ConcurrentHashMap.newKeySet<String>()
@@ -91,26 +89,26 @@ class ViewerAlertService : Service() {
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Perch::Alert").apply { setReferenceCounted(false) }
     }
 
-    private var observing = false
-
-    private fun observeCameras() {
-        if (observing) return
-        observing = true
-        val store = CameraStore.get(this)
-        scope.launch {
-            combine(store.cameras, preferences.settingsFlow) { cameras, s -> (if (s.wantsViewerAlerts) cameras else emptyList()).map { Triple(it.id, it.token, it.service) } to s.remoteAlerts }
-                .distinctUntilChanged()
-                .collect { (keys, remote) ->
-                    watchers.values.forEach { it.cancel() }
-                    watchers.values.forEach { it.join() }
-                    watchers.keys.forEach(::cancelOffline)
-                    liveOnly.clear()
-                    watchers.clear()
-                    connected.clear()
-                    outdated.clear()
-                    watch(keys.map { it.first }, remote)
-                }
-        }
+    private fun observeCameras(startId: Int) {
+        val observer = watchers ?: AlertWatchers(
+            scope, CameraStore.get(this).snapshots, preferences.settingsFlow,
+            remove = { id ->
+                cancelOffline(id)
+                connected.remove(id)
+                outdated.remove(id)
+                liveOnly.remove(id)
+            },
+            count = { size ->
+                total = size
+                if (size > 0) showState()
+            },
+            stop = { id -> stopSelfResult(id) },
+            watch = { pairing, remote ->
+                val away = if (remote) ViewerTunnels.get(this@ViewerAlertService) else null
+                watchCamera(pairing, CameraClient(away = away, camera = pairing::current))
+            }
+        ).also { watchers = it }
+        observer.start(startId)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -120,45 +118,27 @@ class ViewerAlertService : Service() {
         val started = plan.promote(
             foreground = { ServiceCompat.startForeground(this, VIEWER_STATUS.id, ongoing(), type) },
             warn = { ResumeNotifier.notify(this, ResumeNotifier.Reason.ALERTS_BLOCKED) },
-            stop = { stopSelf() },
+            stop = { stopSelfResult(startId) },
             clear = { ResumeNotifier.cancelViewer(this) }
         )
         if (!started) return START_NOT_STICKY
-        observeCameras()
+        observeCameras(startId)
         return START_STICKY
     }
 
-    private fun watch(ids: List<String>, remote: Boolean) {
-        if (ids.isEmpty()) {
-            stopSelf()
-            return
-        }
-        total = ids.size
-        watchers.keys.filterNot { it in ids }.forEach { watchers.remove(it)?.cancel(); connected.remove(it); outdated.remove(it) }
-        val store = CameraStore.get(this)
-        ids.forEach { id ->
-            watchers.getOrPut(id) {
-                scope.launch {
-                    watchCamera(id, CameraClient(away = if (remote) ViewerTunnels.get(this@ViewerAlertService) else null) { store.cameras.value.first { it.id == id } }) {
-                        store.cameras.value.firstOrNull { it.id == id }?.name ?: "Camera"
-                    }
-                }
-            }
-        }
-        showState()
-    }
-
-    private suspend fun watchCamera(id: String, client: CameraClient, name: () -> String): Unit = coroutineScope {
+    private suspend fun watchCamera(pairing: AlertPairing, client: CameraClient): Unit = coroutineScope {
+        val id = pairing.id
         var warning: Job? = null
         val grace = AlertWarningGrace()
         val tunnels = ViewerTunnels.get(this@ViewerAlertService)
         val networks = tunnels.networks
         val cameraBack = tunnels.cameraBack.filter { it == id }.map { Unit }
         val delivery = AlertDelivery(
+            cameraId = id,
             read = { seen.getLong(id, -1L) },
-            save = { remember(id, it) },
+            save = { eventId -> pairing.saveSeen(eventId) { remember(id, it) } },
             choice = { preferences.settingsFlow.value.viewerAlerts },
-            notify = { event, more, whenMs -> show(client, name(), event, more, whenMs) }
+            notify = { event, more, whenMs -> show(client, pairing, event, more, whenMs) }
         )
         fun markConnected() {
             outdated.remove(id)
@@ -177,6 +157,7 @@ class ViewerAlertService : Service() {
                 networks.watch(expected) {
                     client.watchEvents(
                         onOpen = { cameraNow ->
+                            pairing.current()
                             delivery.catchUp(cameraNow, client::events)
                             // A quiet camera waits 50 seconds before its first heartbeat.
                             // Only the initial connection can show as connected on headers.
@@ -185,12 +166,14 @@ class ViewerAlertService : Service() {
                             if (warning == null && failures == 0) markConnected()
                         },
                         onHealthy = {
+                            pairing.current()
                             clearWarning()
                             failures = 0
                             markConnected()
                         },
                         onEvent = { event ->
                             // The phone may fall asleep again right after the message arrived.
+                            pairing.current()
                             wakeLock.acquire(WAKE_MS)
                             delivery.live(event)
                         }
@@ -218,11 +201,11 @@ class ViewerAlertService : Service() {
                 delay(120_000)
                 val coroutine = currentCoroutineContext()
                 ViewerNotifications.offline(grace) {
-                    ViewerAlertPrivacy.post(viewerPrefs) { locked ->
+                    pairing.commit { camera ->
                         coroutine.ensureActive()
-                        if (CameraStore.get(this@ViewerAlertService).cameras.value.none { it.id == id }) return@post
+                        val locked = ViewerAlertPrivacy.locked(viewerPrefs)
                         getSystemService(NotificationManager::class.java).notify(id, OFFLINE_ID,
-                            ViewerAlertPrivacy.offlineNotification(this@ViewerAlertService, id, name(), locked))
+                            ViewerAlertPrivacy.offlineNotification(this@ViewerAlertService, id, camera.name, locked))
                     }
                 }
             }
@@ -238,11 +221,14 @@ class ViewerAlertService : Service() {
 
     private fun remember(id: String, eventId: Long) = seen.edit().putLong(id, eventId).apply()
 
-    private suspend fun show(client: CameraClient, camera: String, event: CameraEvent, more: Int, whenMs: Long) {
+    private suspend fun show(client: CameraClient, pairing: AlertPairing, event: CameraEvent, more: Int, whenMs: Long) {
+        if (event.cameraId != pairing.id) return
         val picture = ViewerAlertPrivacy.fetchPicture(viewerPrefs, event.hasSnapshot) {
             withTimeoutOrNull(8_000) {
                 try {
-                    client.snapshotBitmap(event.id, maxEdge = 960)
+                    pairing.fetchSnapshot(event.cameraId) {
+                        client.snapshotBitmap(event.id, maxEdge = 960)
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -251,10 +237,10 @@ class ViewerAlertService : Service() {
             }
         }
         val coroutine = currentCoroutineContext()
-        ViewerAlertPrivacy.post(viewerPrefs) { locked ->
+        pairing.commit { camera ->
             coroutine.ensureActive()
-            if (CameraStore.get(this).cameras.value.none { it.id == event.cameraId }) return@post
-            val notification = ViewerAlertPrivacy.eventNotification(this, camera, event, more, whenMs, picture, locked)
+            val locked = ViewerAlertPrivacy.locked(viewerPrefs)
+            val notification = ViewerAlertPrivacy.eventNotification(this, camera.name, event, more, whenMs, picture, locked)
             getSystemService(NotificationManager::class.java).notify(event.cameraId, ALERT_ID, notification)
         }
     }
@@ -295,7 +281,7 @@ class ViewerAlertService : Service() {
         scope.cancel()
         ViewerNotifications.shutdown(
             clearOffline = {
-                if (observing) {
+                if (watchers != null) {
                     getSystemService(NotificationManager::class.java).activeNotifications
                         .filter { it.id == OFFLINE_ID }.forEach { cancelOffline(it.tag) }
                 }

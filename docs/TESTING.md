@@ -797,3 +797,11 @@ It checks pending camera and settings requests, repeated taps and recreation wit
 Android lint reported 0 errors, 79 warnings and 6 hints. The emulator ran debug builds.
 The ARM APK passed signature, alignment, test exclusion and asset checks.
 No real phone, live account or actual boot refusal checks. Web and connection service code did not change.
+
+### Beta 67 viewer alerts after a pairing change
+
+777 JVM tests, 168 Android 15 PerchTest tests and 3 isolated UI tests passed.
+The new JVM tests cover changed access, rapid reversals, stale alert delivery, repeated starts and late shutdown.
+Android lint reported 0 errors, 79 warnings and 6 hints.
+The emulator ran debug builds. The ARM APK passed signature, alignment, test exclusion and asset checks.
+No physical phone or live account tests. Web and connection service code did not change.

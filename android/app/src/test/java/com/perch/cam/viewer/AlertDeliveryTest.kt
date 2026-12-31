@@ -23,7 +23,7 @@ class AlertDeliveryTest {
     private val notices = mutableListOf<Pair<Long, Int>>()
     private val noticeTimes = mutableListOf<Long>()
     private val viewerTime = now + 86_400_000
-    private val alerts = AlertDelivery({ seen }, { seen = it }, { mode }, { viewerTime }) { event, more, whenMs ->
+    private val alerts = AlertDelivery("cam-1", { seen }, { seen = it }, { mode }, { viewerTime }) { event, more, whenMs ->
         failure?.let { throw it }
         notices.add(event.id to more)
         noticeTimes.add(whenMs)
@@ -31,6 +31,16 @@ class AlertDeliveryTest {
 
     private fun event(id: Long, at: Long = now, kind: EventKind = EventKind.PERSON) =
         CameraEvent("cam-1", id, kind, "Visitor", "", at, false, ClipState.NONE, null, 0, false, null)
+
+    @Test fun foreignEventsCannotNotifyOrAdvanceEitherCursorPath() {
+        val foreign = event(8).copy(cameraId = "another")
+        runBlocking { alerts.live(foreign) }
+        assertThrows(IOException::class.java) {
+            runBlocking { alerts.catchUp(now) { _, _ -> listOf(event(7), foreign) } }
+        }
+        assertEquals(-1L, seen)
+        assertTrue(notices.isEmpty())
+    }
 
     @Test fun notificationUsesViewerClockWithoutChangingRecordedTime() = runBlocking {
         val recorded = event(2, now - 40_000)

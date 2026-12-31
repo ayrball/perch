@@ -289,7 +289,7 @@ class AlertNetworkTest {
         val client = CameraClient { PairedCamera("cam-1", "Porch", port, "viewer-test", listOf("127.0.0.1")) }
         val notices = mutableListOf<Long>()
         var seen = -1L
-        val delivery = AlertDelivery({ seen }, { seen = it }, { ViewerAlerts.ALL }) { event, _, _ ->
+        val delivery = AlertDelivery("cam-1", { seen }, { seen = it }, { ViewerAlerts.ALL }) { event, _, _ ->
             notices.add(event.id)
         }
         val ready = CompletableDeferred<Unit>()

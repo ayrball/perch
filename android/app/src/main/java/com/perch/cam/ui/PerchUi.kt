@@ -270,7 +270,11 @@ fun PerchUi(
                 { pages.add(Page.LocalDrive) }, becomeCamera, back
             )
             Page.AddCamera -> AddCameraScreen({
-                if (store.add(it)) back() else viewer.warnAboutCameraList()
+                when (store.add(it)) {
+                    CameraStore.Addition.ADDED -> back()
+                    CameraStore.Addition.BLOCKED -> viewer.warnAboutCameraList()
+                    CameraStore.Addition.ALERTS_PENDING -> viewer.warnReplacementBlocked()
+                }
             }, back)
             is Page.CameraSettings -> links.firstOrNull { it.id == page.id }
                 ?.let {

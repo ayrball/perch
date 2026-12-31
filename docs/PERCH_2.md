@@ -1,4 +1,4 @@
-# Perch 2.0 beta 66
+# Perch 2.0 beta 67
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
@@ -392,6 +392,14 @@ Tap the notice to open Perch. Unlock the viewer if requested. Perch retries even
 The notice contains no camera details. Tapping it cancels any pending request to open a camera or settings.
 Perch clears the notice when monitoring starts, you select **Nothing**, or it confirms an empty list.
 Android can block the notice or prevent its removal. Open the viewer manually if needed.
+
+In 2.0.0-beta67 (71), Perch clears the camera's event and offline notifications before changing its access code.
+This includes switching from owner access to family access for the same camera.
+If Android refuses cleanup, Perch keeps the old pairing. Clear old alerts, including snoozed alerts. Then try pairing again.
+Using the same code to update a name or address does not require cleanup.
+An old connection cannot use the new code, post alerts or mark events as seen after the switch.
+This also applies if you immediately restore the original code or remove and add the same camera.
+Perch keeps healthy connections when Android starts monitoring again. It restarts cancelled connections.
 
 ## Interrupted backups
 
