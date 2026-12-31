@@ -12,13 +12,13 @@ import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.UploadStatus
 import com.perch.cam.storage.RetentionManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.util.concurrent.atomic.AtomicBoolean
 import java.io.File as JavaFile
 
 class DriveUploadWorker(
@@ -42,27 +42,14 @@ class DriveUploadWorker(
         val prefs = PerchPreferences(applicationContext)
         val settings = prefs.settingsFlow.value
 
-        // A brief interruption must also stop the quota retry and the rest of this run.
-        val interrupted = AtomicBoolean(false)
-        fun current(): Boolean {
-            if (interrupted.get()) return false
-            // Read settings again after Android returns in case the account changed.
-            val unmetered = if (prefs.settingsFlow.value.wifiOnly) activeNetworkUnmetered() else null
-            if (!BackupRunPolicy.allows(settings, prefs.settingsFlow.value, unmetered)) interrupted.set(true)
-            return !interrupted.get()
-        }
-
-        fun canClaim(): Boolean {
-            if (!BackupRunPolicy.matches(settings, prefs.settingsFlow.value)) interrupted.set(true)
-            return !interrupted.get()
-        }
-
-        return withBackupDatabaseRecovery(
-            runAttemptCount, ::current,
+        val guard = BackupRunGuard(settings, { prefs.settingsFlow.value }, ::activeNetworkUnmetered)
+        val result = withBackupDatabaseRecovery(
+            runAttemptCount, guard::current,
             status = { BackupStatusStore.get(applicationContext) }
         ) {
-            uploadQueue(prefs, settings, ::current, ::canClaim)
+            uploadQueue(prefs, settings, guard::current, guard::canClaim)
         }
+        return guard.finish(result, runAttemptCount)
     }
 
     private suspend fun uploadQueue(
@@ -154,7 +141,10 @@ class DriveUploadWorker(
             val manager = applicationContext.getSystemService(ConnectivityManager::class.java) ?: return null
             val network = manager.activeNetwork ?: return null
             val caps = manager.getNetworkCapabilities(network) ?: return null
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) && manager.activeNetwork == network
+            val unmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            BackupRunPolicy.stableUnmetered(network, unmetered, manager.activeNetwork)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: RuntimeException) {
             null
         }

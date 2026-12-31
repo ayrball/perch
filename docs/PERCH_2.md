@@ -71,6 +71,10 @@ This also works when no recordings need an upload. Perch skips retries and furth
 
 ## Backup retries
 
+From 2.0.0-beta62 (66), Perch stops the run if Android cannot determine whether the network is metered.
+This applies when **Only on Wi-Fi** is on and the backup settings and account still match.
+WorkManager retries up to 8 times. A confirmed metered connection does not trigger this retry.
+
 If the recording database fails during backup, Perch stops the run and schedules up to 8 retries.
 The next successful cleanup clears the temporary warning, even when no recordings need an upload.
 

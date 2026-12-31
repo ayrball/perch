@@ -748,3 +748,12 @@ Tests check the 60-second recording gap flag, owner labels, family privacy, lega
 Android lint reported 0 errors, 90 warnings and 5 hints. The emulator ran the debug build.
 The ARM APK passed signature, alignment and asset checks. Both bundled viewers include the new status field.
 No physical phone or real browser checks. The connection service did not change. No deployment.
+
+### Beta 62 backup recovery on network changes
+
+Six new JVM tests cover missing network information, a network change during the check,
+the retry limit, cancellation, pending sign-in warnings, and changes to backup settings.
+731 JVM tests and 157 Android 15 PerchTest tests passed. Android lint reported 0 errors, 90 warnings and 5 hints.
+The emulator ran the debug build. The ARM APK passed signature, alignment and asset checks.
+Tests simulated network changes. No real phone or Google Drive account was used.
+The web viewer and connection service did not change. Their tests did not run again.
