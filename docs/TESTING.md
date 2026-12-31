@@ -814,3 +814,14 @@ Playback tests include an address that returns while camera status stays unchang
 Lint reported 0 errors, 79 warnings and 6 hints. PerchTest ran debug builds.
 The ARM APK passed signature, alignment, test exclusion and asset checks.
 No physical network switch, real camera or live service tests. Web and service code did not change.
+
+### Beta 69 Android viewer network recovery
+
+808 JVM tests, 171 Android 15 PerchTest tests and 3 isolated UI tests passed.
+Simulated switches include two networks with identical addresses and changes during discovery and live offer preparation.
+The local clip relay tests cover range requests, isolation of credentials, cancellation and shutdown.
+Android MediaPlayer prepared generated silence without starting audio playback.
+A cancelled socket can return EOF or a connection reset. The test accepts both and still fails on timeout.
+Lint reported 0 errors, 79 warnings and 6 hints. PerchTest ran debug builds.
+The ARM APK passed signature, alignment, test exclusion and asset checks.
+No physical network switch, hardware playback or live service tests. Web and service code did not change.

@@ -2,6 +2,7 @@ package com.perch.cam.viewer
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import com.perch.cam.away.AwayRoute
 import com.perch.cam.away.ViewerTunnels
 import kotlinx.coroutines.CancellationException
@@ -19,6 +20,23 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Dns
 
+// The callback counts even short A -> B -> A transitions. Check activeNetwork as well:
+// Android can switch the default before delivering the callback to ViewerTunnels.
+internal fun viewerNetwork(context: Context, networks: AlertNetwork<Network>): () -> LanNetwork? {
+    val connectivity = context.applicationContext.getSystemService(ConnectivityManager::class.java) ?: return { null }
+    return {
+        val generation = networks.generation
+        connectivity.activeNetwork?.let { network ->
+            val dns = object : Dns {
+                override fun lookup(hostname: String) = network.getAllByName(hostname).toList()
+            }
+            LanNetwork(network.socketFactory, dns) {
+                connectivity.activeNetwork == network && networks.generation == generation
+            }
+        }
+    }
+}
+
 sealed interface LinkState {
     object Connecting : LinkState
     data class Online(val status: CameraStatus) : LinkState
@@ -33,12 +51,12 @@ class CameraLink internal constructor(
     val id: String,
     scope: CoroutineScope,
     away: AwayRoute? = null,
-    cleanupNetwork: CleanupNetwork = { null },
+    lanNetwork: () -> LanNetwork? = { null },
     internal val access: AlertAccess? = null, // Only the phone viewing itself has no store entry.
     private val camera: () -> PairedCamera?,
     private val onStatus: (CameraStatus) -> Unit = {}
 ) {
-    val client = CameraClient(away = away, cleanupNetwork = cleanupNetwork, camera = camera)
+    val client = CameraClient(away = away, lanNetwork = lanNetwork, camera = camera)
     val name: String get() = camera()?.name ?: "Camera"
     internal val current: PairedCamera? get() = camera()
 
@@ -75,7 +93,7 @@ class CameraLink internal constructor(
 class CameraLinks internal constructor(
     private val snapshots: StateFlow<CameraSnapshot>,
     private val away: AwayRoute?,
-    private val cleanupNetwork: CleanupNetwork = { null },
+    private val lanNetwork: () -> LanNetwork? = { null },
     private val refresh: (AlertAccess, CameraStatus) -> Unit
 ) {
     private class Entry(val scope: CoroutineScope, val link: CameraLink)
@@ -100,7 +118,7 @@ class CameraLinks internal constructor(
                     id = access.id,
                     scope = scope,
                     away = away,
-                    cleanupNetwork = cleanupNetwork,
+                    lanNetwork = lanNetwork,
                     access = access,
                     camera = { snapshots.value.resolve(access) },
                     onStatus = { refresh(access, it) }
@@ -116,14 +134,9 @@ class CameraLinks internal constructor(
 
         fun get(context: Context): CameraLinks = instance ?: synchronized(this) {
             val store = CameraStore.get(context)
-            val connectivity = context.applicationContext.getSystemService(ConnectivityManager::class.java)
-            instance ?: CameraLinks(store.snapshots, ViewerTunnels.get(context), cleanupNetwork = {
-                connectivity?.activeNetwork?.let { network ->
-                    network.socketFactory to object : Dns {
-                        override fun lookup(hostname: String) = network.getAllByName(hostname).toList()
-                    }
-                }
-            }, refresh = store::refresh).also { instance = it }
+            val tunnels = ViewerTunnels.get(context)
+            instance ?: CameraLinks(store.snapshots, tunnels, viewerNetwork(context, tunnels.networks), store::refresh)
+                .also { instance = it }
         }
 
         /** The camera phone looking at its own clips, through the same API as every other viewer. */

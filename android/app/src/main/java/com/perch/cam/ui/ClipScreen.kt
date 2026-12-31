@@ -247,30 +247,49 @@ private fun Player(
             if (allowed() && link.state.value != LinkState.SignedOut) failed = true
             return@WhileVisible
         }
-        address = playback.url
-        video.setOnPreparedListener { p ->
-            length = p.duration
-            // An event near the end of a short clip still shows something.
-            video.seekTo(position.coerceIn(0, (p.duration - 1_000).coerceAtLeast(0)))
-            if (playWhenReady) video.start()
-        }
-        video.setOnCompletionListener { position = length; playWhenReady = false }
-        video.setOnErrorListener { _, _, _ -> failed = true; true }
-        ensureActive()
-        if (!allowed() || link.state.value == LinkState.SignedOut) return@WhileVisible
-        if (link.state.value !is LinkState.Online) {
-            failed = true
-            return@WhileVisible
-        }
-        video.setVideoURI(Uri.parse(playback.url), playback.headers)
         try {
-            while (link.current != null) {
-                playing = video.isPlaying
-                if (playing && !dragging) position = video.currentPosition
-                delay(200)
+            playback.withSource { source, headers ->
+                ensureActive()
+                if (!allowed() || link.state.value == LinkState.SignedOut) return@withSource
+                if (!playback.current()) {
+                    attempt++
+                    return@withSource
+                }
+                if (link.state.value !is LinkState.Online) {
+                    failed = true
+                    return@withSource
+                }
+                address = playback.url
+                video.setOnPreparedListener { p ->
+                    if (!playback.current()) return@setOnPreparedListener
+                    length = p.duration
+                    // An event near the end of a short clip still shows something.
+                    video.seekTo(position.coerceIn(0, (p.duration - 1_000).coerceAtLeast(0)))
+                    if (playWhenReady) video.start()
+                }
+                video.setOnCompletionListener { position = length; playWhenReady = false }
+                video.setOnErrorListener { _, _, _ -> failed = true; true }
+                try {
+                    video.setVideoURI(Uri.parse(source), headers)
+                    while (allowed() && link.state.value != LinkState.SignedOut) {
+                        if (!playback.current()) {
+                            // A replacement network can have the same URL and Online state.
+                            attempt++
+                            break
+                        }
+                        if (failed) break
+                        playing = video.isPlaying
+                        if (playing && !dragging) position = video.currentPosition
+                        delay(200)
+                    }
+                } finally {
+                    video.stopPlayback()
+                }
             }
-        } finally {
-            video.stopPlayback()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failed = true
         }
     }
     DisposableEffect(video) { onDispose { video.stopPlayback() } }

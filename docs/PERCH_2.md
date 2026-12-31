@@ -1,8 +1,26 @@
-# Perch 2.0 beta 67
+# Perch 2.0 beta 69
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Android viewer network changes
+
+In 2.0.0-beta69 (73), the Android viewer checks the camera again when Android changes the default network.
+This applies even when both networks use the same IP address.
+Perch uses the same Android network for the identity check and subsequent local requests.
+On a stable network, status checks and controls reuse that proof.
+Without a default network, Perch skips local network addresses.
+The camera phone can still view its own clips. The remote tunnel remains available when connected.
+
+Android's VideoView can retry or seek on its own. It cannot select the verified network.
+For local network clips, Perch gives VideoView a temporary address on the viewer phone and no camera code.
+Perch checks the route for each new request and forwards only the requested clip.
+The viewer checks playback every 200 milliseconds and tries to resume near the last position after a switch.
+Buffered video may continue briefly. If playback fails, select **Retry** after the camera reconnects.
+A transfer already in progress can finish on its original network. Restart an interrupted download.
+This check depends on Android reporting network changes.
+It cannot detect another device taking the same address on an unchanged network.
 
 ## Siren
 

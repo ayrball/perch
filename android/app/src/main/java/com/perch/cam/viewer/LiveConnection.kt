@@ -48,8 +48,8 @@ class LiveConnection(private val context: Context, private val client: CameraCli
     }
 
     private suspend fun session(sink: VideoSink, onConnected: () -> Unit) {
-        // Decided once: the offer has to match the way it is sent.
-        val away = client.awayServers()
+        val route = client.prepareLive()
+        val away = route.awayServers
         val gathering = IceGathering(away != null)
         val connected = CompletableDeferred<Unit>()
         val ended = CompletableDeferred<String>()
@@ -82,7 +82,7 @@ class LiveConnection(private val context: Context, private val client: CameraCli
             pc.setLocalDescriptionSuspend(pc.createOfferSuspend())
             gathering.await()
             val offer = pc.localDescription?.description ?: throw IOException("No local SDP")
-            val (answer, opened) = client.openLive(offer, away != null)
+            val (answer, opened) = route.openLive(offer)
             session = opened
             pc.setRemoteDescriptionSuspend(SessionDescription(SessionDescription.Type.ANSWER, answer))
             withTimeoutOrNull(CONNECT_TIMEOUT_MS) { connected.await() } ?: throw IOException("Timed out")

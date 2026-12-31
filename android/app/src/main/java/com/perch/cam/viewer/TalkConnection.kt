@@ -73,8 +73,8 @@ class TalkConnection(private val context: Context, private val client: CameraCli
 
     /** Stays connected until cancelled. Throws when it cannot connect, or the connection ends. */
     suspend fun run(onConnected: (hears: Boolean) -> Unit): Nothing {
-        // Decided once: the offer has to match the way it is sent.
-        val away = client.awayServers()
+        val route = client.prepareLive()
+        val away = route.awayServers
         val gathering = IceGathering(away != null)
         val connected = CompletableDeferred<Unit>()
         val ended = CompletableDeferred<String>()
@@ -102,7 +102,7 @@ class TalkConnection(private val context: Context, private val client: CameraCli
             )
             pc.setLocalDescriptionSuspend(pc.createOfferSuspend())
             gathering.await()
-            val (answer, opened) = client.openLive(pc.localDescription?.description ?: throw IOException("No local SDP"), away != null)
+            val (answer, opened) = route.openLive(pc.localDescription?.description ?: throw IOException("No local SDP"))
             session = opened
             pc.setRemoteDescriptionSuspend(SessionDescription(SessionDescription.Type.ANSWER, answer))
             synchronized(lock) {

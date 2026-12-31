@@ -104,8 +104,12 @@ class ViewerAlertService : Service() {
             },
             stop = { id -> stopSelfResult(id) },
             watch = { pairing, remote ->
-                val away = if (remote) ViewerTunnels.get(this@ViewerAlertService) else null
-                watchCamera(pairing, CameraClient(away = away, camera = pairing::current))
+                val tunnels = ViewerTunnels.get(this@ViewerAlertService)
+                watchCamera(pairing, CameraClient(
+                    away = tunnels.takeIf { remote },
+                    lanNetwork = viewerNetwork(this@ViewerAlertService, tunnels.networks),
+                    camera = pairing::current
+                ))
             }
         ).also { watchers = it }
         observer.start(startId)

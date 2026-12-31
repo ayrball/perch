@@ -27,6 +27,7 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.webrtc.PeerConnection
+import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -159,9 +160,10 @@ class CameraClientTest {
         val playback = requireNotNull(client.playback(42))
         assertEquals("http://127.0.0.1:$port/api/clips/42/video", playback.url)
         assertEquals("Bearer ${home.token}", playback.headers["Authorization"])
-        val session = requireNotNull(client.openLive("v=0 offer").second)
+        val session = requireNotNull(client.prepareLive().openLive("v=0 offer").second)
         state.add(home.copy(token = "replacement"), { _, _ -> }) {}
         assertNull(client.url("/x"))
+        assertFalse(playback.current())
         assertNull(client.playback(42))
         assertTrue(runCatching { client.flashlight(true) }.exceptionOrNull() is CancellationException)
         assertFalse(backend.flashlight)
@@ -174,7 +176,11 @@ class CameraClientTest {
             peer.soTimeout = 5_000
             val original = home.copy(port = peer.localPort, hosts = listOf("localhost"), service = "https://old.invalid")
             val state = CameraListState(CameraSnapshot(listOf(original), AlertCameraIds(listOf(original.id))))
-            val links = CameraLinks(state.snapshots, null) { _, _ -> }
+            val links = CameraLinks(state.snapshots, null, lanNetwork = {
+                LanNetwork(SocketFactory.getDefault(), object : Dns {
+                    override fun lookup(hostname: String) = listOf(InetAddress.getByName("127.0.0.1"))
+                }) { true }
+            }) { _, _ -> }
             val access = state.snapshots.value.access.getValue(original.id)
             state.refresh(access, requireNotNull(CameraStatus.from(mapOf("cameraId" to original.id)))) {}
             val link = links.forCameras().single()
@@ -226,7 +232,7 @@ class CameraClientTest {
         // Every lookup yields a different network with the same IPs.
         var lookups = 0
         val used = mutableListOf<Int>()
-        val client = CameraClient(cleanupNetwork = {
+        val client = CameraClient(lanNetwork = {
             val network = ++lookups
             val sockets = object : SocketFactory() {
                 override fun createSocket() = Socket().also { used.add(network) }
@@ -235,7 +241,7 @@ class CameraClientTest {
                 override fun createSocket(host: String, port: Int, local: InetAddress, bind: Int): Socket = error("Unexpected socket")
                 override fun createSocket(host: InetAddress, port: Int, local: InetAddress, bind: Int): Socket = error("Unexpected socket")
             }
-            sockets to dns
+            LanNetwork(sockets, dns) { true }
         }) { error("Cleanup looked up the current pairing") }
         ServerSocket(0, 4, loopback).use { peer ->
             peer.soTimeout = 5_000
@@ -278,7 +284,7 @@ class CameraClientTest {
 
     @Test fun lanCleanupSkipsMissingNetwork() = runBlocking {
         var checked = false
-        val client = CameraClient(cleanupNetwork = { checked = true; null }) { home }
+        val client = CameraClient(lanNetwork = { checked = true; null }) { home }
         val endpoint = URL("http://127.0.0.2:$port/api/whep/s1")
         client.closeLive(CameraClient.LiveSession(endpoint, home, viaTunnel = false))
         assertTrue(checked)
@@ -297,12 +303,93 @@ class CameraClientTest {
         assertTrue(backend.closedSessions.isEmpty())
     }
 
+    @Test fun removalDuringFinalTunnelLookupSendsNoOffer() {
+        var lookup = {}
+        val route = object : AwayRoute {
+            override suspend fun connect(camera: PairedCamera) = this@CameraClientTest.port
+            override fun port(camera: PairedCamera): Int { lookup(); return this@CameraClientTest.port }
+            override fun iceServers(camera: PairedCamera) = emptyList<PeerConnection.IceServer>()
+        }
+        withLink(home.copy(hosts = emptyList(), service = "https://test.invalid"), route) { state, client ->
+            val prepared = client.prepareLive()
+            assertTrue(prepared.awayServers != null)
+            lookup = { state.edit({ emptyList() }) {} }
+            val error = runCatching { prepared.openLive("v=0 offer") }.exceptionOrNull()
+            assertTrue(error is CancellationException)
+            assertNull(backend.openedFromAway)
+            assertTrue(backend.closedSessions.isEmpty())
+        }
+    }
+
+    @Test fun firstTunnelOfferWorksBeforePollingButCannotFollowAReplacementPort() = runBlocking {
+        var tunnelPort = port
+        val tunnel = object : AwayRoute {
+            override suspend fun connect(camera: PairedCamera) = tunnelPort
+            override fun port(camera: PairedCamera) = tunnelPort
+            override fun iceServers(camera: PairedCamera) = emptyList<PeerConnection.IceServer>()
+        }
+        val remote = home.copy(hosts = emptyList(), service = "https://test.invalid")
+        val client = CameraClient(away = tunnel) { remote }
+        val first = client.prepareLive()
+        assertTrue(first.awayServers != null)
+        client.closeLive(requireNotNull(first.openLive("v=0 first").second))
+        assertEquals(true, backend.openedFromAway)
+
+        backend.openedFromAway = null
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { temporary ->
+            tunnelPort = temporary.localPort
+            val pending = client.prepareLive()
+            // The original camera is reachable again, but this offer used a different tunnel.
+            tunnelPort = port
+            val error = runCatching { pending.openLive("v=0 stale") }.exceptionOrNull()
+            assertTrue(error is IOException)
+            assertNull(backend.openedFromAway)
+        }
+    }
+
+    @Test fun changingRouteDuringOfferRequiresNewCandidatesInBothDirections() = runBlocking {
+        val camera = home.copy(hosts = listOf("camera.invalid"), service = "https://test.invalid")
+        val dns = object : Dns {
+            override fun lookup(hostname: String) = listOf(InetAddress.getByName("127.0.0.1"))
+        }
+        var atHome = true
+        val tunnel = object : AwayRoute {
+            override suspend fun connect(camera: PairedCamera) = this@CameraClientTest.port
+            override fun port(camera: PairedCamera) = this@CameraClientTest.port.takeUnless { atHome }
+            override fun iceServers(camera: PairedCamera) = emptyList<PeerConnection.IceServer>()
+        }
+        val client = CameraClient(away = tunnel, lanNetwork = {
+            if (atHome) LanNetwork(SocketFactory.getDefault(), dns) { atHome } else null
+        }) { camera }
+        val homeVideo = client.prepareLive()
+        assertNull(homeVideo.awayServers)
+        atHome = false
+        val video = runCatching { homeVideo.openLive("v=0 video") }.exceptionOrNull()
+        assertTrue(video is IOException)
+        assertNull(backend.openedFromAway)
+        val awayVideo = client.prepareLive()
+        assertTrue(awayVideo.awayServers != null)
+        client.closeLive(requireNotNull(awayVideo.openLive("v=0 video").second))
+        assertEquals(true, backend.openedFromAway)
+
+        backend.openedFromAway = null
+        val awayTalk = client.prepareLive()
+        atHome = true
+        val talk = runCatching { awayTalk.openLive("v=0 audio") }.exceptionOrNull()
+        assertTrue(talk is IOException)
+        assertNull(backend.openedFromAway)
+        val homeTalk = client.prepareLive()
+        assertNull(homeTalk.awayServers)
+        client.closeLive(requireNotNull(homeTalk.openLive("v=0 audio").second))
+        assertEquals(false, backend.openedFromAway)
+    }
+
     @Test fun removalDuringOfferCleansUpBeforeDiscardingAnswer() = withLink { state, client ->
         backend.openLiveResult = {
             state.edit({ emptyList() }) {}
             WhepAnswer("s1", "v=0 answer")
         }
-        assertTrue(runCatching { client.openLive("v=0 offer") }.exceptionOrNull() is CancellationException)
+        assertTrue(runCatching { client.prepareLive().openLive("v=0 offer") }.exceptionOrNull() is CancellationException)
         assertEquals(listOf("s1"), backend.closedSessions)
     }
 
@@ -333,7 +420,7 @@ class CameraClientTest {
 
     @Test
     fun startsAndEndsLiveVideo() = runBlocking {
-        val (answer, path) = client().openLive("v=0 offer")
+        val (answer, path) = client().prepareLive().openLive("v=0 offer")
         assertEquals("v=0 answer", answer)
         client().closeLive(path!!)
         assertEquals(listOf("s1"), backend.closedSessions)

@@ -11,9 +11,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
-import java.net.URL
 import java.net.UnknownHostException
 
 class ViewerErrorTest {
@@ -22,48 +20,30 @@ class ViewerErrorTest {
     private var camera = PairedCamera("cam", "Door", 8080, "test-code", listOf("camera.invalid"))
     private val client = CameraClient { camera }
 
+    private fun response(code: Int) = Response.Builder()
+        .request(Request.Builder().url("http://camera.invalid/").build())
+        .protocol(Protocol.HTTP_1_1)
+        .code(code)
+        .message(detail)
+        .body(payload.toResponseBody())
+        .build()
+
     @Test fun okHttpLeavesErrorBodyUnreadAndKeepsStatus() {
-        val response = Response.Builder()
-            .request(Request.Builder().url("http://camera.invalid/").build())
-            .protocol(Protocol.HTTP_1_1)
-            .code(409)
-            .message(detail)
-            .body(payload.toResponseBody())
-            .build()
-        response.use {
+        for (code in listOf(302, 400, 403, 404, 409, 503, 599)) response(code).use { result ->
             val error = assertThrows(CameraHttpException::class.java) {
-                client.failOnError(response, "camera.invalid")
+                client.failOnError(result, "camera.invalid")
             }
-            assertEquals(409, error.status)
-            assertEquals("Check that the camera is ready and supports this action.", viewerErrorMessage(error))
-            assertEquals(viewerErrorMessage(error), error.message)
-            assertEquals(payload, response.body!!.string())
-        }
-    }
-
-    private fun connection(code: Int) = object : HttpURLConnection(URL("http://camera.invalid/")) {
-        var requestedBody = false
-        override fun getResponseCode() = code
-        override fun getErrorStream() = payload.byteInputStream().also { requestedBody = true }
-        override fun connect() = error("No network in this test")
-        override fun disconnect() = Unit
-        override fun usingProxy() = false
-    }
-
-    @Test fun urlConnectionIgnoresPrivateBodyAndKeepsNonSuccessStatus() {
-        for (code in listOf(302, 400, 403, 404, 503, 599)) {
-            val conn = connection(code)
-            val error = assertThrows(CameraHttpException::class.java) { client.failOnError(conn) }
             assertEquals(code, error.status)
-            assertFalse(conn.requestedBody)
+            if (code == 409) assertEquals("Check that the camera is ready and supports this action.", viewerErrorMessage(error))
             assertFalse(viewerErrorMessage(error).contains("synthetic-private"))
             assertEquals(viewerErrorMessage(error), error.message)
+            assertEquals(payload, result.body!!.string())
         }
     }
 
     @Test fun rateLimitOnlyMeansRefusalForTheSamePreviouslyRefusedCode() {
         fun failure(code: Int) = assertThrows(CameraHttpException::class.java) {
-            client.failOnError(connection(code))
+            response(code).use { client.failOnError(it, "camera.invalid") }
         }
         assertEquals(429, failure(429).status)
         assertEquals(401, failure(401).status)
@@ -71,7 +51,7 @@ class ViewerErrorTest {
         camera = camera.copy(token = "replacement-test-code")
         assertEquals(429, failure(429).status)
         assertEquals(401, failure(401).status)
-        client.failOnError(connection(204))
+        response(204).use { client.failOnError(it, "camera.invalid") }
         assertEquals(429, failure(429).status)
     }
 
