@@ -53,7 +53,7 @@ function whyNoSound(settings: CameraSettings | null): string {
 
 /** Everything over the live picture of one camera. */
 export function LiveView(props: LiveViewProps) {
-  return accessOf(props.link) ? <FamilyView {...props} /> : <OwnerView {...props} />
+  return accessOf(props.link) ? <FamilyView {...props} /> : <OwnerView key={props.link.pairing?.id} {...props} />
 }
 
 function FamilyView({ link, active, backRef, onBack, videoRef }: LiveViewProps) {
@@ -81,13 +81,16 @@ function OwnerView({ link, videoRef, picture, active, backRef, onBack, onSetting
   const { zoom, exposure, zooming, adjust } = useAdjust(link, fail)
   const { settings, error: settingsError, save } = useSettings(client, active)
   const canHear = status?.canHear ?? false
-  const sound = useSound(whepUrl, camera.token, canHear, tunnel, client?.networkSignal)
+  const sound = useSound(whepUrl, camera.token, canHear, tunnel, client?.networkSignal, client?.signal)
   const [panel, setPanel] = useState<Panel | null>(null)
   const [confirming, setConfirming] = useState<'siren' | 'restart' | null>(null)
   const [boxes, setBoxes] = useState(loadBoxes)
   const speaker = useRef<HTMLAudioElement>(null)
   const talkPossible = canTalk()
   const idle = useIdle(active && !panel && !confirming && sound.talk === 'off')
+
+  // Confirmations belong to a connection. Drafts stay with this pairing through reconnects.
+  useEffect(() => setConfirming(null), [client])
 
   const limits = status?.limits
   const canZoom = limits !== undefined && limits.maxZoom > limits.minZoom

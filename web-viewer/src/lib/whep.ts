@@ -63,6 +63,57 @@ export interface WhepSession {
   sender: RTCRtpSender | null
   /** Absolute URL of the session resource to DELETE on teardown, if the server provided one. */
   resourceUrl: string | null
+  disconnect: () => Promise<void>
+}
+
+// A tunnel may still have video and sound sessions when its client is retired.
+export const TUNNEL_CLEANUP_MS = 2000
+interface Sessions {
+  count: number
+  closing: boolean
+  limit: AbortController
+  deletion?: RequestInit
+  timer?: ReturnType<typeof setTimeout>
+}
+const sessions = new WeakMap<Tunnel, Sessions>()
+
+function sessionsFor(tunnel: Tunnel): Sessions {
+  let active = sessions.get(tunnel)
+  if (!active) {
+    active = { count: 0, closing: false, limit: new AbortController() }
+    sessions.set(tunnel, active)
+  }
+  return active
+}
+
+/** During teardown only a DELETE built from the original POST response may use the tunnel. */
+export function tunnelRequestAllowed(tunnel: Tunnel, init?: RequestInit): boolean {
+  const active = sessions.get(tunnel)
+  return !active?.closing || (!!init && active.deletion === init && !active.limit.signal.aborted)
+}
+
+function finish(tunnel: Tunnel, active: Sessions) {
+  if (active.limit.signal.aborted) return
+  clearTimeout(active.timer)
+  active.limit.abort()
+  tunnel.close()
+}
+
+export function closeAfterWhep(tunnel: Tunnel) {
+  const active = sessionsFor(tunnel)
+  if (active.closing) return
+  active.closing = true
+  if (!active.count) return finish(tunnel, active)
+  active.timer = setTimeout(() => finish(tunnel, active), TUNNEL_CLEANUP_MS)
+}
+
+function holdTunnel(tunnel: Tunnel) {
+  const active = sessionsFor(tunnel)
+  if (active.closing) throw new DOMException('Aborted', 'AbortError')
+  active.count++
+  return () => {
+    if (--active.count === 0 && active.closing) finish(tunnel, active)
+  }
 }
 
 function headers(token: string, base: Record<string, string> = {}): Record<string, string> {
@@ -114,7 +165,9 @@ export async function whepConnect(
   const offerSdp = pc.localDescription?.sdp
   if (!offerSdp) throw new WhepError(`This browser could not start live ${sound ? 'sound' : 'video'}.`)
 
+  const release = tunnel ? holdTunnel(tunnel) : undefined
   const request = requestAbort(signal, networkSignal)
+  let retained = false
   try {
     if (request.signal.aborted) throw new DOMException('Aborted', 'AbortError')
     let response: Response
@@ -142,18 +195,35 @@ export async function whepConnect(
     }
 
     const resourceUrl = resolveResource(response.headers.get('Location'), whepUrl)
-
+    let ended = false
+    const disconnect = async () => {
+      if (ended || !resourceUrl) return
+      ended = true
+      try {
+        await deleteSession(resourceUrl, token, tunnel, networkSignal)
+      } finally {
+        release?.()
+      }
+    }
+    retained = !!resourceUrl
+    // A 201 already allocated a session, even if the answer body or the peer is still pending.
+    const cancel = () => { void disconnect() }
+    request.signal.addEventListener('abort', cancel)
     try {
+      if (request.signal.aborted) throw new DOMException('Aborted', 'AbortError')
       const answerSdp = await response.text()
       if (request.signal.aborted) throw new DOMException('Aborted', 'AbortError')
       await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp })
     } catch {
-      if (resourceUrl) await whepDisconnect(resourceUrl, token, tunnel, networkSignal)
+      await disconnect()
       throw new WhepError('The camera sent an invalid answer.')
+    } finally {
+      request.signal.removeEventListener('abort', cancel)
     }
 
-    return { resourceUrl, sender: sound ? transceiver.sender : null }
+    return { resourceUrl, disconnect, sender: sound ? transceiver.sender : null }
   } finally {
+    if (!retained) release?.()
     request.detach()
   }
 }
@@ -162,11 +232,29 @@ export async function whepConnect(
 export async function whepDisconnect(
   resourceUrl: string, token: string, tunnel?: Tunnel | null, networkSignal?: AbortSignal,
 ): Promise<void> {
-  if (networkSignal?.aborted) return
+  if (tunnel && !tunnelRequestAllowed(tunnel)) return
+  await deleteSession(resourceUrl, token, tunnel, networkSignal)
+}
+
+async function deleteSession(
+  resourceUrl: string, token: string, tunnel?: Tunnel | null, networkSignal?: AbortSignal,
+): Promise<void> {
+  const active = tunnel && sessions.get(tunnel)
+  const signal = active?.limit.signal ?? networkSignal
+  if (networkSignal?.aborted || signal?.aborted) return
   try {
-    await (tunnel?.fetch ?? fetch)(resourceUrl, {
-      method: 'DELETE', keepalive: true, redirect: 'error', headers: headers(token), signal: networkSignal,
-    })
+    const init: RequestInit = {
+      method: 'DELETE', keepalive: true, redirect: 'error', headers: headers(token), signal,
+    }
+    // The tunnel checks this exact request synchronously, before opening its data channel.
+    if (active) active.deletion = init
+    let sent: Promise<Response>
+    try {
+      sent = (tunnel?.fetch ?? fetch)(resourceUrl, init)
+    } finally {
+      if (active) active.deletion = undefined
+    }
+    await sent
   } catch {
     // The server expires abandoned sessions on its own.
   }

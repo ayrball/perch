@@ -97,6 +97,7 @@ export async function viewerTicket(service: string, room: string, signal: AbortS
   signal.throwIfAborted()
   const response = await request(session.client, '/v1/tickets', AbortSignal.any([signal, AbortSignal.timeout(15000)]),
     JSON.stringify({ room, role: 'viewer' }))
+  signal.throwIfAborted()
   if (response.status === 401) accountEvents.dispatchEvent(new Event('expired'))
   if (response.status === 429) {
     retryAfter = Date.now() + 60000

@@ -834,3 +834,12 @@ The tests cover pending tunnel status, delayed volume edits, clip cancellation a
 TypeScript and the production web build passed. Android lint reported 0 errors, 79 warnings and 6 hints.
 The ARM APK passed signature, alignment, test exclusion and exact web asset checks.
 No physical network switch, manual browser or hosted service tests. The isolated Android UI suite did not change.
+
+### Beta 71 web viewer pairing changes
+
+388 web tests, 808 JVM tests and 171 Android 15 PerchTest tests passed.
+Simulated browser tests cover delayed storage events, replacement codes, account changes and stale commands.
+They check video and sound cleanup, clip selection, message drafts and alert clicks across reconnects.
+TypeScript and the production web build passed. Android lint reported 0 errors, 79 warnings and 6 hints.
+The ARM APK passed signature, alignment, test exclusion and exact web asset checks.
+No live account, physical phone or manual browser tests. The separate Android UI suite did not change.

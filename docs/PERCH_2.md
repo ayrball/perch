@@ -1,8 +1,25 @@
-# Perch 2.0 beta 70
+# Perch 2.0 beta 71
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Web viewer pairing changes
+
+In 2.0.0-beta71 (75), removing a camera or changing its code, port or service ends the old connection.
+Changing accounts also ends the previous account's connections.
+The viewer cancels pending requests and ignores old controls and replies, even after you add the same camera again.
+It cannot recall commands the camera already received.
+
+The viewer stops live video and talk. WHEP is the protocol that starts and ends these sessions.
+The viewer can still close the original WHEP session on the original network.
+A remote tunnel allows up to two seconds for this cleanup and blocks other requests.
+After a browser network change, the viewer skips local session cleanup as in beta 70.
+
+A name change or address list update keeps a working connection if its address is still listed.
+Other cameras stay connected.
+Alerts and message drafts survive a reconnect to the same pairing.
+Removing a pairing clears its event list and closes its open clip, even if you add the same code again.
 
 ## Web viewer network changes
 

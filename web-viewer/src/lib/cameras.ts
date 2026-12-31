@@ -10,6 +10,9 @@ export interface Camera {
   service?: string
 }
 
+/** Name and address refreshes can keep a working connection. */
+export const pairingKey = ({ id, port, token, service }: Camera) => JSON.stringify([id, port, token, service])
+
 export const STORAGE_KEY = 'perch.viewer.cameras.v2'
 export const MODE_KEY = 'perch.viewer.mode'
 /** The single-camera settings of earlier versions. They hold a token, so they are deleted. */
@@ -114,16 +117,24 @@ function storage(): Storage | null {
   }
 }
 
-export function loadCameras(key = STORAGE_KEY): Camera[] {
+export function parseStoredCameras(value: string | null): Camera[] {
   try {
-    const store = storage()
-    if (key === STORAGE_KEY) store?.removeItem(OLD_STORAGE_KEY)
-    const parsed: unknown = JSON.parse(store?.getItem(key) ?? '[]')
+    const parsed: unknown = JSON.parse(value ?? '[]')
     if (!Array.isArray(parsed)) return []
     return parsed
       .map(parseCamera)
       .filter(camera => camera !== null)
       .reduce<Camera[]>(withCamera, [])
+  } catch {
+    return []
+  }
+}
+
+export function loadCameras(key = STORAGE_KEY): Camera[] {
+  try {
+    const store = storage()
+    if (key === STORAGE_KEY) store?.removeItem(OLD_STORAGE_KEY)
+    return parseStoredCameras(store?.getItem(key) ?? null)
   } catch {
     return []
   }

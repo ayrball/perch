@@ -27,14 +27,16 @@ export function MessagesPanel({ client, cameraName, insteadOfTalking, focusField
   const list = useRef<HTMLUListElement>(null)
 
   const run = async (command: (client: PerchClient) => Promise<void>, done: string): Promise<boolean> => {
-    if (!client || busy) return false
+    if (!client || client.inactive || busy) return false
     setBusy(true)
     setNotice(null)
     try {
       await command(client)
+      if (client.inactive) return false
       setNotice({ text: done, failed: false })
       return true
     } catch (reason) {
+      if (client.inactive) return false
       setNotice({ text: describeError(reason), failed: true })
       return false
     } finally {

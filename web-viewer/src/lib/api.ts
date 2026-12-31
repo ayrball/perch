@@ -498,18 +498,14 @@ const readProof = (raw: unknown): Proof | null =>
 
 const timedOut = () => new NetworkError('The camera did not answer in time.')
 
-/** Keep both cancellations active through the response body, including on browsers without AbortSignal.any. */
-export function requestAbort(signal?: AbortSignal, networkSignal?: AbortSignal) {
+/** Keep all cancellations active through the response body, even without AbortSignal.any. */
+export function requestAbort(...signals: (AbortSignal | undefined)[]) {
   const controller = new AbortController()
   const cancel = () => controller.abort()
-  if (signal?.aborted || networkSignal?.aborted) cancel()
-  else {
-    signal?.addEventListener('abort', cancel)
-    networkSignal?.addEventListener('abort', cancel)
-  }
+  if (signals.some(signal => signal?.aborted)) cancel()
+  else for (const signal of signals) signal?.addEventListener('abort', cancel)
   const detach = () => {
-    signal?.removeEventListener('abort', cancel)
-    networkSignal?.removeEventListener('abort', cancel)
+    for (const signal of signals) signal?.removeEventListener('abort', cancel)
   }
   return { signal: controller.signal, cancel, detach }
 }
@@ -521,11 +517,24 @@ export class PerchClient {
   private readonly token: string
   private readonly fetch: ClientConfig['fetch']
 
-  constructor(config: ClientConfig) {
+  constructor(config: ClientConfig, private readonly lifetime = new AbortController()) {
     this.networkSignal = config.networkSignal
     this.fetch = config.fetch
     this.baseUrl = config.controlUrl.replace(/\/+$/, '')
     this.token = config.token
+  }
+
+  /** A retired client cannot be reused, even if its address and code come back. */
+  get signal(): AbortSignal {
+    return this.lifetime.signal
+  }
+
+  get inactive(): boolean {
+    return this.signal.aborted || !!this.networkSignal?.aborted
+  }
+
+  retire(): void {
+    this.lifetime.abort()
   }
 
   private readonly readStatus = (raw: unknown): Status => {
@@ -579,7 +588,9 @@ export class PerchClient {
 
   /** What the device at this address makes of `challenge`. The access code is not sent. */
   async getProof(challenge: string, { signal, timeoutMs }: RequestOptions = {}): Promise<Proof | null> {
-    const open = new PerchClient({ controlUrl: this.baseUrl, token: '', fetch: this.fetch, networkSignal: this.networkSignal })
+    const open = new PerchClient({
+      controlUrl: this.baseUrl, token: '', fetch: this.fetch, networkSignal: this.networkSignal,
+    }, this.lifetime)
     const guest = isGuestCode(this.token) ? '&guest=' + this.token.split('.')[0] : ''
     return open.request('GET', `/api/hello?challenge=${challenge}${guest}`, readProof, undefined, { signal, timeoutMs })
   }
@@ -673,7 +684,7 @@ export class PerchClient {
    * never ends it by itself. The events come without their clip.
    */
   async streamEvents(signal: AbortSignal, onOpen: () => void, onEvent: (event: PerchEvent) => void): Promise<never> {
-    const { signal: active, cancel, detach } = requestAbort(signal, this.networkSignal)
+    const { signal: active, cancel, detach } = requestAbort(signal, this.networkSignal, this.signal)
     let timer = setTimeout(cancel, REQUEST_TIMEOUT_MS)
     try {
       const response = await this.send('/api/events/stream', { method: 'GET', signal: active })
@@ -688,7 +699,10 @@ export class PerchClient {
         timer = setTimeout(cancel, STREAM_SILENCE_MS)
         const { done, value } = await reader.read()
         if (done || active.aborted) break
-        read(decoder.decode(value, { stream: true })).forEach(onEvent)
+        for (const event of read(decoder.decode(value, { stream: true }))) {
+          if (active.aborted) throw new NetworkError()
+          onEvent(event)
+        }
       }
       throw new NetworkError()
     } catch (error) {
@@ -702,7 +716,7 @@ export class PerchClient {
 
   private send(path: string, init: RequestInit): Promise<Response> {
     // Old callbacks can still run before React replaces the controls.
-    if (this.networkSignal?.aborted || init.signal?.aborted) throw new NetworkError()
+    if (this.inactive || init.signal?.aborted) throw new NetworkError()
     const send: Tunnel['fetch'] = this.fetch ?? fetch
     return send(`${this.baseUrl}${path}`, {
       ...init,
@@ -720,7 +734,7 @@ export class PerchClient {
     body?: unknown,
     { signal, timeoutMs = REQUEST_TIMEOUT_MS }: RequestOptions = {},
   ): Promise<T> {
-    const { signal: active, cancel, detach } = requestAbort(signal, this.networkSignal)
+    const { signal: active, cancel, detach } = requestAbort(signal, this.networkSignal, this.signal)
     const timer = setTimeout(cancel, timeoutMs)
 
     try {
@@ -757,7 +771,7 @@ export class PerchClient {
     signal: AbortSignal,
     onProgress?: (received: number, total: number | null) => void,
   ): Promise<Blob> {
-    const { signal: active, cancel, detach } = requestAbort(signal, this.networkSignal)
+    const { signal: active, cancel, detach } = requestAbort(signal, this.networkSignal, this.signal)
     let timer = setTimeout(cancel, DOWNLOAD_STALL_MS)
     const moving = () => {
       clearTimeout(timer)

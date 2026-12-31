@@ -227,7 +227,7 @@ describe('what the camera reports', () => {
     network.mockImplementationOnce(() => new Promise(resolve => (answer = resolve)))
     await wait(STATUS_POLL_MS)
 
-    link.applyStatus(makeStatus({ flashlight: true }))
+    link.applyStatus(link.state.client!, makeStatus({ flashlight: true }))
     answer(jsonResponse(makeStatus({ flashlight: false })))
     await wait()
 

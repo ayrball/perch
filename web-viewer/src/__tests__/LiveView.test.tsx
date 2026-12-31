@@ -7,7 +7,7 @@ import { IDLE_MS } from '../hooks/useIdle'
 import { HOLD_MS } from '../hooks/usePressToTalk'
 import type { Status } from '../lib/api'
 import { STATUS_POLL_MS } from '../lib/cameraLink'
-import { saveCameras } from '../lib/cameras'
+import { saveCameras, STORAGE_KEY } from '../lib/cameras'
 import { FakePeerConnection, installFakeRtc } from '../test-utils/fakeRtc'
 import { jsonResponse, makeCamera, makeMessage, makeStatus } from '../test-utils/fixtures'
 import { fakeNetwork, fakePhone, type FakePhone } from '../test-utils/network'
@@ -415,6 +415,27 @@ describe('sound', () => {
 
 describe('stored messages', () => {
   const list = () => within(screen.getByRole('list', { name: 'Stored messages' }))
+
+  it('keeps a draft through first connect but clears it when the pairing is removed and added again', async () => {
+    let answer!: (response: Response) => void
+    network.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    render(<App />)
+    click(/^Open Front door/)
+    click('Messages')
+    const draft = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Say something' })
+    fireEvent.change(draft(), { target: { value: 'Leave it here' } })
+    answer(jsonResponse(phone.status))
+    await wait()
+    await wait()
+    expect(draft().value).toBe('Leave it here')
+    const oldValue = localStorage.getItem(STORAGE_KEY)
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY, oldValue, newValue: '[]' })) })
+    await wait()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    click('Messages')
+    expect(draft().value).toBe('')
+    expect(phone.said).toEqual([])
+  })
 
   it('plays one with one tap, adds and deletes', async () => {
     await openLive()

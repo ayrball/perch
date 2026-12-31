@@ -1,9 +1,9 @@
 import { publicMode } from './account'
 import { awayKeys, canSeal, newChallenge } from './awayKeys'
 import { PerchApiError, PerchClient, RateLimitedError, UnauthorizedError, type Status } from './api'
-import { mergeHosts, type Camera } from './cameras'
+import { mergeHosts, pairingKey, type Camera } from './cameras'
 import { cameraBack, canTunnel, openTunnel, type Tunnel } from './tunnel'
-import { backoffDelay } from './whep'
+import { backoffDelay, closeAfterWhep } from './whep'
 
 export type Connection = 'connecting' | 'online' | 'offline' | 'unauthorized' | 'rate_limited' | 'paused'
 
@@ -86,7 +86,7 @@ export class CameraLink {
 
   private camera: Camera
   private readonly onState: (state: LinkState) => void
-  private readonly onCamera: (camera: Camera) => void
+  private readonly onCamera: (camera: Camera, previous: Camera) => void
   private way: Way | null = null
   /** The tunnel is connected, but its first status has not yet won the search. */
   private pendingTunnel: AbortSignal | null = null
@@ -95,6 +95,7 @@ export class CameraLink {
   private timer: ReturnType<typeof setTimeout> | undefined
   /** Aborts whatever request is running; a new one is made for every step. */
   private step = new AbortController()
+  private pairing = new AbortController()
   private stopped = false
   /** Bumped whenever a command result is adopted, so an older poll cannot overwrite it. */
   private adopted = 0
@@ -102,12 +103,16 @@ export class CameraLink {
   constructor(
     camera: Camera,
     onState: (state: LinkState) => void,
-    onCamera: (camera: Camera) => void,
+    onCamera: (camera: Camera, previous: Camera) => void,
     private readonly network = new LocalNetwork(),
   ) {
     this.camera = camera
     this.onState = onState
     this.onCamera = onCamera
+  }
+
+  get pairingSignal(): AbortSignal {
+    return this.pairing.signal
   }
 
   private readonly onCameraBack = (token: string) => {
@@ -121,6 +126,7 @@ export class CameraLink {
 
   stop(): void {
     this.stopped = true
+    this.pairing.abort()
     cameraBack.delete(this.onCameraBack)
     this.leave()
     this.step.abort()
@@ -148,25 +154,34 @@ export class CameraLink {
   }
 
   /** Adopts a changed name or list of addresses. */
-  update(camera: Camera): void {
+  update(camera: Camera, intermediateHosts?: readonly string[]): void {
     const { way, camera: before } = this
     this.camera = camera
-    const same = camera.hosts.join() === before.hosts.join() && camera.service === before.service
-    const allowed = way && (way.host === null ? camera.service === before.service : camera.hosts.includes(way.host))
-    if (same || allowed) return
-    // The address in use is no longer in the list, so nothing may talk to it any more.
+    const sameHosts = camera.hosts.join() === before.hosts.join()
+    const allowed = way && (way.host === null || camera.hosts.includes(way.host))
+    // A queued storage event may have withdrawn this route even if it is listed again now.
+    const withdrawn = intermediateHosts && (way
+      ? way.host !== null && !intermediateHosts.includes(way.host)
+      : before.hosts.some(host => !intermediateHosts.includes(host)))
+    if (pairingKey(camera) !== pairingKey(before)) {
+      this.pairing.abort()
+      this.pairing = new AbortController()
+    } else if (!withdrawn && (sameHosts || allowed)) return
+    // The pairing changed or the address in use left the list.
+    this.leave()
     this.setState(CONNECTING)
     void this.search()
   }
 
   /** Adopts the status a command returned, so the page does not wait for the next poll. */
-  applyStatus(status: Status): void {
-    if (this.stopped || !this.way || status.cameraId !== this.camera.id) return
+  applyStatus(client: PerchClient, status: Status): void {
+    if (this.stopped || client.inactive || this.way?.client !== client || status.cameraId !== this.camera.id) return
     this.adopted++
     this.setState({ ...this.state, status })
   }
 
   private setState(state: LinkState): void {
+    if (this.stopped) return
     this.state = state
     this.onState(state)
   }
@@ -175,9 +190,11 @@ export class CameraLink {
   private leave(): void {
     const { way } = this
     this.way = null
-    if (!way?.tunnel) return
-    way.tunnel.onLost = null
-    way.tunnel.close()
+    if (way?.tunnel) {
+      way.tunnel.onLost = null
+      closeAfterWhep(way.tunnel)
+    }
+    way?.client.retire()
   }
 
   private later(delayMs: number, step: () => Promise<void>): void {
@@ -221,7 +238,7 @@ export class CameraLink {
     if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs))
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
     const { token } = this.camera
-    const tunnel = await openTunnel(service, token, signal)
+    const tunnel = await openTunnel(service, token, signal, this.pairing.signal)
     try {
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
       this.pendingTunnel = signal
@@ -301,6 +318,7 @@ export class CameraLink {
   }
 
   private startOver(): void {
+    this.leave()
     this.setState({ connection: 'offline', ...NOT_CONNECTED })
     void this.search()
   }
@@ -351,6 +369,6 @@ export class CameraLink {
     if (name === camera.name && hosts.join() === camera.hosts.join() && service === camera.service) return
     const { service: _old, ...rest } = camera
     this.camera = { ...rest, name, hosts, ...(service && { service }) }
-    this.onCamera(this.camera)
+    this.onCamera(this.camera, camera)
   }
 }

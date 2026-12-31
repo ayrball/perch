@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PerchEvent } from '../lib/api'
+import { pairingKey } from '../lib/cameras'
 import { mergeEvents, type DayEvent, type DayRange } from '../lib/day'
 import type { LinkedCamera } from './useCameraLinks'
 
@@ -29,8 +30,8 @@ interface Loader {
 export type News = Record<string, number>
 
 /** A camera can be paired again under the same id with different permissions. */
-export function eventPairing({ camera, status }: LinkedCamera) {
-  return JSON.stringify([camera.id, camera.port, camera.token, status?.access])
+export function eventPairing({ camera, status, pairing }: LinkedCamera) {
+  return JSON.stringify([pairingKey(camera), pairing?.id, status?.access])
 }
 
 /** Loads one day from every camera. Only today is asked for again, because the past does not change. */
@@ -74,11 +75,11 @@ export function useDayEvents(links: LinkedCamera[], { from, to }: DayRange, isTo
         stale = false
         try {
           const events = await client.getEvents(from, to, signal)
-          if (signal.aborted) return
+          if (signal.aborted || client.inactive) return
           setLoaded(all => ({ ...all, [pairing]: { day: from, events } }))
           setFailed(all => ({ ...all, [pairing]: false }))
         } catch {
-          if (signal.aborted) return
+          if (signal.aborted || client.inactive) return
           setFailed(all => ({ ...all, [pairing]: true }))
           again = true
         }

@@ -12,6 +12,7 @@ export interface Toast {
   key: string
   cameraId: string
   cameraName: string
+  signal: AbortSignal
   event: PerchEvent
 }
 

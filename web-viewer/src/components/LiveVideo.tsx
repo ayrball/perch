@@ -61,7 +61,7 @@ export function LiveVideo({ link, fit, children }: LiveVideoProps) {
   const inUse = usePageInUse()
   const [floating, setFloating] = useState(false)
   const { stream, error } = useWhepStream(
-    inUse || floating ? link.whepUrl : null, link.camera.token, 'video', link.tunnel, link.client?.networkSignal,
+    inUse || floating ? link.whepUrl : null, link.camera.token, 'video', link.tunnel, link.client?.networkSignal, link.client?.signal,
   )
   const videoRef = useRef<HTMLVideoElement>(null)
   const picture = usePicture(videoRef, stream)

@@ -7,16 +7,22 @@ export function useMessages(client: PerchClient | null) {
   const [error, setError] = useState<string | null>(null)
 
   const reload = useCallback(async () => {
-    if (!client) return
+    if (!client || client.inactive) return
     try {
-      setMessages(await client.getMessages())
+      const list = await client.getMessages()
+      if (client.inactive) return
+      setMessages(list)
       setError(null)
     } catch (reason) {
-      setError(describeError(reason))
+      if (!client.inactive) setError(describeError(reason))
     }
   }, [client])
 
-  useEffect(() => void reload(), [reload])
+  useEffect(() => {
+    setMessages(null)
+    setError(null)
+    void reload()
+  }, [reload])
 
   return { messages, error, reload }
 }

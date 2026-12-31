@@ -6,7 +6,7 @@ import { ClipView, MAX_CLIP_BYTES, RECORDING_POLL_MS } from '../components/ClipV
 import { EVENTS_POLL_MS } from '../hooks/useDayEvents'
 import { HttpError, PerchClient, type PerchEvent } from '../lib/api'
 import { STATUS_POLL_MS } from '../lib/cameraLink'
-import { saveCameras, saveMode } from '../lib/cameras'
+import { saveCameras, saveMode, STORAGE_KEY } from '../lib/cameras'
 import { HIDDEN_GRACE_MS } from '../hooks/usePageInUse'
 import { FakePeerConnection, installFakeRtc } from '../test-utils/fakeRtc'
 import { jsonResponse, makeCamera, makeEvent, makeStatus } from '../test-utils/fixtures'
@@ -570,6 +570,51 @@ describe('Clip', () => {
     fireEvent.error(dialog().getByLabelText('Clip'))
     expect(dialog().getByRole('alert').textContent).toMatch(/can't play the clip/)
     expect(dialog().getByRole('link', { name: 'Download' })).toBeDefined()
+  })
+
+  it('does not reopen or download a clip when the only camera is removed and paired again', async () => {
+    const camera = makeCamera({ hosts: ['10.0.0.1'] })
+    saveCameras([camera])
+    await openClip(READY)
+    expect(dialog().getByRole('link', { name: 'Download' })).toBeDefined()
+    const saved = localStorage.getItem(STORAGE_KEY)
+    const update = (oldValue: string | null, newValue: string | null) => act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY, oldValue, newValue }))
+    })
+    saveCameras([])
+    update(saved, '[]')
+    expect(screen.getByText('Add camera')).toBeDefined()
+    expect(urls.open.size).toBe(0)
+    saveCameras([camera])
+    update('[]', saved)
+    await wait()
+    await wait()
+    expect(rows()).toHaveLength(1)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(count(`GET ${FRONT}/api/clips/12/video`)).toBe(1)
+    click(/Motion/)
+    await wait()
+    expect(count(`GET ${FRONT}/api/clips/12/video`)).toBe(2)
+  })
+
+  it('forgets cached events and releases the open clip after a delayed removal of the same pairing', async () => {
+    await openClip(READY)
+    const download = dialog().getByRole<HTMLAnchorElement>('link', { name: 'Download' }).href
+    expect(urls.open.has(download)).toBe(true)
+    const oldValue = localStorage.getItem(STORAGE_KEY)!
+    const newValue = JSON.stringify([makeCamera({ id: 'cam-2', name: 'Garden', hosts: ['10.0.0.2'] })])
+    // The owner pairing is already back in storage when its removal reaches this tab.
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY, oldValue, newValue })) })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(rows()).toEqual([])
+    expect(urls.open.has(download)).toBe(false)
+    await wait()
+    await wait()
+    expect(rows()).toHaveLength(1)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(count(`GET ${FRONT}/api/events`)).toBe(2)
+    expect(count(`GET ${GARDEN}/api/events`)).toBe(1)
+    expect(count(`GET ${FRONT}/api/clips/12/video`)).toBe(1)
   })
 
   it('keeps a loaded clip when the camera goes offline', async () => {

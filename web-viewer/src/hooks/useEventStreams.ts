@@ -8,7 +8,7 @@ import type { LinkedCamera } from './useCameraLinks'
 export const STEADY_MS = 30_000
 
 interface Listener {
-  onEvent: (cameraId: string, event: PerchEvent) => void
+  onEvent: (cameraId: string, event: PerchEvent, signal: AbortSignal) => void
   /** The connection is back after a gap, so events may have been missed. */
   onReconnect: (cameraId: string) => void
 }
@@ -49,19 +49,23 @@ export function useEventStreams(links: LinkedCamera[], enabled: boolean, listene
       void listen(link, controller.signal)
     }
 
-    async function listen({ camera, client }: LinkedCamera, signal: AbortSignal) {
+    async function listen({ camera, client, pairing }: LinkedCamera, signal: AbortSignal) {
       let failures = 0
       let opened = 0
-      while (client && !signal.aborted && !client.networkSignal?.aborted) {
+      if (!client || !pairing) return
+      while (!signal.aborted && !client.inactive) {
         let since = Infinity
         const onOpen = () => {
+          if (signal.aborted || client.inactive) return
           since = Date.now()
           if (opened++ > 0) listenerRef.current.onReconnect(camera.id)
         }
         try {
-          await client.streamEvents(signal, onOpen, event => listenerRef.current.onEvent(camera.id, event))
+          await client.streamEvents(signal, onOpen, event => {
+            if (!signal.aborted && !client.inactive) listenerRef.current.onEvent(camera.id, event, pairing.signal)
+          })
         } catch (error) {
-          if (signal.aborted || client.networkSignal?.aborted) return
+          if (signal.aborted || client.inactive) return
           const refused = error instanceof UnauthorizedError || error instanceof RateLimitedError
           // An older camera app does not have this. The day list still asks by itself.
           if (error instanceof HttpError && error.status === 404) return

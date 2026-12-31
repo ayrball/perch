@@ -28,7 +28,7 @@ export function useAdjust(link: LinkedCamera, onError: (error: unknown) => void)
       error => {
         if (error) {
           setDraft({})
-          if (!client?.networkSignal?.aborted) errorRef.current(error)
+          if (client && !client.inactive) errorRef.current(error)
         } else {
           settle.current = setTimeout(() => setDraft({}), SETTLE_MS)
         }
@@ -42,7 +42,7 @@ export function useAdjust(link: LinkedCamera, onError: (error: unknown) => void)
   }, [link.client])
 
   const adjust = (change: Adjustment) => {
-    if (link.client?.networkSignal?.aborted) return
+    if (!link.client || link.client.inactive) return
     clearTimeout(settle.current)
     setDraft(old => ({ ...old, ...change }))
     sender.current?.push(change)

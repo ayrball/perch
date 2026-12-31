@@ -6,7 +6,9 @@ import { STEADY_MS } from '../hooks/useEventStreams'
 import { HIDDEN_GRACE_MS } from '../hooks/usePageInUse'
 import type { PerchEvent } from '../lib/api'
 import { saveAlerts } from '../lib/alerts'
-import { saveCameras, saveMode } from '../lib/cameras'
+import * as keys from '../lib/awayKeys'
+import { STATUS_POLL_MS } from '../lib/cameraLink'
+import { saveCameras, saveMode, STORAGE_KEY } from '../lib/cameras'
 import { FakePeerConnection, installFakeRtc } from '../test-utils/fakeRtc'
 import { jsonResponse, makeCamera, makeEvent, makeStatus } from '../test-utils/fixtures'
 import { fakeNetwork, fakePhone, trackObjectUrls, type FakePhone } from '../test-utils/network'
@@ -202,6 +204,59 @@ describe('notifications of the system', () => {
     expect(shown.map(({ title }) => title)).toEqual(['Person, Front door'])
     act(() => shown[0].onclick!())
     await setHidden(false)
+    expect(screen.getByRole('button', { name: 'Back' })).toBeDefined()
+  })
+
+  it.each([false, true])('keeps a notification through reconnect only within the same pairing, removed: %s', async removed => {
+    saveAlerts({ choice: 'people', system: true })
+    await open()
+    await setHidden(true)
+    await announce({})
+    // The wake-up poll fails identity. The next search immediately finds the original camera.
+    network.mockResolvedValueOnce(jsonResponse(makeStatus({ cameraId: 'different' })))
+    await setHidden(false)
+    await wait()
+    expect(count('/api/events/stream')).toBe(2)
+    expect(toasts()).toHaveLength(1)
+    if (removed) {
+      const oldValue = localStorage.getItem(STORAGE_KEY)
+      act(() => { window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY, oldValue, newValue: '[]' })) })
+      await wait()
+      expect(toasts()).toHaveLength(0)
+    }
+    act(() => shown[0].onclick!())
+    expect(!!screen.queryByRole('button', { name: 'Back' })).toBe(!removed)
+  })
+
+  it('opens only new notifications when storage restores service A before React renders learned service B', async () => {
+    vi.spyOn(keys, 'canSeal').mockReturnValue(false)
+    const service = 'https://a.example'
+    phone.status = { ...phone.status, service }
+    const original = makeCamera({ hosts: phone.status.hosts, service })
+    saveCameras([original])
+    saveAlerts({ choice: 'people', system: true })
+    await open()
+    await setHidden(true)
+    await announce({ id: 7 })
+    const newValue = localStorage.getItem(STORAGE_KEY)
+    network.mockResolvedValueOnce(jsonResponse({ ...phone.status, service: 'https://b.example' }))
+    // Keep both changes in one React batch. The mounted link learns B, but the map key stays A.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STATUS_POLL_MS)
+      const oldValue = localStorage.getItem(STORAGE_KEY)
+      expect(oldValue).toContain('https://b.example')
+      saveCameras([original])
+      window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY, oldValue, newValue }))
+    })
+    await wait()
+    await wait()
+    expect(count('/api/events/stream')).toBe(2)
+    await announce({ id: 8 })
+    expect(shown).toHaveLength(2)
+    expect(toasts()).toHaveLength(1)
+    act(() => shown[0].onclick!())
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
+    act(() => shown[1].onclick!())
     expect(screen.getByRole('button', { name: 'Back' })).toBeDefined()
   })
 
