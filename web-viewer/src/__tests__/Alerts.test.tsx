@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { App } from '../App'
+import * as accounts from '../components/AccountGate'
 import { TOAST_MS } from '../components/Toasts'
+import { useAlerts } from '../hooks/useAlerts'
 import { STEADY_MS } from '../hooks/useEventStreams'
 import { HIDDEN_GRACE_MS } from '../hooks/usePageInUse'
 import type { PerchEvent } from '../lib/api'
-import { saveAlerts } from '../lib/alerts'
+import { ALERTS_KEY, createNotifications, loadAlerts, saveAlerts } from '../lib/alerts'
 import * as keys from '../lib/awayKeys'
 import { STATUS_POLL_MS } from '../lib/cameraLink'
 import { saveCameras, saveMode, STORAGE_KEY } from '../lib/cameras'
@@ -175,13 +177,17 @@ describe('alerts', () => {
 })
 
 describe('notifications of the system', () => {
-  const shown: { title: string; onclick?: () => void; close: () => void }[] = []
+  const shown: FakeNotification[] = []
   class FakeNotification {
     static permission = 'granted'
     static requestPermission = vi.fn(async () => FakeNotification.permission)
-    onclick?: () => void
+    static fail = false
+    onclick: (() => void) | null = null
+    onclose: (() => void) | null = null
+    onerror: (() => void) | null = null
     close = vi.fn()
     constructor(readonly title: string) {
+      if (FakeNotification.fail) throw new TypeError('Illegal constructor')
       shown.push(this)
     }
   }
@@ -189,9 +195,28 @@ describe('notifications of the system', () => {
   beforeEach(() => {
     shown.length = 0
     FakeNotification.permission = 'granted'
+    FakeNotification.fail = false
+    FakeNotification.requestPermission.mockReset()
+    vi.spyOn(window, 'focus').mockImplementation(() => {})
     vi.stubGlobal('isSecureContext', true)
     vi.stubGlobal('Notification', FakeNotification)
   })
+
+  function expectRetired(notice: FakeNotification, lateClick: () => void) {
+    expect(notice.close).toHaveBeenCalledTimes(1)
+    expect(notice.onclick).toBeNull()
+    expect(notice.onclose).toBeNull()
+    expect(notice.onerror).toBeNull()
+    act(lateClick)
+    expect(window.focus).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
+  }
+
+  async function openSettings() {
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    await wait()
+    return screen.getByRole<HTMLInputElement>('switch', { name: 'Also when the page is in the background' })
+  }
 
   it('keep the event stream of a hidden tab, but give the live place back', async () => {
     saveAlerts({ choice: 'people', system: true })
@@ -212,20 +237,24 @@ describe('notifications of the system', () => {
     await open()
     await setHidden(true)
     await announce({})
+    const click = shown[0].onclick!
     // The wake-up poll fails identity. The next search immediately finds the original camera.
     network.mockResolvedValueOnce(jsonResponse(makeStatus({ cameraId: 'different' })))
     await setHidden(false)
     await wait()
     expect(count('/api/events/stream')).toBe(2)
     expect(toasts()).toHaveLength(1)
+    expect(shown[0].close).not.toHaveBeenCalled()
     if (removed) {
       const oldValue = localStorage.getItem(STORAGE_KEY)
       act(() => { window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY, oldValue, newValue: '[]' })) })
       await wait()
       expect(toasts()).toHaveLength(0)
+      expectRetired(shown[0], click)
+    } else {
+      act(click)
+      expect(screen.getByRole('button', { name: 'Back' })).toBeDefined()
     }
-    act(() => shown[0].onclick!())
-    expect(!!screen.queryByRole('button', { name: 'Back' })).toBe(!removed)
   })
 
   it('opens only new notifications when storage restores service A before React renders learned service B', async () => {
@@ -238,6 +267,7 @@ describe('notifications of the system', () => {
     await open()
     await setHidden(true)
     await announce({ id: 7 })
+    const lateClick = shown[0].onclick!
     const newValue = localStorage.getItem(STORAGE_KEY)
     network.mockResolvedValueOnce(jsonResponse({ ...phone.status, service: 'https://b.example' }))
     // Keep both changes in one React batch. The mounted link learns B, but the map key stays A.
@@ -254,21 +284,365 @@ describe('notifications of the system', () => {
     await announce({ id: 8 })
     expect(shown).toHaveLength(2)
     expect(toasts()).toHaveLength(1)
-    act(() => shown[0].onclick!())
-    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
+    expectRetired(shown[0], lateClick)
     act(() => shown[1].onclick!())
     expect(screen.getByRole('button', { name: 'Back' })).toBeDefined()
   })
 
-  it('are only turned on when the browser allows them', async () => {
-    FakeNotification.permission = 'denied'
-    await open()
-    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+  it('clears the previous account and the unmounted viewer even with identical pairings', async () => {
+    const account = vi.spyOn(accounts, 'useAccount')
+    const select = (id: string) => account.mockReturnValue({ id, logout: vi.fn() })
+    for (const id of ['one', 'two']) saveCameras([makeCamera({ hosts: phone.status.hosts })], STORAGE_KEY + '.' + id)
+    saveAlerts({ choice: 'people', system: true })
+    select('one')
+    const view = await open()
+    await setHidden(true)
+    await announce({})
+    const first = shown[0].onclick!
+    select('two')
+    view.rerender(<App />)
     await wait()
-    const toggle = screen.getByRole<HTMLInputElement>('switch', { name: 'Also when the page is in the background' })
+    await wait()
+    await announce({})
+    const second = shown[1].onclick!
+    expectRetired(shown[0], first)
+    expect(toasts()).toHaveLength(1)
+    expect(shown[1].close).not.toHaveBeenCalled()
+    view.unmount()
+    expectRetired(shown[1], second)
+  })
+
+  it('only closes the original pairing, even when one close throws', () => {
+    const viewer = createNotifications()
+    const front = new AbortController()
+    const back = new AbortController()
+    const open = vi.fn()
+    viewer.notify('Front', '', 'front:1', front.signal, open)
+    viewer.notify('Front', '', 'front:2', front.signal, open)
+    viewer.notify('Back', '', 'back:1', back.signal, open)
+    const lateClick = shown[0].onclick!
+    shown[0].close.mockImplementation(() => { throw new Error('close failed') })
+    front.abort()
+    expectRetired(shown[0], lateClick)
+    expect(shown[1].close).toHaveBeenCalledTimes(1)
+    expect(shown[2].close).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+    shown[2].onclick!()
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores queued clicks and closes for a replaced tag and a dismissed notification', () => {
+    const viewer = createNotifications()
+    const { signal } = new AbortController()
+    const open = vi.fn()
+    viewer.notify('First', '', 'same', signal, open)
+    const click = shown[0].onclick!
+    const dismiss = shown[0].onclose!
+    viewer.notify('Second', '', 'same', signal, open)
+    dismiss()
+    expectRetired(shown[0], click)
+    expect(shown[1].close).not.toHaveBeenCalled()
+    const second = shown[1].onclick!
+    shown[1].onclose!()
+    expect(shown[1].onclick).toBeNull()
+    second()
+    viewer.clear()
+    expect(shown[1].close).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+    expect(window.focus).not.toHaveBeenCalled()
+  })
+
+  it('keeps the newest eight notices per viewer and releases each abort listener', () => {
+    const viewer = createNotifications()
+    const other = createNotifications()
+    const { signal } = new AbortController()
+    const remove = vi.spyOn(signal, 'removeEventListener')
+    const open = vi.fn()
+    other.notify('Other', '', '0', signal, open)
+    viewer.notify('First', '', '0', signal, open)
+    const lateClick = shown[1].onclick!
+    for (let id = 1; id <= 8; id++) viewer.notify('Next', '', String(id), signal, open)
+    expectRetired(shown[1], lateClick)
+    expect(open).not.toHaveBeenCalled()
+    expect(shown.slice(2).every(n => n.onclick !== null)).toBe(true)
+    viewer.clear()
+    expect(remove).toHaveBeenCalledTimes(9)
+    expect(shown[0].close).not.toHaveBeenCalled()
+    other.clear()
+    for (const notice of shown) expect(notice.close).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['disable', 'all', 'off'])('closes old notices on a settings change: %s', async change => {
+    saveAlerts({ choice: 'people', system: true })
+    await open()
+    await setHidden(true)
+    await announce({})
+    const click = shown[0].onclick!
+    await setHidden(false)
+    const toggle = await openSettings()
+    if (change === 'disable') fireEvent.click(toggle)
+    else fireEvent.change(screen.getByLabelText('While this page is open'), { target: { value: change } })
+    expectRetired(shown[0], click)
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBeDefined()
+    expect(toasts()).toHaveLength(change === 'off' ? 0 : 1)
+    await setHidden(true)
+    await announce({ id: 8 })
+    expect(shown).toHaveLength(change === 'all' ? 2 : 1)
+    expect(toasts()).toHaveLength(change === 'off' ? 0 : 2)
+  })
+
+  it.each(['constructor', 'permission'])('only disables this viewer after a %s failure', async failure => {
+    saveAlerts({ choice: 'all', system: true })
+    await open()
+    await setHidden(true)
+    await announce({})
+    const click = shown[0].onclick!
+    const write = vi.spyOn(Storage.prototype, 'setItem')
+    if (failure === 'constructor') FakeNotification.fail = true
+    else FakeNotification.permission = 'denied'
+    await announce({ id: 8, type: 'MOTION' })
+    expectRetired(shown[0], click)
+    expect(shown).toHaveLength(1)
+    expect(toasts()).toHaveLength(2)
+    FakeNotification.fail = false
+    FakeNotification.permission = 'granted'
+    await announce({ id: 9 })
+    expect(shown).toHaveLength(1)
+    expect(toasts()).toHaveLength(3)
+    expect(write.mock.calls.some(([key]) => key === ALERTS_KEY)).toBe(false)
+    expect(loadAlerts()).toEqual({ choice: 'all', system: true })
+
+    const other = renderHook(() => useAlerts(vi.fn()))
+    announceMotion(other.result.current)
+    expect(shown).toHaveLength(2)
+    await setHidden(false)
+    const toggle = await openSettings()
+    expect(toggle.checked).toBe(false)
+    fireEvent.change(screen.getByLabelText('While this page is open'), { target: { value: 'people' } })
+    expect(loadAlerts()).toEqual({ choice: 'people', system: true })
+    expect(toggle.checked).toBe(false)
+    fireEvent.click(toggle)
+    await wait()
+    expect(toggle.checked).toBe(true)
+    await setHidden(true)
+    await announce({ id: 10 })
+    expect(shown).toHaveLength(3)
+  })
+
+  it('detaches a failed notification after an asynchronous error and keeps the page alert usable', async () => {
+    saveAlerts({ choice: 'people', system: true })
+    await open()
+    await setHidden(true)
+    await announce({})
+    const click = shown[0].onclick!
+    const error = shown[0].onerror!
+    await act(async () => { await Promise.resolve().then(error) })
+    expect(shown[0].onclick).toBeNull()
+    expect(shown[0].onerror).toBeNull()
+    expect(shown[0].onclose).toBeNull()
+    act(click)
+    expect(window.focus).not.toHaveBeenCalled()
+    expect(toasts()).toHaveLength(1)
+    await setHidden(false)
+    fireEvent.click(toasts()[0].querySelector('button')!)
+    expect(screen.getByRole('button', { name: 'Back' })).toBeDefined()
+  })
+
+  function announceMotion(viewer: ReturnType<typeof useAlerts>, id = 1) {
+    hidden = true
+    const signal = new AbortController().signal
+    act(() => viewer.announce({
+      key: `front:${id}`, cameraId: 'front', cameraName: 'Front', signal, event: makeEvent({ id }),
+    }, false))
+  }
+
+  it.each(['filter', 'disable', 'off', 'remove', 'clear'])('applies changes from another tab without writing back: %s', change => {
+    saveAlerts({ choice: 'all', system: true })
+    const { result } = renderHook(() => useAlerts(vi.fn()))
+    announceMotion(result.current)
+    const click = shown[0].onclick!
+    const oldValue = localStorage.getItem(ALERTS_KEY)
+    const other = renderHook(() => useAlerts(vi.fn()))
+    if (change === 'clear') localStorage.clear()
+    else if (change === 'remove') localStorage.removeItem(ALERTS_KEY)
+    else if (change === 'disable') act(() => other.result.current.change({ system: false }))
+    else act(() => other.result.current.change({ choice: change === 'filter' ? 'people' : 'off' }))
+    const write = vi.spyOn(Storage.prototype, 'setItem')
+    const key = change === 'clear' ? null : ALERTS_KEY
+    const newValue = localStorage.getItem(ALERTS_KEY)
+    fireEvent(window, new StorageEvent('storage', { key, oldValue, newValue }))
+    expect(shown[0].onclick).toBeNull()
+    expect(result.current.settings).toEqual(loadAlerts())
+    expectRetired(shown[0], click)
+    expect(result.current.toasts).toHaveLength(change === 'off' ? 0 : 1)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('keeps a fresh notice when both All → Off → All events arrive after it', () => {
+    const all = { choice: 'all', system: true } as const
+    saveAlerts(all)
+    const first = localStorage.getItem(ALERTS_KEY)!
+    const open = vi.fn()
+    const { result } = renderHook(() => useAlerts(open))
+    announceMotion(result.current, 1)
+    const click = shown[0].onclick!
+
+    saveAlerts({ choice: 'off', system: true })
+    const off = localStorage.getItem(ALERTS_KEY)!
+    saveAlerts(all)
+    const restored = localStorage.getItem(ALERTS_KEY)!
+    expect(JSON.parse(restored)).toEqual({ ...all, revision: expect.any(String) })
+    expect(JSON.parse(restored).revision).not.toBe(JSON.parse(first).revision)
+
+    // Different tags ensure only the revision check can retire the first notice.
+    const write = vi.spyOn(Storage.prototype, 'setItem')
+    announceMotion(result.current, 2)
+    expectRetired(shown[0], click)
+    const fresh = shown[1].onclick!
+    fireEvent(window, new StorageEvent('storage', { key: ALERTS_KEY, oldValue: first, newValue: off }))
+    fireEvent(window, new StorageEvent('storage', { key: ALERTS_KEY, oldValue: off, newValue: restored }))
+    expect(result.current.settings).toEqual(all)
+    expect(shown[1].close).not.toHaveBeenCalled()
+    expect(shown[1].onclick).toBe(fresh)
+    expect(open).not.toHaveBeenCalled()
+    act(fresh)
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ key: 'front:2' }))
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('retires legacy notices on delayed All → Off → All without applying the intermediate choice', () => {
+    const all = JSON.stringify({ choice: 'all', system: true })
+    const off = JSON.stringify({ choice: 'off', system: true })
+    localStorage.setItem(ALERTS_KEY, all)
+    const open = vi.fn()
+    const { result } = renderHook(() => useAlerts(open))
+    announceMotion(result.current)
+    const click = shown[0].onclick!
+    localStorage.setItem(ALERTS_KEY, off)
+    localStorage.setItem(ALERTS_KEY, all)
+    const write = vi.spyOn(Storage.prototype, 'setItem')
+    fireEvent(window, new StorageEvent('storage', { key: ALERTS_KEY, oldValue: all, newValue: off }))
+    expectRetired(shown[0], click)
+    expect(open).not.toHaveBeenCalled()
+    expect(result.current.settings).toEqual({ choice: 'all', system: true })
+    announceMotion(result.current)
+    fireEvent(window, new StorageEvent('storage', { key: ALERTS_KEY, oldValue: off, newValue: all }))
+    expect(shown[1].close).not.toHaveBeenCalled()
+    act(shown[1].onclick!)
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it.each(['off', 'disable'])('merges an explicit %s with another tab’s undelivered settings', async edit => {
+    saveAlerts({ choice: 'all', system: true })
+    await open()
+    const toggle = await openSettings()
+    const filter = screen.getByLabelText<HTMLSelectElement>('While this page is open')
+    saveAlerts({ choice: 'people', system: edit === 'disable' })
+    if (edit === 'off') fireEvent.change(filter, { target: { value: 'off' } })
+    else fireEvent.click(toggle)
+    const choice = edit === 'off' ? 'off' : 'people'
+    expect(filter.value).toBe(choice)
+    expect(loadAlerts()).toEqual({ choice, system: false })
+  })
+
+  it.each(['expired permission', 'constructor failure', 'click'])('respects Off before storage delivery: %s', async race => {
+    saveAlerts({ choice: 'all', system: true })
+    await open()
+    await setHidden(true)
+    await announce({})
+    const click = shown[0].onclick!
+    const off = { choice: 'off', system: true } as const
+    let written: string | undefined
+    if (race === 'constructor failure') {
+      // Tab B saves Off between tab A checking the filter and handling the failure.
+      vi.stubGlobal('Notification', class {
+        static permission = 'granted'
+        constructor() {
+          written = saveAlerts(off)
+          throw new TypeError('Illegal constructor')
+        }
+      })
+    } else {
+      written = saveAlerts(off)
+      FakeNotification.permission = 'denied'
+    }
+    if (race === 'click') act(click)
+    else await announce({ id: 8, type: 'MOTION' })
+    expectRetired(shown[0], click)
+    expect(toasts()).toHaveLength(0)
+    expect(shown).toHaveLength(1)
+    expect(localStorage.getItem(ALERTS_KEY)).toBe(written)
+  })
+
+  it.each(['read', 'write'])('keeps the in-memory choice after a storage %s failure', failure => {
+    saveAlerts({ choice: 'people', system: true })
+    const { result } = renderHook(() => useAlerts(vi.fn()))
+    const blocked = () => { throw new Error('Storage blocked') }
+    if (failure === 'read') vi.spyOn(Storage.prototype, 'getItem').mockImplementation(blocked)
+    else vi.spyOn(Storage.prototype, 'setItem').mockImplementation(blocked)
+    act(() => result.current.change({ choice: 'all' }))
+    fireEvent(window, new StorageEvent('storage', { key: ALERTS_KEY }))
+    announceMotion(result.current)
+    expect(result.current.settings).toEqual({ choice: 'all', system: true })
+    expect(shown).toHaveLength(1)
+    expect(result.current.toasts).toHaveLength(1)
+  })
+
+  it.each(['unmount', 'close', 'all', 'off', 'disable', 'other tab', 'restored filter'])('ignores a late permission grant after %s', async change => {
+    const view = await open()
+    const toggle = await openSettings()
+    let grant!: () => void
+    FakeNotification.requestPermission.mockReturnValueOnce(new Promise<string>(resolve => {
+      grant = () => resolve('granted')
+    }))
+    fireEvent.click(toggle)
+    expect(FakeNotification.requestPermission).toHaveBeenCalledTimes(1)
+    if (change === 'other tab') saveAlerts({ choice: 'off', system: false }) // Storage event still pending.
+    else if (change === 'restored filter') {
+      saveAlerts({ choice: 'off', system: false })
+      const off = localStorage.getItem(ALERTS_KEY)
+      localStorage.removeItem(ALERTS_KEY)
+      fireEvent(window, new StorageEvent('storage', { key: ALERTS_KEY, oldValue: null, newValue: off }))
+    } else if (change === 'unmount') view.unmount()
+    else if (change === 'close') fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    else if (change === 'disable') {
+      // A newer permission request completes first. The user then turns notifications off.
+      fireEvent.click(toggle)
+      await wait()
+      expect(toggle.checked).toBe(true)
+      fireEvent.click(toggle)
+    } else {
+      fireEvent.change(screen.getByLabelText('While this page is open'), { target: { value: change } })
+    }
+    const saved = localStorage.getItem(ALERTS_KEY)
+    await act(async () => { grant() })
+    expect(localStorage.getItem(ALERTS_KEY)).toBe(saved)
+    const choice = change === 'all' ? 'all' : change === 'off' || change === 'other tab' ? 'off' : 'people'
+    expect(loadAlerts()).toEqual({ choice, system: false })
+    if (change === 'other tab') expect(screen.getByLabelText<HTMLSelectElement>('While this page is open').value).toBe('off')
+    if (change === 'all' || change === 'disable') expect(toggle.checked).toBe(false)
+    if (change === 'close') {
+      await setHidden(true)
+      await announce({})
+      expect(shown).toHaveLength(0)
+      expect(toasts()).toHaveLength(1)
+    }
+  })
+
+  it.each(['denied', 'rejected'])('keeps in-page alerts when permission is %s', async result => {
+    if (result === 'denied') FakeNotification.permission = 'denied'
+    else FakeNotification.requestPermission.mockRejectedValueOnce(new Error('blocked'))
+    await open()
+    const toggle = await openSettings()
     fireEvent.click(toggle)
     await wait()
     expect(toggle.checked).toBe(false)
     expect(screen.getByText(/Notifications are blocked/)).toBeDefined()
+    await setHidden(true)
+    await announce({})
+    expect(shown).toHaveLength(0)
+    expect(toasts()).toHaveLength(1)
   })
 })

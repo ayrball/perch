@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { LinkedCamera } from '../hooks/useCameraLinks'
-import { canNotify, type AlertSettings } from '../lib/alerts'
+import { canNotify, type AlertChange, type AlertSettings } from '../lib/alerts'
 import { isGuestCode, type PerchClient } from '../lib/api'
 import type { Camera } from '../lib/cameras'
 import { SignOut } from './AccountGate'
@@ -15,7 +15,7 @@ interface SettingsPanelProps {
   links: LinkedCamera[]
   initialId: string
   alerts: AlertSettings
-  onAlerts: (alerts: AlertSettings) => void
+  onAlerts: (change: AlertChange) => void
   onAdd: (camera: Camera) => void
   onRemove: (cameraId: string) => void
   onRename: (cameraId: string, name: string) => void
@@ -78,7 +78,7 @@ export function SettingsPanel({ links, initialId, alerts, onAlerts, onAdd, onRem
                 ['all', 'All'],
                 ['off', 'Off'],
               ]}
-              onChange={choice => onAlerts({ ...alerts, choice })}
+              onChange={choice => onAlerts({ choice })}
             />
             {canNotify() && alerts.choice !== 'off' && <SystemAlerts alerts={alerts} onAlerts={onAlerts} />}
           </div>
@@ -134,10 +134,21 @@ export function SettingsPanel({ links, initialId, alerts, onAlerts, onAdd, onRem
 
 function SystemAlerts({ alerts, onAlerts }: Pick<SettingsPanelProps, 'alerts' | 'onAlerts'>) {
   const [refused, setRefused] = useState(false)
+  const request = useRef(0)
+  // A permission prompt can outlive this panel, its settings or a newer request.
+  useLayoutEffect(() => () => { request.current++ }, [alerts])
+
   const turn = async (on: boolean) => {
-    const allowed = !on || (await Notification.requestPermission()) === 'granted'
+    const id = ++request.current
+    let allowed = false
+    try {
+      allowed = !on || (await Notification.requestPermission()) === 'granted'
+    } catch {
+      // Keep in-page alerts when the browser rejects the request.
+    }
+    if (request.current !== id) return
     setRefused(!allowed)
-    if (allowed) onAlerts({ ...alerts, system: on })
+    if (allowed) onAlerts({ system: on })
   }
   return (
     <Switch

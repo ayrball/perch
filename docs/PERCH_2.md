@@ -1,8 +1,36 @@
-# Perch 2.0 beta 71
+# Perch 2.0 beta 72
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Web viewer notifications
+
+In 2.0.0-beta72 (76), each open viewer tracks up to eight active system notifications in memory.
+A repeat of the same camera event replaces its notification. A ninth notification replaces the oldest one.
+Perch does not save a separate list of camera names, event details or tags for notification cleanup.
+
+Removing or replacing a pairing closes only its notifications. Reconnecting the same pairing keeps them.
+Changing accounts or signing out clears the viewer's system notifications.
+Turning off background notifications or changing the alert filter also clears them.
+The viewer tries to close them when it stops. Old clicks cannot open a camera in the viewer.
+
+Viewer tabs at the same site share saved alert settings.
+Each save includes a random revision so tabs can distinguish repeated choices. Older settings still work.
+Clearing these settings restores **People only** with background notifications off.
+If the browser blocks storage, each tab keeps its current settings in memory.
+
+The viewer checks permission before each system notification.
+If permission expires or the browser cannot create a notification, that viewer stops sending system notifications.
+Enabled in-page alerts still work. The failure does not change the saved switch or other tabs' settings.
+To retry, allow notifications in the browser. Then turn on background notifications in Settings.
+Reloading the viewer also checks the saved switch and browser permission.
+A late permission reply cannot undo a newer choice or enable notifications after you close Settings.
+
+System notifications can show the camera name and event details.
+The browser can refuse to close them. Closing the tab or a crash can also prevent cleanup.
+Perch cannot erase notification history or clear notifications on another device.
+Dismiss any remaining notifications before you share the device.
 
 ## Web viewer pairing changes
 

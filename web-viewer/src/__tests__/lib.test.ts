@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { isWanted, loadAlerts, notify, saveAlerts } from '../lib/alerts'
+import { createNotifications, isWanted, loadAlerts, saveAlerts } from '../lib/alerts'
 import { createLatestSender } from '../lib/latestSender'
 import { clipMinutes, describeSpace } from '../lib/recording'
 import { pointIn, videoRect } from '../lib/videoRect'
@@ -106,11 +106,12 @@ describe('alerts', () => {
     vi.stubGlobal(
       'Notification',
       class {
+        static permission = 'granted'
         constructor() {
           throw new TypeError('Illegal constructor')
         }
       }
     )
-    expect(notify('Person', '10:00', 'a', () => {})).toBe(false)
+    expect(createNotifications().notify('Person', '10:00', 'a', new AbortController().signal, () => {})).toBe(false)
   })
 })

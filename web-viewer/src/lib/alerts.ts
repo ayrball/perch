@@ -9,26 +9,50 @@ export interface AlertSettings {
   system: boolean
 }
 
+export type AlertChange = { choice: AlertChoice; system?: never } | { system: boolean; choice?: never }
+
 export const ALERTS_KEY = 'perch.viewer.alerts'
 const DEFAULTS: AlertSettings = { choice: 'people', system: false }
 
-export function loadAlerts(): AlertSettings {
+/** A missing key means reset. A blocked read must leave the viewer's choices alone. */
+export function readAlertValue(): string | null | undefined {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(ALERTS_KEY) ?? 'null')
+    return localStorage.getItem(ALERTS_KEY)
+  } catch {
+    return undefined
+  }
+}
+
+/** Keep the saved switch separate from permission and failures in this viewer. */
+export function parseAlerts(value: string | null): AlertSettings {
+  try {
+    const saved: unknown = JSON.parse(value ?? 'null')
     if (typeof saved !== 'object' || saved === null) return DEFAULTS
     const { choice, system } = saved as Record<string, unknown>
     return {
       choice: choice === 'all' || choice === 'off' ? choice : 'people',
-      system: system === true && canNotify() && Notification.permission === 'granted',
+      system: system === true,
     }
   } catch {
     return DEFAULTS
   }
 }
 
-export function saveAlerts(settings: AlertSettings): void {
+export function loadAlerts(saved = parseAlerts(readAlertValue() ?? null)): AlertSettings {
   try {
-    localStorage.setItem(ALERTS_KEY, JSON.stringify(settings))
+    return { choice: saved.choice, system: saved.system && canNotify() && Notification.permission === 'granted' }
+  } catch {
+    return { choice: saved.choice, system: false }
+  }
+}
+
+export function saveAlerts(settings: AlertSettings): string | undefined {
+  try {
+    // Even All → Off → All must change the stored text. Plain HTTP may lack randomUUID.
+    const revision = globalThis.crypto?.randomUUID?.() ?? `${Math.random()}-${Math.random()}`
+    const value = JSON.stringify({ choice: settings.choice, system: settings.system, revision })
+    localStorage.setItem(ALERTS_KEY, value)
+    return value
   } catch {
     // The choice still counts until the page closes.
   }
@@ -48,17 +72,53 @@ export function alertText(event: PerchEvent, cameraName: string): string {
 /** Browsers only offer notifications to pages on https or localhost. */
 export const canNotify = (): boolean => window.isSecureContext === true && 'Notification' in window
 
-/** False when this browser can't show it. Chrome on Android has the class but refuses to use it. */
-export function notify(title: string, body: string, tag: string, onOpen: () => void): boolean {
-  try {
-    const notification = new Notification(title, { body, tag })
+const MOST_NOTIFICATIONS = 8
+
+/** One viewer owns these handles. The pairing signal survives ordinary stream reconnects. */
+export function createNotifications() {
+  const active = new Map<string, () => void>()
+
+  function notify(title: string, body: string, tag: string, signal: AbortSignal, onOpen: () => void): boolean {
+    if (signal.aborted) return false
+    active.get(tag)?.()
+    let notification: Notification
+    try {
+      if (Notification.permission !== 'granted') return false
+      notification = new Notification(title, { body, tag })
+    } catch {
+      // Chrome on Android can offer notifications but refuse the constructor.
+      return false
+    }
+
+    function detach() {
+      // The browser may have queued a click or close before we replaced this tag.
+      if (active.get(tag) !== close) return false
+      active.delete(tag)
+      signal.removeEventListener('abort', close)
+      notification.onclick = notification.onclose = notification.onerror = null
+      return true
+    }
+
+    function close() {
+      if (!detach()) return
+      try {
+        notification.close()
+      } catch {
+        // The browser can keep the notice, but it can no longer open this viewer.
+      }
+    }
+
+    active.set(tag, close)
+    signal.addEventListener('abort', close)
+    notification.onclose = notification.onerror = detach
     notification.onclick = () => {
-      window.focus()
-      notification.close()
+      if (active.get(tag) !== close || signal.aborted) return
+      close()
       onOpen()
     }
+    if (active.size > MOST_NOTIFICATIONS) active.values().next().value?.()
     return true
-  } catch {
-    return false
   }
+
+  return { notify, clear: () => active.forEach(close => close()) }
 }
