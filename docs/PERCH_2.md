@@ -1,8 +1,36 @@
-# Perch 2.0 beta 72
+# Perch 2.0 beta 73
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
+
+## Recording rollover recovery
+
+In 2.0.0-beta73 (77), Perch limits retries when CameraX throws an error while ending a clip.
+This can happen after 30 seconds without activity, after 10 quiet seconds following activity, or when recording modes change.
+CameraX still enforces the maximum clip duration, even if status updates stop.
+
+Perch logs the first rollover failure for each clip. It retries on status updates after waits of 1, 2 and 4 seconds.
+It measures these waits with the phone's elapsed time. Each clip gets at most three retries.
+New activity cancels an idle or quiet stop. A later mode change or duration limit cannot restore the old timer.
+If a mode change already requires a stop, activity cannot cancel it.
+The timer continues if the clip becomes quiet before the original mode returns.
+Cancellation does not restore used retries.
+
+Perch checks pending stops when it receives settings changes, recording updates or camera health checks.
+It uses the last activity time to find when the clip became quiet again.
+Perch can miss a mode change that reverses between checks. It can also receive the duration update late.
+If activity interrupted a pending stop between checks, Perch starts the timer again.
+It uses the earlier of two times when both apply.
+These are the start of the new quiet period and the first observed mode change or duration limit.
+
+Every 5 seconds, the camera health check looks for a stop that remains due for more than 15 seconds.
+It can reopen the camera even if the recording time still advances.
+Repeated repairs can delay the next attempt by 30, 60 or 120 seconds.
+A working preview cannot shorten that delay while the stop still fails.
+A restart can interrupt video or leave a gap. Pausing recording prevents an automatic recording restart.
+If the restart also fails to stop a quiet motion clip, Perch keeps the recovered clip for the owner only.
+It skips automatic backup for that clip.
 
 ## Web viewer notifications
 
@@ -201,7 +229,7 @@ If Android stops Perch before it finishes, recovery keeps unconfirmed motion cli
 Only the owner can view these recovered clips. Perch excludes them from automatic Drive backup.
 This also applies if a motion clip loses its database entry. The normal storage limit still applies.
 This change applies to new discard decisions. It does not identify older quiet clips.
-Changing modes ends the current clip at the next recording status update.
+Changing modes requests a stop at the next recording status update.
 Perch uses the starting mode to decide whether to keep that clip.
 Switching to continuous recording no longer saves earlier quiet footage unless it shows the start of activity.
 

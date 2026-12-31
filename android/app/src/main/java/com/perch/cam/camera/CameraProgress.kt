@@ -13,6 +13,7 @@ internal class CameraProgress {
     private var nextCameraRepairMs = 0L
     private var cameraRetryMs = FIRST_CAMERA_RETRY_MS
     private var repairingClosedCamera = false
+    private var rolloverFailing = false
     private var frameMs = 0L
     private var frameTimestampNs = Long.MIN_VALUE
     private var healthySinceMs = -1L
@@ -58,22 +59,32 @@ internal class CameraProgress {
                 nextFrameRepairMs = 0L
                 frameRetryMs = FIRST_RETRY_MS
             }
-            // A paused camera can prove it reopened without recording a file.
-            if (repairingClosedCamera) resetCameraRetry()
+            // Preview proves a paused camera reopened, but cannot clear a failing recorder's delay.
+            if (repairingClosedCamera && !rolloverFailing) resetCameraRetry()
         }
     }
 
     @Synchronized
     fun onRecordingStart(nowMs: Long) {
+        rolloverFailing = false
         durationNs = 0L
         recordingMs = nowMs
     }
 
     @Synchronized
-    fun onStatus(recordedDurationNanos: Long, nowMs: Long) {
+    fun onRecordingEnd() {
+        rolloverFailing = false
+    }
+
+    @Synchronized
+    fun onStatus(recordedDurationNanos: Long, nowMs: Long, rolloverFailed: Boolean = false) {
+        rolloverFailing = rolloverFailed
+        // Time can advance in a file that won't close. Don't let it clear the repair delay.
+        if (rolloverFailed) recordingHealthySinceMs = -1L
         if (recordedDurationNanos <= durationNs) return
         durationNs = recordedDurationNanos
         recordingMs = nowMs
+        if (rolloverFailed) return
         // Segment boundaries grant startup grace but do not count as duration progress.
         if (recordingHealthySinceMs < 0 || nowMs - lastDurationAdvanceMs > STALL_MS) {
             recordingHealthySinceMs = nowMs
@@ -99,14 +110,16 @@ internal class CameraProgress {
         cameraOpen: Boolean,
         recordingExpected: Boolean,
         storageWait: Boolean,
-        cameraRetrying: Boolean = false
+        cameraRetrying: Boolean = false,
+        rolloverFailedSinceMs: Long? = null
     ): String? {
         if (!cameraOpen) {
             val limit = if (cameraRetrying) BUSY_MS else STALL_MS
             return if (nowMs >= nextCameraRepairMs && nowMs - closedSinceMs > limit) "camera_closed" else null
         }
         // One rebind repairs both streams. Do not alternate reasons to bypass the delay.
-        if (recordingExpected && !storageWait && recordingOverdue(nowMs)) {
+        val rolloverOverdue = rolloverFailedSinceMs != null && nowMs - rolloverFailedSinceMs > STALL_MS
+        if (recordingExpected && !storageWait && (recordingOverdue(nowMs) || rolloverOverdue)) {
             return if (nowMs >= nextCameraRepairMs) "recording_stalled" else null
         }
         if (nowMs - frameMs > STALL_MS && nowMs >= nextFrameRepairMs) return "frames_stalled"

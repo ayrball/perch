@@ -140,6 +140,7 @@ class CameraEngine(
     private var previewUseCase: Preview? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var activeRecording: Recording? = null
+    private var activeRollover: RecordingRollover? = null
     @Volatile
     private var currentSegment: Segment<File>? = null
     private var idleHold = IdleHold<File>()
@@ -268,6 +269,8 @@ class CameraEngine(
         // Observe settings changes reactively
         coroutineScope.launch {
             preferences.settingsFlow.collect { settings ->
+                // A mode change can require a stop even during activity between recording callbacks.
+                activeRollover?.failureSince(SystemClock.elapsedRealtime())
                 motionDetector.sensitivity = settings.motionSensitivity
                 _engineState.update {
                     it.copy(
@@ -481,7 +484,7 @@ class CameraEngine(
         val now = SystemClock.elapsedRealtime()
         val reason = progress.restartReason(
             now, cameraOpen, lifetime.recordingRequested && activeRecording != null,
-            recordingDeferred, cameraRetrying
+            recordingDeferred, cameraRetrying, activeRollover?.failureSince(now)
         )
         if (reason == null) {
             // A dropped start needs no rebind and should not wait for the camera repair delay.
@@ -859,40 +862,37 @@ class CameraEngine(
         }
         var enableAudio = false
         var recordingHandle: Recording? = null
-        var rollingOver = false
-        fun acceptsProgress() = currentSegment === segment && recordingHandle != null &&
-            activeRecording === recordingHandle &&
-            lifetime.recordingRequested && !lifetime.rebindPending && !rollingOver
+        val rollover = RecordingRollover(
+            lifetime,
+            ownsRecording = {
+                currentSegment === segment && recordingHandle != null && activeRecording === recordingHandle
+            },
+            evaluate = { now, previous ->
+                val mode = ClipPolicy.effectiveMode(preferences.settingsFlow.value)
+                ClipPolicy.stopRequest(
+                    startMode, mode, segment, segment.durationSeconds, plan.durationSeconds, now, previous
+                )
+            },
+            onFirstFailure = { Log.w(tag, "Error stopping segment for rollover") }
+        )
 
         fun onEvent(event: VideoRecordEvent) {
             // A throwing start may still have queued events. Leave its file untouched.
-            if (recordingHandle == null) return
+            val handle = recordingHandle ?: return
             when (event) {
                 is VideoRecordEvent.Start -> {
-                    if (!acceptsProgress()) return
-                    progress.onStatus(event.recordingStats.recordedDurationNanos, SystemClock.elapsedRealtime())
+                    if (!rollover.acceptsProgress()) return
+                    val now = SystemClock.elapsedRealtime()
+                    progress.onStatus(event.recordingStats.recordedDurationNanos, now, rollover.failing)
                     _engineState.update { it.copy(isRecording = true, isRecordingAudio = enableAudio) }
                     Log.d(tag, "Recording segment started")
                 }
                 is VideoRecordEvent.Status -> {
                     val durationSeconds = segment.noteDuration(event.recordingStats.recordedDurationNanos)
-                    if (!acceptsProgress()) return
                     val now = SystemClock.elapsedRealtime()
-                    progress.onStatus(event.recordingStats.recordedDurationNanos, now)
+                    if (!rollover.onStatus(now, handle::stop)) return
+                    progress.onStatus(event.recordingStats.recordedDurationNanos, now, rollover.failing)
                     _engineState.update { it.copy(currentRecordingSeconds = durationSeconds) }
-
-                    val currentMode = ClipPolicy.effectiveMode(preferences.settingsFlow.value)
-                    if (ClipPolicy.shouldRollOver(startMode, currentMode, segment, durationSeconds, plan.durationSeconds, now)) {
-                        Log.d(tag, "Recording segment rolling over")
-                        try {
-                            rollingOver = true
-                            recordingHandle?.stop()
-                        } catch (e: Exception) {
-                            // We still own this recording. The next status can retry the rollover.
-                            rollingOver = false
-                            Log.e(tag, "Error stopping segment for rollover")
-                        }
-                    }
                 }
                 is VideoRecordEvent.Finalize -> {
                     val durationSec = segment.noteDuration(event.recordingStats.recordedDurationNanos)
@@ -978,11 +978,14 @@ class CameraEngine(
         currentSegment = segment
         recordingHandle = newRecording
         activeRecording = newRecording
+        activeRollover = rollover
         _engineState.update { it.copy(isSavingClip = startMode == RecordMode.CONTINUOUS) }
     }
 
     private fun clearRecording() {
         activeRecording = null
+        activeRollover = null
+        progress.onRecordingEnd()
         currentFinalFile = null
         currentSegment = null
         _engineState.update {
@@ -1047,6 +1050,8 @@ class CameraEngine(
             return stopped
         } finally {
             activeRecording = null
+            activeRollover = null
+            progress.onRecordingEnd()
             _engineState.update { it.copy(isRecording = false, currentRecordingSeconds = 0L) }
         }
     }
@@ -1115,6 +1120,7 @@ class CameraEngine(
                 previewUseCase = null
                 videoCapture = null
                 activeRecording = null
+                activeRollover = null
                 cameraOpen = false
                 cameraRetrying = false
             },

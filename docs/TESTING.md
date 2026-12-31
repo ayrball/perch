@@ -852,3 +852,13 @@ TypeScript and the production web build passed. Android lint reported 0 errors, 
 The ARM APK passed signature, alignment, test exclusion and exact web asset checks.
 Reload older viewer tabs before testing. Beta 71 tabs save settings without revisions.
 No real notifications, manual browser, hardware or live account tests. The isolated Android UI suite did not change.
+
+### Beta 73 recording rollover recovery
+
+825 JVM tests and 171 Android 15 PerchTest tests passed.
+17 new tests simulate stop exceptions, advancing recordings, activity between checks and late callbacks.
+They also cover retry limits, repair delays, pause and mode changes.
+Lint reported 0 errors, 79 warnings and 6 hints. PerchTest ran debug builds.
+The ARM APK passed signature, alignment, test exclusion and exact web asset checks.
+The tests simulate CameraX stop failures. No physical camera or forced hardware faults.
+Web, service and isolated viewer UI tests did not run. Their code did not change.

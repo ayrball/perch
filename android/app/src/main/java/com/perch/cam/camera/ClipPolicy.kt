@@ -61,12 +61,38 @@ object ClipPolicy {
         seconds: Long,
         maxSeconds: Long,
         nowMs: Long
-    ): Boolean {
-        // The filename and save decision belong to the same mode, even during a settings change.
-        if (startMode != currentMode || seconds >= maxSeconds) return true
-        if (startMode == RecordMode.CONTINUOUS) return false
-        val last = segment.lastActivityMs ?: return seconds >= IDLE_SECONDS
-        return nowMs - last >= QUIET_MS
+    ): Boolean = stopRequest(startMode, currentMode, segment, seconds, maxSeconds, nowMs, null) != null
+
+    internal data class StopRequest(val sinceMs: Long, val activityCanCancel: Boolean, val lastActivityMs: Long?)
+
+    /** Track continuous eligibility across changes between idle, quiet, mode and duration stops. */
+    internal fun stopRequest(
+        startMode: RecordMode,
+        currentMode: RecordMode,
+        segment: Segment<*>,
+        seconds: Long,
+        maxSeconds: Long,
+        nowMs: Long,
+        previous: StopRequest?
+    ): StopRequest? {
+        val required = startMode != currentMode || seconds >= maxSeconds
+        val last = segment.lastActivityMs
+        val quietSince = last?.plus(QUIET_MS)
+        if (!required) {
+            if (startMode == RecordMode.CONTINUOUS) return null
+            if (quietSince == null && seconds < IDLE_SECONDS) return null
+            if (quietSince != null && nowMs < quietSince) return null
+        }
+
+        // Only the previous reason tells us whether intervening activity broke the interval.
+        // A new mode or duration stop counts from observation, or from quiet if that came first.
+        val since = when {
+            previous == null -> nowMs
+            previous.activityCanCancel && last != previous.lastActivityMs && quietSince != null ->
+                minOf(nowMs, quietSince)
+            else -> previous.sinceMs
+        }
+        return StopRequest(since, !required, last)
     }
 }
 
