@@ -7,12 +7,14 @@ import android.hardware.display.DisplayManager
 import android.os.Binder
 import android.view.Display
 import android.view.SurfaceControlViewHost
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -41,20 +43,45 @@ class DriveUiTestRunner : AndroidJUnitRunner() {
         super.newApplication(cl, Application::class.java.name, context)
 }
 
+private class OffscreenOwner : SavedStateRegistryOwner {
+    override val lifecycle = LifecycleRegistry(this)
+    private val controller = SavedStateRegistryController.create(this)
+    override val savedStateRegistry get() = controller.savedStateRegistry
+
+    init {
+        controller.performRestore(null)
+        lifecycle.currentState = Lifecycle.State.RESUMED
+    }
+}
+
+@androidx.annotation.RequiresApi(30)
+internal fun ComposeTestRule.withOffscreenContent(
+    context: Context, display: Display, widthPx: Int, heightPx: Int,
+    content: @Composable () -> Unit, check: () -> Unit
+) {
+    val owner = runOnUiThread { OffscreenOwner() }
+    val host = runOnUiThread { SurfaceControlViewHost(context, display, Binder()) }
+    try {
+        runOnUiThread {
+            val view = ComposeView(context).apply {
+                setViewTreeLifecycleOwner(owner)
+                setViewTreeSavedStateRegistryOwner(owner)
+                setContent(content)
+            }
+            host.setView(view, widthPx, heightPx)
+        }
+        check()
+    } finally {
+        runOnUiThread {
+            owner.lifecycle.currentState = Lifecycle.State.DESTROYED
+            host.release()
+        }
+    }
+}
+
 @SdkSuppress(minSdkVersion = 30)
 class DriveActionsInstrumentedTest {
     @get:Rule val compose = createEmptyComposeRule()
-
-    private class Owner : SavedStateRegistryOwner {
-        override val lifecycle = LifecycleRegistry(this)
-        private val controller = SavedStateRegistryController.create(this)
-        override val savedStateRegistry get() = controller.savedStateRegistry
-
-        init {
-            controller.performRestore(null)
-            lifecycle.currentState = Lifecycle.State.RESUMED
-        }
-    }
 
     @Test
     fun driveButtonsFitAtDoubleTextSize() {
@@ -74,27 +101,17 @@ class DriveActionsInstrumentedTest {
         val density = context.resources.displayMetrics.density
         val widthPx = (320 * density).roundToInt()
         val heightPx = (640 * density).roundToInt()
-        val owner = compose.runOnUiThread { Owner() }
-        val host = compose.runOnUiThread { SurfaceControlViewHost(context, display, Binder()) }
-        try {
-            compose.runOnUiThread {
-                val view = ComposeView(context).apply {
-                    setViewTreeLifecycleOwner(owner)
-                    setViewTreeSavedStateRegistryOwner(owner)
-                    setContent {
-                        Screen {
-                            DriveActions(
-                                viewer = viewer.value,
-                                needsAuth = needsAuth.value,
-                                busy = busy.value,
-                                onSignIn = { clicks.add("sign") },
-                                onDisconnect = { clicks.add("disconnect") }
-                            )
-                        }
-                    }
-                }
-                host.setView(view, widthPx, heightPx)
+        compose.withOffscreenContent(context, display, widthPx, heightPx, content = {
+            Screen {
+                DriveActions(
+                    viewer = viewer.value,
+                    needsAuth = needsAuth.value,
+                    busy = busy.value,
+                    onSignIn = { clicks.add("sign") },
+                    onDisconnect = { clicks.add("disconnect") }
+                )
             }
+        }) {
             val disconnect = compose.onNodeWithText("Disconnect Drive")
             for (isViewer in listOf(true, false)) {
                 compose.runOnIdle {
@@ -122,11 +139,6 @@ class DriveActionsInstrumentedTest {
             }
             compose.onNodeWithText("Sign in again").assertDoesNotExist()
             disconnect.assertIsEnabled()
-        } finally {
-            compose.runOnUiThread {
-                owner.lifecycle.currentState = Lifecycle.State.DESTROYED
-                host.release()
-            }
         }
     }
 

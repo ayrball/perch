@@ -1,4 +1,4 @@
-# Perch 2.0 beta 64
+# Perch 2.0 beta 66
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
@@ -367,13 +367,6 @@ If Perch cannot read the full camera list, it tries all available tags and keeps
 Perch blocks pairing changes, camera removal and automatic address updates to protect the original list.
 You can still use valid pairings.
 
-In 2.0.0-beta65 (69), Perch retries an incomplete list once when the viewer appears after unlock.
-With the lock off, Perch retries when you open the viewer or return from another app.
-The first retry finishes before Perch shows the empty list or opens a camera alert.
-If the camera is still missing, Perch keeps the latest Day or live request pending while the list remains incomplete.
-A successful retry updates the viewer and running alert service without restarting Perch.
-A failed retry keeps the previous cameras and alert IDs. The retry never writes to the saved list.
-
 If Android cannot encrypt a failed tag, Perch keeps it in memory and saves only a pending count.
 If Perch stops first, it cannot identify every snoozed alert. An empty notification list cannot prove cleanup.
 After a removal or lock warning, dismiss old Perch camera alerts in Android. Dismiss snoozed alerts when they return.
@@ -384,6 +377,21 @@ Perch skips downloading alert pictures while the lock is enabled.
 Tap the alert and unlock the viewer to check your cameras.
 
 The setting applies to this viewer phone. It cannot recall prior alerts from Android notification history or another device.
+
+In 2.0.0-beta65 (69), Perch retries an incomplete list once when the viewer appears after unlock.
+With the lock off, Perch retries when you open the viewer or return from another app.
+The first retry finishes before Perch shows the empty list or opens a camera alert.
+If the camera is still missing, Perch keeps the latest Day or live request pending while the list remains incomplete.
+A successful retry updates the viewer and running alert service without restarting Perch.
+A failed retry keeps the previous cameras and alert IDs. The retry never writes to the saved list.
+
+In 2.0.0-beta66 (70), an enabled viewer can show one **Perch alerts are off** notice after restart or update.
+Perch shows it if it cannot read any pairing from an incomplete list or Android refuses to start monitoring.
+Perch also checks the list when Android restarts the service. It monitors usable entries in a partial list.
+Tap the notice to open Perch. Unlock the viewer if requested. Perch retries even if the viewer was already open.
+The notice contains no camera details. Tapping it cancels any pending request to open a camera or settings.
+Perch clears the notice when monitoring starts, you select **Nothing**, or it confirms an empty list.
+Android can block the notice or prevent its removal. Open the viewer manually if needed.
 
 ## Interrupted backups
 

@@ -787,3 +787,13 @@ overlapping reads, camera removal, cancellation and healthy lists.
 The ARM APK passed signature, alignment and asset checks. The emulator ran the debug build.
 Unit tests simulated failed reads. No physical phone or real keystore outage was tested.
 The web viewer and connection service did not change.
+
+### Beta 66 viewer alert recovery
+
+764 JVM tests, 168 Android 15 PerchTest tests and 3 isolated UI tests passed.
+The isolated -PdriveUiTest build runs DriveActionsInstrumentedTest and AlertRecoveryInstrumentedTest.
+The latter captures the notification intent and simulates delivery, service refusal and the viewer unlock gate.
+It checks pending camera and settings requests, repeated taps and recreation without sending a system notification.
+Android lint reported 0 errors, 79 warnings and 6 hints. The emulator ran debug builds.
+The ARM APK passed signature, alignment, test exclusion and asset checks.
+No real phone, live account or actual boot refusal checks. Web and connection service code did not change.

@@ -18,7 +18,6 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
 import com.perch.cam.MainActivity
 import com.perch.cam.NotificationSlot.VIEWER_STATUS
 import com.perch.cam.PerchApp
@@ -27,8 +26,6 @@ import com.perch.cam.viewer.ViewerAlertPrivacy.ALERT_ID
 import com.perch.cam.viewer.ViewerAlertPrivacy.OFFLINE_ID
 import com.perch.cam.receiver.ResumeNotifier
 import com.perch.cam.data.PerchPreferences
-import com.perch.cam.data.PhoneRole
-import com.perch.cam.data.ViewerAlerts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -92,10 +89,16 @@ class ViewerAlertService : Service() {
         preferences = PerchPreferences(this)
         wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Perch::Alert").apply { setReferenceCounted(false) }
+    }
 
+    private var observing = false
+
+    private fun observeCameras() {
+        if (observing) return
+        observing = true
         val store = CameraStore.get(this)
         scope.launch {
-            combine(store.cameras, preferences.settingsFlow) { cameras, s -> (if (isWanted(s.role, s.viewerAlerts)) cameras else emptyList()).map { Triple(it.id, it.token, it.service) } to s.remoteAlerts }
+            combine(store.cameras, preferences.settingsFlow) { cameras, s -> (if (s.wantsViewerAlerts) cameras else emptyList()).map { Triple(it.id, it.token, it.service) } to s.remoteAlerts }
                 .distinctUntilChanged()
                 .collect { (keys, remote) ->
                     watchers.values.forEach { it.cancel() }
@@ -112,16 +115,17 @@ class ViewerAlertService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
-        val started = ViewerNotifications.start(
+        // A sticky restart can enter here without a request from the receiver or viewer.
+        val plan = AlertStart.decide(preferences.settingsFlow.value) { CameraStore.get(this).snapshots.value }
+        val started = plan.promote(
             foreground = { ServiceCompat.startForeground(this, VIEWER_STATUS.id, ongoing(), type) },
-            blocked = {
-                Log.w(tag, "Could not stay connected in the background")
-                ResumeNotifier.notify(this, ResumeNotifier.Reason.ALERTS_BLOCKED)
-            },
+            warn = { ResumeNotifier.notify(this, ResumeNotifier.Reason.ALERTS_BLOCKED) },
             stop = { stopSelf() },
-            cancelResume = { ResumeNotifier.cancel(this) }
+            clear = { ResumeNotifier.cancelViewer(this) }
         )
-        return if (started) START_STICKY else START_NOT_STICKY
+        if (!started) return START_NOT_STICKY
+        observeCameras()
+        return START_STICKY
     }
 
     private fun watch(ids: List<String>, remote: Boolean) {
@@ -291,8 +295,10 @@ class ViewerAlertService : Service() {
         scope.cancel()
         ViewerNotifications.shutdown(
             clearOffline = {
-                getSystemService(NotificationManager::class.java).activeNotifications
-                    .filter { it.id == OFFLINE_ID }.forEach { cancelOffline(it.tag) }
+                if (observing) {
+                    getSystemService(NotificationManager::class.java).activeNotifications
+                        .filter { it.id == OFFLINE_ID }.forEach { cancelOffline(it.tag) }
+                }
             },
             release = { if (wakeLock.isHeld) wakeLock.release() },
             cancelStatus = { VIEWER_STATUS.cancel(this) }
@@ -303,17 +309,15 @@ class ViewerAlertService : Service() {
         private const val WAKE_MS = 15_000L
         private const val LONGEST_WAIT_MS = 5 * 60_000L
 
-        private fun isWanted(role: PhoneRole, alerts: ViewerAlerts) = role == PhoneRole.VIEWER && alerts != ViewerAlerts.OFF
-
         /** Starts it when this phone is a viewer with cameras. It stops by itself. */
         fun startIfWanted(context: Context) {
             val s = PerchPreferences(context).settingsFlow.value
-            if (!isWanted(s.role, s.viewerAlerts) || CameraStore.get(context).cameras.value.isEmpty()) return
-            try {
-                ContextCompat.startForegroundService(context, Intent(context, ViewerAlertService::class.java))
-            } catch (_: Exception) {
-                Log.w("Perch:ViewerAlerts", "Android did not allow the start")
-            }
+            val plan = AlertStart.decide(s) { CameraStore.get(context).snapshots.value }
+            plan.request(
+                start = { context.startForegroundService(Intent(context, ViewerAlertService::class.java)) != null },
+                warn = { ResumeNotifier.notify(context, ResumeNotifier.Reason.ALERTS_BLOCKED) },
+                clear = { ResumeNotifier.cancelViewer(context) }
+            )
         }
     }
 }

@@ -38,6 +38,16 @@ internal class CameraSnapshot(val cameras: List<PairedCamera>, val alerts: Alert
     }
 }
 
+// A failed preference read is not a first install. Keep edits blocked until the viewer retries.
+internal fun initialCameraSnapshot(read: () -> String?, decrypt: (String) -> String): CameraSnapshot =
+    try {
+        readCameraSnapshot(read(), decrypt)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        CameraSnapshot(emptyList(), AlertCameraIds(emptyList(), false))
+    }
+
 internal fun readCameraSnapshot(stored: String?, decrypt: (String) -> String): CameraSnapshot {
     if (stored == null) return CameraSnapshot(emptyList(), AlertCameraIds(emptyList()))
     val json = decrypt(stored)
@@ -107,7 +117,7 @@ class CameraStore private constructor(context: Context, private val cipher: Secr
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("perch_cameras", Context.MODE_PRIVATE)
     private fun stored() = prefs.getString(KEY, null)
-    private val state = CameraListState(readCameraSnapshot(stored(), cipher::decrypt))
+    private val state = CameraListState(initialCameraSnapshot({ stored() }, cipher::decrypt))
     internal val snapshots = state.snapshots
     internal val alertIds: AlertCameraIds get() = snapshots.value.alerts
     val cameras: StateFlow<List<PairedCamera>> = state.cameras

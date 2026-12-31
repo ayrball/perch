@@ -26,10 +26,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.perch.cam.data.PerchPreferences
+import com.perch.cam.data.PerchSettings
 import com.perch.cam.data.PhoneRole
-import com.perch.cam.data.ViewerAlerts
 import com.perch.cam.data.ViewerMode
 import com.perch.cam.util.PermissionHelper
+import com.perch.cam.receiver.ResumeNotifier
+import com.perch.cam.viewer.AlertStart
 import com.perch.cam.viewer.ViewerAlertService
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -99,6 +101,17 @@ class PhoneActions(
     val allowCamera: () -> Unit
 )
 
+// Check again inside the effect in case onStop locks the viewer before the job runs.
+@Composable
+internal fun ViewerAlertStartEffect(
+    settings: PerchSettings, plan: AlertStart, retry: Int, locked: () -> Boolean, start: () -> Unit
+) {
+    if (plan != AlertStart.READY || locked()) return
+    LaunchedEffect(settings.role, settings.viewerAlerts, retry) {
+        if (!locked()) start()
+    }
+}
+
 @Composable
 fun PerchUi(
     prefs: PerchPreferences,
@@ -106,6 +119,7 @@ fun PerchUi(
     stopped: Boolean,
     hasCamera: Boolean,
     request: OpenRequest?,
+    alertRetry: Int,
     onOpened: () -> Unit,
     appScope: CoroutineScope,
     actions: PhoneActions
@@ -138,7 +152,7 @@ fun PerchUi(
     if (role == PhoneRole.VIEWER) {
         val ready = remember(store) { mutableStateOf(store.alertIds.complete) }
         LaunchedEffect(store) { viewer.warnIfCleanupPending() }
-        WhileVisible(store) {
+        WhileVisible(store, alertRetry) {
             // onStop can lock the session before Compose removes this effect.
             if (viewer.lockEnabled && !viewer.unlocked) return@WhileVisible
             store.retryIfIncomplete()
@@ -182,9 +196,15 @@ fun PerchUi(
 
     val alerts = currentSettings.viewerAlerts
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    LaunchedEffect(role, cameras.isEmpty(), alerts) {
-        if (role != PhoneRole.VIEWER || cameras.isEmpty() || alerts == ViewerAlerts.OFF) return@LaunchedEffect
-        if (!PermissionHelper.hasNotificationPermission(context)) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+    val alertStart = AlertStart.decide(currentSettings) { snapshot }
+    LaunchedEffect(role, alertStart, alerts) {
+        // The viewer already warns about a failed read. Do not repost on tap.
+        if (alertStart == AlertStart.IDLE) ResumeNotifier.cancelViewer(context)
+        if (alertStart == AlertStart.READY && !PermissionHelper.hasNotificationPermission(context)) {
+            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    ViewerAlertStartEffect(currentSettings, alertStart, alertRetry, { viewer.lockEnabled && !viewer.unlocked }) {
         ViewerAlertService.startIfWanted(context)
     }
 

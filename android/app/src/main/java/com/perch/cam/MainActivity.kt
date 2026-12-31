@@ -16,7 +16,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.PhoneRole
@@ -85,7 +87,10 @@ class MainActivity : ComponentActivity() {
     }
 
     // Only the latest notification tap waits for viewer unlock.
-    private val pending = mutableStateOf<OpenRequest?>(null)
+    internal var pending by mutableStateOf<OpenRequest?>(null)
+        private set
+    internal var alertRetry by mutableStateOf(0)
+        private set
 
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -101,10 +106,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun readRequest(intent: Intent) {
-        if (intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {
-            pending.value = OpenSettings
+        // Recovery supersedes pending navigation, even if the sender included stale extras.
+        if (intent.action == ACTION_RETRY_ALERTS) {
+            pending = null
+            alertRetry++
+        } else if (intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {
+            pending = OpenSettings
         } else intent.getStringExtra(EXTRA_CAMERA_ID)?.let { id ->
-            pending.value = OpenCamera(
+            pending = OpenCamera(
                 id, intent.getBooleanExtra(EXTRA_SHOW_DAY, false), intent.getLongExtra(EXTRA_EVENT_TIMESTAMP, 0L)
             )
         }
@@ -119,23 +128,29 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        if (pending.value == OpenSettings) outState.putBoolean(EXTRA_OPEN_SETTINGS, true)
-        pending.value.savePendingCamera(outState::putString, outState::putBoolean, outState::putLong)
+        saveRequests(outState)
+    }
+
+    internal fun saveRequests(outState: Bundle) {
+        if (pending == OpenSettings) outState.putBoolean(EXTRA_OPEN_SETTINGS, true)
+        pending.savePendingCamera(outState::putString, outState::putBoolean, outState::putLong)
+    }
+
+    internal fun restoreRequests(launch: Intent?, saved: Bundle?) {
+        // Only pending navigation survives recreation. Never replay a consumed tap.
+        if (saved == null) {
+            launch?.let(::readRequest)
+        } else if (saved.getBoolean(EXTRA_OPEN_SETTINGS)) {
+            pending = OpenSettings
+        } else {
+            pending = restorePendingCamera(saved::getString, saved::getBoolean, saved::getLong)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         openedItself = HandsFree.onActivityOpened(this, cameraRuns = false)
-        // Restore only pending requests. Replaying the intent would undo manual selections.
-        if (savedInstanceState == null) {
-            intent?.let(::readRequest)
-        } else if (savedInstanceState.getBoolean(EXTRA_OPEN_SETTINGS)) {
-            pending.value = OpenSettings
-        } else {
-            pending.value = restorePendingCamera(
-                savedInstanceState::getString, savedInstanceState::getBoolean, savedInstanceState::getLong
-            )
-        }
+        restoreRequests(intent, savedInstanceState)
 
         preferences = PerchPreferences(this)
         hasCamera.value = PermissionHelper.hasCameraPermission(this)
@@ -153,14 +168,15 @@ class MainActivity : ComponentActivity() {
         val session = viewer
         setContent {
             CompositionLocalProvider(LocalViewer provides session) {
-                val request = pending.value
+                val request = pending
                 PerchUi(
                     prefs = preferences,
                     service = recordingService.value,
                     stopped = monitoringStopped.value,
                     hasCamera = hasCamera.value,
                     request = request,
-                    onOpened = { if (pending.value === request) pending.value = null },
+                    alertRetry = alertRetry,
+                    onOpened = { if (pending === request) pending = null },
                     appScope = lifecycleScope,
                     actions = actions
                 )
@@ -174,6 +190,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        internal const val ACTION_RETRY_ALERTS = "com.perch.cam.action.RETRY_ALERTS"
         const val EXTRA_OPEN_SETTINGS = "com.perch.cam.extra.OPEN_SETTINGS"
         const val EXTRA_CAMERA_ID = "com.perch.cam.extra.CAMERA_ID"
         const val EXTRA_EVENT_TIMESTAMP = "com.perch.cam.extra.EVENT_TIMESTAMP"
