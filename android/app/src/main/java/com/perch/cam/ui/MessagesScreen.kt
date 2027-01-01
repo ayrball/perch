@@ -74,9 +74,9 @@ internal fun messageChangeError(e: Exception): String =
 // SavedMessage.ID excludes colons. "new" itself is a valid saved message ID.
 internal const val DRAFT_VOICE_KEY = "draft:voice"
 
-internal fun LinkState.deniesMessages(): Boolean = when (this) {
+internal fun LinkState.deniesOwner(revision: Long? = null): Boolean = when (this) {
     LinkState.SignedOut -> true
-    is LinkState.Online -> status.access != "owner"
+    is LinkState.Online -> status.access != "owner" || (revision != null && ownerRevision != revision)
     LinkState.Connecting, LinkState.Unreachable -> false
 }
 
@@ -93,7 +93,7 @@ internal class MessageListState(
 
     // The shared status poll must stay active even after watch() has a complete list.
     suspend fun watchAccess(states: StateFlow<LinkState>) {
-        states.first { it.deniesMessages() }
+        states.first { it.deniesOwner() }
         deny()
     }
 
@@ -114,7 +114,7 @@ internal class MessageListState(
             if (denied) throw CancellationException()
             return result
         } catch (e: CameraHttpException) {
-            if (e.status == 401 || e.status == 403) deny()
+            if (e.deniesAccess) deny()
             throw e
         }
     }

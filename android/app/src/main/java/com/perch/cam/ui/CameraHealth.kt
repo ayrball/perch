@@ -20,6 +20,7 @@ import com.perch.cam.util.formatBytes
 import com.perch.cam.viewer.CameraStatus
 import com.perch.cam.viewer.CameraClient
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -89,45 +90,48 @@ internal fun BlackScreen(exit: () -> Unit) {
 }
 
 @Composable
-internal fun FamilyManagement(client: CameraClient) {
+internal fun FamilyManagement(session: RemoteSettingsSession, online: Boolean) {
     val scope = rememberCoroutineScope()
-    var open by remember(client) { mutableStateOf(false) }
-    var info by remember(client) { mutableStateOf<CameraClient.Family?>(null) }
-    var confirm by remember { mutableStateOf<CameraClient.Grant?>(null) }
-    var error by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf(false) }
+    var info by remember { mutableStateOf<CameraClient.Family?>(null) }
+    var confirm by remember(online) { mutableStateOf<CameraClient.Grant?>(null) }
     var busy by remember { mutableStateOf(false) }
     fun refresh(remove: String? = null) {
-        if (busy) return
+        if (busy || !session.online()) return
+        confirm = null
+        info = null
         busy = true
-        error = false
         scope.launch {
             try {
-                if (remove != null) client.revoke(remove)
-                info = client.family()
+                info = session.family(remove)
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { error = true }
+            catch (_: Exception) { info = null }
             finally { busy = false }
         }
     }
-    ValueRow("Family and access history", if (open) "Hide" else "Show") {
+    ValueRow("Family and access history", if (open) "Hide" else "Show", enabled = online || open) {
         open = !open
+        confirm = null
         if (open) refresh()
     }
     if (!open) return
     if (busy) Note("Checking access…", Modifier.padding(16.dp))
-    if (error) QuietButton("Could not confirm access. Retry", Modifier.padding(16.dp)) { refresh() }
+    if (!busy && info == null) {
+        Note("Could not confirm access.", Modifier.padding(horizontal = 16.dp))
+        QuietButton("Retry list", Modifier.padding(16.dp), enabled = online) { refresh() }
+    }
     info?.let { data ->
         if (data.codes.isEmpty()) Note("Create family codes on the camera phone.", Modifier.padding(16.dp))
         data.codes.forEach { code ->
-            ValueRow(code.name, if (code.clips) "Clips · Revoke" else "Live · Revoke", enabled = !busy) { confirm = code }
+            ValueRow(code.name, if (code.clips) "Clips · Revoke" else "Live · Revoke", enabled = online && !busy) { confirm = code }
         }
         Note("Recent sessions by pairing code", Modifier.padding(16.dp))
         data.history.forEach { Note(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
     }
     confirm?.let { code ->
+        val confirmation = rememberCoroutineScope()
         Confirm("Remove ${code.name}?", "This code stops working. Only viewers using this code disconnect.", "Revoke", { confirm = null }) {
-            confirm = null
-            refresh(code.id)
+            if (confirmation.isActive && open && info?.codes?.any { it === code } == true) refresh(code.id)
         }
     }
 }

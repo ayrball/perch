@@ -39,10 +39,10 @@ internal fun viewerNetwork(context: Context, networks: AlertNetwork<Network>): (
 
 sealed interface LinkState {
     object Connecting : LinkState
-    data class Online(val status: CameraStatus) : LinkState
+    data class Online(val status: CameraStatus, val ownerRevision: Long = 0, val remote: Boolean = false) : LinkState
     /** Nothing answered; Perch keeps trying. */
     object Unreachable : LinkState
-    /** The camera has a new access code. */
+    /** The camera refused this code. */
     object SignedOut : LinkState
 }
 
@@ -56,7 +56,7 @@ class CameraLink internal constructor(
     private val camera: () -> PairedCamera?,
     private val onStatus: (CameraStatus) -> Unit = {}
 ) {
-    val client = CameraClient(away = away, lanNetwork = lanNetwork, camera = camera)
+    val client = CameraClient(away = away, lanNetwork = lanNetwork, ownPhone = access == null, camera = camera)
     val name: String get() = camera()?.name ?: "Camera"
     internal val current: PairedCamera? get() = camera()
 
@@ -64,15 +64,15 @@ class CameraLink internal constructor(
         var failures = 0
         while (true) {
             val next = try {
-                val status = client.status()
+                val online = client.linkStatus()
                 failures = 0
-                onStatus(status)
-                LinkState.Online(status)
+                onStatus(online.status)
+                online
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CameraHttpException) {
                 failures++
-                if (e.status == 401) LinkState.SignedOut else LinkState.Unreachable
+                if (e.deniesAccess) LinkState.SignedOut else LinkState.Unreachable
             } catch (e: Exception) {
                 failures++
                 LinkState.Unreachable

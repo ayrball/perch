@@ -20,7 +20,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.collectAsState
@@ -50,6 +53,8 @@ import com.perch.cam.data.VideoQuality
 import com.perch.cam.streaming.StreamState
 import com.perch.cam.util.PermissionHelper
 import com.perch.cam.util.formatBytes
+import com.perch.cam.viewer.CameraClient
+import com.perch.cam.viewer.CameraHttpException
 import com.perch.cam.viewer.CameraLink
 import com.perch.cam.viewer.LinkState
 import com.perch.cam.viewer.viewerAccess
@@ -57,6 +62,11 @@ import com.perch.cam.viewer.viewerErrorMessage
 import com.perch.cam.voice.MessageStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.delay
@@ -131,89 +141,199 @@ fun ViewerSettingsScreen(
     )
 }
 
-/** One camera's settings, changed from a viewer phone. */
-@Composable
-fun RemoteSettingsScreen(
-    link: CameraLink, onMessages: () -> Unit, onRecordings: () -> Unit, onRemove: () -> Unit, onBack: () -> Unit
-) = Screen {
-    val state by link.state.whileVisible()
-    val scope = rememberCoroutineScope()
-    var settings by remember(link) { mutableStateOf<RemoteSettings?>(null) }
-    var problem by remember(link) { mutableStateOf<String?>(null) }
-    var askRemove by remember(link) { mutableStateOf(false) }
-    val messages = remember(link) { SettingsMessages { link.client.messages() } }
+/** One opening of remote settings. All operations, including retries, check the same pairing and poll. */
+internal class RemoteSettingsSession(
+    val states: StateFlow<LinkState>,
+    val revisions: StateFlow<Long>,
+    val revision: Long,
+    val ownerCode: () -> Boolean,
+    private val readSettings: suspend () -> RemoteSettings,
+    private val writeSettings: suspend (Map<String, Any?>) -> RemoteSettings,
+    private val readMessages: suspend () -> List<SavedMessage>,
+    private val readFamily: suspend () -> CameraClient.Family,
+    private val revoke: suspend (String) -> Unit
+) {
+    private var closed by mutableStateOf(false)
+    private val writes = Mutex()
+    private var latest = 0
+    var settings by mutableStateOf<RemoteSettings?>(null)
+        private set
+    var problem by mutableStateOf<String?>(null)
+        private set
+    val messages = SettingsMessages { request(readMessages) }
 
-    val status = (state as? LinkState.Online)?.status
-    val access = viewerAccess(status?.access, link.client.isFamily)
-    if (access == "clips" || access == "live") {
-        TopBar(link.name, onBack)
-        Note(if (access == "clips") "Family access · Live video and clips" else "Family access · Live video only", Modifier.padding(16.dp))
-        QuietButton("Remove this camera", Modifier.padding(16.dp), danger = true) { askRemove = true }
-        if (askRemove) Confirm("Remove this camera?", "This phone stops showing it.", "Remove", { askRemove = false }, onRemove)
-        return@Screen
+    fun allowed(state: LinkState = states.value) =
+        !closed && ownerCode() && revisions.value == revision && !state.deniesOwner(revision)
+
+    fun online(): Boolean {
+        val state = states.value
+        return state is LinkState.Online && allowed(state)
     }
-    WhileVisible(link) {
-        while (true) {
-            try {
-                settings = link.client.settings()
+
+    fun close() {
+        closed = true
+        settings = null
+        problem = null
+        messages.clear()
+    }
+
+    private suspend fun <T> request(action: suspend () -> T): T {
+        currentCoroutineContext().ensureActive()
+        if (!online()) throw CancellationException()
+        val result = try {
+            action()
+        } catch (e: CameraHttpException) {
+            if (e.deniesAccess) {
+                close()
+                throw CancellationException()
+            }
+            throw e
+        }
+        currentCoroutineContext().ensureActive()
+        if (!allowed()) throw CancellationException()
+        return result
+    }
+
+    suspend fun family(remove: String? = null): CameraClient.Family {
+        if (remove != null) request { revoke(remove) }
+        // Recheck access immediately. If offline, leave the list for manual retry without keeping the poll alive.
+        return request(readFamily)
+    }
+
+    // An older read cannot undo a change, and a stale failure cannot start another retry loop.
+    private suspend fun update(attempt: Int, action: suspend () -> RemoteSettings): Boolean {
+        try {
+            val result = request(action)
+            if (attempt == latest) {
+                settings = result
                 problem = null
-                break
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (attempt == latest && allowed()) {
                 problem = viewerErrorMessage(e)
-                delay(5_000)
+                return true
             }
+        }
+        return false
+    }
+
+    suspend fun load() {
+        while (online()) {
+            // A refresh must not supersede a pending write. A later edit can still supersede a slow read.
+            val attempt = writes.withLock { ++latest }
+            if (!update(attempt, readSettings)) return
+            delay(5_000)
+            if (attempt != latest) return
         }
     }
 
-    TopBar(link.name, onBack)
-    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-        status?.let { CameraHealth(it, link.client.awayServers() != null) }
-        if (access == "owner" && link.hasOwnerCode()) ValueRow("Recordings", "Open", onClick = onRecordings)
-        problem?.let { Note(it, Modifier.padding(16.dp), danger = true) }
-        val s = settings
-        if (s == null) {
-            if (problem == null) Note("Loading", Modifier.padding(16.dp))
-        } else {
-            FamilyManagement(link.client)
-            SharedSettings(s, (state as? LinkState.Online)?.status?.supportedQualities.orEmpty(), messages, onMessages) { wanted ->
-                scope.launch {
-                    try {
-                        settings = link.client.changeSettings(RemoteSettings.difference(s.values, wanted))
-                        problem = null
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        // The rows keep showing the last confirmed values.
-                        problem = viewerErrorMessage(e)
-                    }
-                }
-            }
-            ValueRow("Account", if (s.driveConnected) "Connected" else "Not connected")
-            Note("Connect Google Drive on the camera phone.", Modifier.padding(horizontal = 16.dp))
+    suspend fun change(fields: Map<String, Any?>) {
+        // Each reply contains the complete settings. Send edits in order and recheck access after waiting.
+        writes.withLock {
+            update(++latest) { writeSettings(fields) }
         }
-        (state as? LinkState.Online)?.status?.let {
-            GroupTitle("Camera phone")
-            SwitchRow("Alerts on the camera phone too", settings?.values?.pushNotificationsEnabled == true) { on ->
-                scope.launch {
-                    try {
-                        settings = link.client.changeSettings(mapOf("cameraNotifications" to on))
-                        problem = null
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        problem = viewerErrorMessage(e)
-                    }
-                }
-            }
-
-        }
-        QuietButton("Remove this camera", Modifier.padding(16.dp), danger = true) { askRemove = true }
     }
-    if (askRemove) Confirm(
-        "Remove ${link.name}?", "This phone stops showing it. The camera keeps recording.", "Remove", { askRemove = false }, onRemove
-    )
+}
+
+@Composable
+internal fun RemoteSettingsScreen(
+    link: CameraLink, revision: Long, onMessages: () -> Unit, onRecordings: () -> Unit,
+    onRemove: () -> Unit, onBack: () -> Unit
+) {
+    val session = remember(link, revision) {
+        RemoteSettingsSession(
+            link.state, link.client.ownerRevision, revision, link::hasOwnerCode, link.client::settings,
+            link.client::changeSettings, link.client::messages, link.client::family, link.client::revoke
+        )
+    }
+    RemoteSettingsContent(session, link.name, onMessages, onRecordings, onRemove, onBack)
+}
+
+@Composable
+internal fun RemoteSettingsContent(
+    session: RemoteSettingsSession, name: String, onMessages: () -> Unit,
+    onRecordings: () -> Unit, onRemove: () -> Unit, onBack: () -> Unit
+) = key(session) {
+    val state by session.states.whileVisible()
+    val revision by session.revisions.collectAsState()
+    val connected = state as? LinkState.Online
+    val access = viewerAccess(connected?.status?.access, !session.ownerCode())
+    val allowed = revision == session.revision && session.allowed(state) && session.allowed()
+    // Keep an already verified page through a lost connection. Offline alone never grants access.
+    var verified by remember { mutableStateOf(false) }
+    val online = allowed && access == "owner" && session.online()
+    if (online) SideEffect { verified = true }
+    var askRemove by remember { mutableStateOf(false) }
+    Screen {
+        TopBar(name, onBack)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            if (allowed && (online || verified)) {
+                OwnerSettings(session, connected?.takeIf { online }, onMessages, onRecordings)
+            } else {
+                val note = when {
+                    state == LinkState.SignedOut -> "Signed out of this camera. Scan the camera code again."
+                    access == "clips" -> "Family access · Live video and clips"
+                    access == "live" -> "Family access · Live video only"
+                    !allowed -> "Connect as the camera owner to change settings."
+                    state == LinkState.Connecting -> "Connecting"
+                    else -> "Camera offline. Waiting to reconnect…"
+                }
+                Note(note, Modifier.padding(16.dp))
+            }
+            QuietButton("Remove this camera", Modifier.padding(16.dp), danger = true) { askRemove = true }
+        }
+        if (askRemove) Confirm(
+            "Remove $name?", "This phone stops showing it. The camera keeps recording.", "Remove",
+            { askRemove = false }, onRemove
+        )
+    }
+}
+
+@Composable
+private fun OwnerSettings(
+    session: RemoteSettingsSession, connected: LinkState.Online?,
+    onMessages: () -> Unit, onRecordings: () -> Unit
+) {
+    // Dispose the complete owner subtree, including dialogs, the family list and its coroutine scope.
+    DisposableEffect(session) { onDispose { session.close() } }
+    val online = connected != null
+    val scope = key(online) { rememberCoroutineScope() }
+    fun change(fields: Map<String, Any?>) {
+        if (online && session.online()) scope.launch { session.change(fields) }
+    }
+    if (connected != null) {
+        WhileVisible(session) { session.load() }
+        CameraHealth(connected.status, connected.remote)
+        ValueRow("Recordings", "Open") { if (session.online()) onRecordings() }
+    } else {
+        Note("Camera offline. Changes are unavailable until it reconnects.", Modifier.padding(16.dp))
+    }
+    session.problem?.let { Note(it, Modifier.padding(16.dp), danger = true) }
+    val settings = session.settings
+    if (settings == null) {
+        if (online && session.problem == null) Note("Loading", Modifier.padding(16.dp))
+        return
+    }
+    FamilyManagement(session, online)
+    // A confirmation opened before an outage cannot submit when connectivity returns.
+    key(online) {
+        CompositionLocalProvider(LocalSettingsEnabled provides online) {
+            SharedSettings(
+                settings, connected?.status?.supportedQualities.orEmpty(), session.messages,
+                { if (online && session.online()) onMessages() }
+            ) { wanted -> change(RemoteSettings.difference(settings.values, wanted)) }
+        }
+    }
+    ValueRow("Account", if (settings.driveConnected) "Connected" else "Not connected")
+    Note("Connect Google Drive on the camera phone.", Modifier.padding(horizontal = 16.dp))
+    if (online) {
+        GroupTitle("Camera phone")
+        SwitchRow("Alerts on the camera phone too", settings.values.pushNotificationsEnabled) { on ->
+            change(mapOf("cameraNotifications" to on))
+        }
+    }
 }
 
 internal class SettingsMessages(private val read: suspend () -> List<SavedMessage>) {
@@ -224,15 +344,24 @@ internal class SettingsMessages(private val read: suspend () -> List<SavedMessag
 
     fun canToggleGreeting(enabled: Boolean) = enabled || !rows.isNullOrEmpty()
 
-    suspend fun refresh() {
+    private var revision = 0
+
+    fun clear() {
+        revision++
         rows = null
         failed = false
+    }
+
+    suspend fun refresh() {
+        clear()
+        val attempt = revision
         try {
-            rows = read()
+            val result = read()
+            if (attempt == revision) rows = result
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            failed = true
+            if (attempt == revision) failed = true
         }
     }
 }
@@ -240,10 +369,12 @@ internal class SettingsMessages(private val read: suspend () -> List<SavedMessag
 /** The settings that a camera phone and its viewers can both change. */
 @Composable
 private fun SharedSettings(
-    remote: RemoteSettings, supported: List<String>, messages: SettingsMessages, onMessages: () -> Unit, onChange: (PerchSettings) -> Unit
+    remote: RemoteSettings, supported: List<String>, messages: SettingsMessages, onMessages: () -> Unit,
+    onChange: (PerchSettings) -> Unit
 ) {
+    val online = LocalSettingsEnabled.current
     var retry by remember(messages) { mutableStateOf(0) }
-    WhileVisible(messages, retry) { messages.refresh() }
+    if (online) WhileVisible(messages, retry) { messages.refresh() }
     val rows = messages.rows
     val s = remote.values
     var askSound by remember { mutableStateOf(false) }
@@ -310,14 +441,14 @@ private fun SharedSettings(
     Line()
     if (messages.failed) {
         Note("Could not load saved messages.", Modifier.padding(horizontal = 16.dp), danger = true)
-        QuietButton("Retry", Modifier.padding(horizontal = 16.dp)) { retry++ }
+        QuietButton("Retry", Modifier.padding(horizontal = 16.dp), enabled = online) { retry++ }
     }
     val count = when {
         messages.failed -> "Unavailable"
         rows == null -> "Loading"
         else -> rows.size.toString()
     }
-    ValueRow("Stored messages", count, onClick = onMessages)
+    ValueRow("Stored messages", count, enabled = online, onClick = onMessages)
 
     GroupTitle("Sound")
     if (!remote.micAllowed) Note("The microphone is not allowed on the camera phone, so it cannot send or record sound.", Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp), danger = true)

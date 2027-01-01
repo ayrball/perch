@@ -29,7 +29,7 @@ class RemoteMessagesTest {
 
     @Test fun onlyTheOriginalOwnerPairingCanShowThePage() = runTest {
         val access = AlertAccess("cam")
-        val page = Page.Messages(access)
+        val page = Page.Messages(access, 0)
         var camera: PairedCamera? = PairedCamera("cam", "Camera", 8080, "test-owner", emptyList())
         // No subscriptions to these links. The unit test only resolves the local pairing.
         fun link(grant: AlertAccess) = CameraLink("cam", backgroundScope, access = grant, camera = { camera })

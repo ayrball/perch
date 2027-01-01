@@ -19,6 +19,9 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -71,7 +74,9 @@ internal class LanNetwork(
 }
 
 /** The camera answered, but not with success. */
-class CameraHttpException(val status: Int) : IOException(cameraStatusMessage(status))
+class CameraHttpException(val status: Int) : IOException(cameraStatusMessage(status)) {
+    internal val deniesAccess get() = status == 401 || status == 403
+}
 
 private fun cameraStatusMessage(status: Int): String = when (status) {
     400 -> "The camera rejected the request. Check your input and try again."
@@ -162,6 +167,7 @@ class CameraClient internal constructor(
     private val connectTimeoutMs: Int = 3_000,
     private val away: AwayRoute? = null,
     private val lanNetwork: () -> LanNetwork? = { null },
+    private val ownPhone: Boolean = false,
     camera: () -> PairedCamera?
 ) {
     // Links resolve to null as soon as their pairing expires, even before the UI catches up.
@@ -172,6 +178,10 @@ class CameraClient internal constructor(
 
     private val cached = AtomicReference<Route?>()
     private val playbackRevision = AtomicLong()
+
+    // One refusal retires every open owner page, even if the UI misses a short role change.
+    private val refusalsSeen = MutableStateFlow(0L)
+    internal val ownerRevision = refusalsSeen.asStateFlow()
 
     private fun cachedRoute(): Route? {
         val route = cached.get() ?: return null
@@ -224,6 +234,7 @@ class CameraClient internal constructor(
         }
 
         @Volatile var clipsAllowed = false
+        @Volatile var verifiedOwner: Long? = null
         @Volatile private var peer: Pair<InetAddress, SocketAddress>? = null
         fun sameEndpoint(other: Route) = host == other.host && peer == other.peer
 
@@ -335,14 +346,30 @@ class CameraClient internal constructor(
 
     suspend fun status(): CameraStatus = statusResponse().status.also { camera() }
 
+    internal suspend fun linkStatus(): LinkState.Online {
+        // A poll already in flight cannot verify access after a concurrent refusal.
+        val revision = ownerRevision.value
+        val response = statusResponse()
+        camera()
+        // Publish the route that answered this poll, even if the status fields are unchanged.
+        return LinkState.Online(
+            response.status, if (response.status.access == "owner") revision else 0,
+            remote = response.route.host == AWAY
+        )
+    }
+
     private suspend fun statusResponse(): StatusResponse = try {
         refreshStatus().also {
             // A later successful poll must not revive a player that lost clip access.
             if (!it.route.clipsAllowed) playbackRevision.incrementAndGet()
+            if (it.status.access != "owner") refusalsSeen.update { revision -> revision + 1 }
         }
     } catch (e: CameraHttpException) {
         // A failed hello can revoke access while the status cache is empty.
-        if (e.status == 401 || e.status == 403) playbackRevision.incrementAndGet()
+        if (e.deniesAccess) {
+            playbackRevision.incrementAndGet()
+            refusalsSeen.update { it + 1 }
+        }
         throw e
     }
 
@@ -360,15 +387,18 @@ class CameraClient internal constructor(
     }
 
     private suspend fun statusFrom(route: Route): StatusResponse {
+        val revision = ownerRevision.value
         val m = MiniJson.parseObject(readMetadata(route, "/api/status")) ?: throw IOException("Unreadable answer")
         val status = CameraStatus.from(m, family = isFamily) ?: throw IOException("Unreadable answer")
         // After a router hands out addresses again, another camera can sit on this one's address.
         if (status.cameraId != camera().id) {
             route.clipsAllowed = false
+            route.verifiedOwner = null
             throw IOException("A different camera answered")
         }
         route.checkCurrent()
         route.clipsAllowed = status.access != "live"
+        route.verifiedOwner = revision.takeIf { status.access == "owner" }
         return StatusResponse(route, status, (m["timestamp"] as? Long)?.takeIf { it > 0L })
     }
 
@@ -405,13 +435,16 @@ class CameraClient internal constructor(
             camera()
             result.onSuccess { status ->
                 if (!status.route.isCurrent()) {
-                    problem = IOException("Camera network changed")
+                    if (problem !is CameraHttpException) problem = IOException("Camera network changed")
                     return@repeat
                 }
                 cached.set(status.route)
                 coroutineContext.cancelChildren()
                 return@coroutineScope status
-            }.onFailure { if (it is CameraHttpException || problem !is CameraHttpException) problem = it }
+            }.onFailure { failure ->
+                val denied = (problem as? CameraHttpException)?.deniesAccess == true
+                if (!denied && (failure is CameraHttpException || problem !is CameraHttpException)) problem = failure
+            }
         }
         throw problem ?: IOException("No address to try")
     }
@@ -450,11 +483,20 @@ class CameraClient internal constructor(
         return cachedRoute() ?: throw IOException("Camera not reachable")
     }
 
+    // Rediscovery can itself report a downgrade while an owner action is waiting for a route.
+    private suspend fun ownerRoute(): Route {
+        if (ownPhone) return currentRoute()
+        val revision = ownerRevision.value
+        val route = currentRoute()
+        if (route.verifiedOwner != revision || isFamily || revision != ownerRevision.value) throw CameraHttpException(403)
+        return route
+    }
+
     suspend fun recordings(before: Long? = null): RecordingPage {
         require(before == null || before > 0)
         val cameraId = camera().id
         val path = "/api/recordings?limit=${RecordingPage.LIMIT}" + (before?.let { "&before=$it" } ?: "")
-        val body = readMetadata(currentRoute(), path)
+        val body = readMetadata(ownerRoute(), path)
         return RecordingPage.parse(cameraId, body, before)
     }
 
@@ -481,7 +523,7 @@ class CameraClient internal constructor(
     data class Family(val codes: List<Grant>, val history: List<String>)
 
     suspend fun family(): Family {
-        val map = MiniJson.parseObject(readMetadata(currentRoute(), "/api/family")) ?: throw IOException("Invalid family data")
+        val map = MiniJson.parseObject(readMetadata(ownerRoute(), "/api/family")) ?: throw IOException("Invalid family data")
         val grants = (map["codes"] as? List<*>).orEmpty().mapNotNull { item ->
             val row = item as? Map<*, *> ?: return@mapNotNull null
             val id = row["id"] as? String ?: return@mapNotNull null
@@ -493,20 +535,20 @@ class CameraClient internal constructor(
 
     suspend fun revoke(id: String) {
         require(id.matches(Regex("g[a-f0-9]{16}")))
-        request(currentRoute(), "DELETE", "/api/family/$id")
+        request(ownerRoute(), "DELETE", "/api/family/$id")
     }
 
-    suspend fun settings(): RemoteSettings = parseSettings(readMetadata(currentRoute(), "/api/settings"))
+    suspend fun settings(): RemoteSettings = parseSettings(readMetadata(ownerRoute(), "/api/settings"))
 
     /** [change] comes from [RemoteSettings.difference]. */
     suspend fun changeSettings(change: Map<String, Any?>): RemoteSettings =
-        parseSettings(request(currentRoute(), "POST", "/api/settings", MiniJson.stringify(change)))
+        parseSettings(request(ownerRoute(), "POST", "/api/settings", MiniJson.stringify(change)))
 
     private fun parseSettings(json: String) =
         MiniJson.parseObject(json)?.let(RemoteSettings::fromJson) ?: throw IOException("Unreadable answer")
 
     suspend fun messages(): List<SavedMessage> =
-        rows(readMetadata(currentRoute(), "/api/messages")).mapNotNull(SavedMessage::fromMap)
+        rows(readMetadata(ownerRoute(), "/api/messages")).mapNotNull(SavedMessage::fromMap)
 
     suspend fun addTextMessage(text: String) {
         addMessage(MiniJson.stringify(mapOf("text" to text)))
@@ -855,7 +897,15 @@ class CameraClient internal constructor(
     }
 
     // Check the status before reading any payload. Error bodies are untrusted and can be unbounded.
-    internal fun failOnError(response: Response, host: String) = failOnError(response.code, host)
+    internal fun failOnError(response: Response, host: String) {
+        // Status discovery tries several addresses. Only its final result counts.
+        try {
+            failOnError(response.code, host)
+        } catch (e: CameraHttpException) {
+            if (e.deniesAccess && response.request.url.encodedPath != "/api/status") refusalsSeen.update { it + 1 }
+            throw e
+        }
+    }
 
     private fun failOnError(status: Int, host: String) {
         if (status in 200..299) {

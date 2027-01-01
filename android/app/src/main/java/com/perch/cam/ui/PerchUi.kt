@@ -55,14 +55,20 @@ internal sealed interface Page {
     object AddCamera : Page
     object OwnClips : Page
     object OwnMessages : Page
-    data class Recordings(val id: String) : Page
-    data class CameraSettings(val id: String) : Page
+    object OwnRecordings : Page
+    class CameraSettings(val access: AlertAccess, val revision: Long) : Page {
+        // Even a signed-out pairing must remain removable.
+        fun original(links: List<CameraLink>) = links.firstOrNull { it.access === access && it.current != null }
+    }
     // Each opening owns one pairing. A late refusal can remove only that opening.
-    class Messages(private val access: AlertAccess) : Page {
+    sealed class OwnerPage(private val access: AlertAccess, val revision: Long) : Page {
         fun original(links: List<CameraLink>) = links.firstOrNull {
-            it.access === access && it.hasOwnerCode() && !it.state.value.deniesMessages()
+            it.access === access && it.hasOwnerCode() && it.client.ownerRevision.value == revision &&
+                !it.state.value.deniesOwner(revision)
         }
     }
+    class Messages(access: AlertAccess, revision: Long) : OwnerPage(access, revision)
+    class Recordings(access: AlertAccess, revision: Long) : OwnerPage(access, revision)
     data class Live(val id: String) : Page
     data class Clip(val events: List<CameraEvent>, val event: CameraEvent, val access: Set<AlertAccess> = emptySet()) : Page
 }
@@ -179,6 +185,10 @@ fun PerchUi(
         cameraOrder(viewer.order, byId.keys.toList()).map { byId.getValue(it) }
     }
     val back: () -> Unit = { pages.removeLastOrNull() }
+    fun openCameraSettings(link: CameraLink) {
+        val access = link.access ?: return
+        if (link.current != null) pages.add(Page.CameraSettings(access, link.client.ownerRevision.value))
+    }
     BackHandler(pages.isNotEmpty()) { back() }
 
     // Keep an unavailable target pending across failed attempts and later foreground entries.
@@ -248,11 +258,11 @@ fun PerchUi(
                 Page.OwnMessages -> MessagesScreen(own, back)
                 Page.OwnClips -> Screen {
                     TopBar("Clips", back) {
-                        QuietButton("Recordings", enabled = recordingsAvailable) { pages.add(Page.Recordings(own.id)) }
+                        QuietButton("Recordings", enabled = recordingsAvailable) { pages.add(Page.OwnRecordings) }
                     }
                     DayView(listOf(own), live = false) { all, e -> pages.add(Page.Clip(all, e)) }
                 }
-                is Page.Recordings -> if (recordingsAvailable) {
+                Page.OwnRecordings -> if (recordingsAvailable) {
                     RecordingsScreen(own, appScope, back)
                 } else Screen {
                     TopBar("Recordings", back)
@@ -275,7 +285,7 @@ fun PerchUi(
                 driveState!!.SaveableStateProvider("drive") { LocalDriveScreen(prefs, currentSettings, back) }
             } else LaunchedEffect(page) { back() }
             Page.Settings -> ViewerSettingsScreen(
-                prefs, links, { pages.add(Page.CameraSettings(it.id)) }, { pages.add(Page.AddCamera) },
+                prefs, links, ::openCameraSettings, { pages.add(Page.AddCamera) },
                 { pages.add(Page.LocalDrive) }, becomeCamera, back
             )
             Page.AddCamera -> AddCameraScreen({
@@ -285,33 +295,42 @@ fun PerchUi(
                     CameraStore.Addition.ALERTS_PENDING -> viewer.warnReplacementBlocked()
                 }
             }, back)
-            is Page.CameraSettings -> links.firstOrNull { it.id == page.id }
-                ?.let {
-                    RemoteSettingsScreen(
-                        it, onMessages = { it.access?.let { access -> pages.add(Page.Messages(access)) } },
-                        onRecordings = { pages.add(Page.Recordings(page.id)) },
-                        onRemove = {
-                            when (store.remove(it.access)) {
-                                CameraStore.Removal.BLOCKED -> viewer.warnAboutCameraList()
-                                CameraStore.Removal.REMOVED -> back()
-                                CameraStore.Removal.ALERTS_PENDING -> viewer.warnRemovalBlocked()
-                            }
-                        }, onBack = back
-                    )
-                }
-                ?: LaunchedEffect(page) { back() }
-            is Page.Recordings -> links.firstOrNull { it.id == page.id }
-                ?.let { RemoteRecordingsScreen(it, appScope, back) }
-                ?: LaunchedEffect(page) { back() }
-            is Page.Messages -> key(page) {
+            is Page.CameraSettings -> key(page) {
                 val link = page.original(links)
                 if (link == null) {
                     SideEffect { pages.remove(page) }
                 } else {
+                    RemoteSettingsScreen(
+                        link, page.revision,
+                        onMessages = {
+                            if (pages.lastOrNull() === page) pages.add(Page.Messages(page.access, page.revision))
+                        },
+                        onRecordings = {
+                            if (pages.lastOrNull() === page) pages.add(Page.Recordings(page.access, page.revision))
+                        },
+                        onRemove = {
+                            if (pages.lastOrNull() === page) when (store.remove(page.access)) {
+                                CameraStore.Removal.BLOCKED -> viewer.warnAboutCameraList()
+                                CameraStore.Removal.REMOVED -> pages.remove(page)
+                                CameraStore.Removal.ALERTS_PENDING -> viewer.warnRemovalBlocked()
+                            }
+                        }, onBack = { pages.remove(page) }
+                    )
+                }
+            }
+            is Page.OwnerPage -> key(page) {
+                val link = page.original(links)
+                if (link == null || link.client.ownerRevision.collectAsState().value != page.revision) {
+                    SideEffect { pages.remove(page) }
+                } else if (page is Page.Recordings) {
+                    RemoteRecordingsScreen(link, appScope) { pages.remove(page) }
+                } else {
                     MessagesScreen(link) { pages.remove(page) }
                 }
             }
-            is Page.Live -> links.firstOrNull { it.id == page.id }?.let { LiveScreen(it, { pages.add(Page.CameraSettings(page.id)) }, back) } ?: LaunchedEffect(page) { back() }
+            is Page.Live -> links.firstOrNull { it.id == page.id }?.let { link ->
+                LiveScreen(link, { if (pages.lastOrNull() === page) openCameraSettings(link) }, back)
+            } ?: LaunchedEffect(page) { back() }
             is Page.Clip -> {
                 // An old event must never start playback through a replacement link with the same ID.
                 val original = links.filter { it.access != null && it.access in page.access }

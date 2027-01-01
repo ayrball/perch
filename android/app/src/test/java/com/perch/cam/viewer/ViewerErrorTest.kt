@@ -20,8 +20,8 @@ class ViewerErrorTest {
     private var camera = PairedCamera("cam", "Door", 8080, "test-code", listOf("camera.invalid"))
     private val client = CameraClient { camera }
 
-    private fun response(code: Int) = Response.Builder()
-        .request(Request.Builder().url("http://camera.invalid/").build())
+    private fun response(code: Int, path: String = "/") = Response.Builder()
+        .request(Request.Builder().url("http://camera.invalid$path").build())
         .protocol(Protocol.HTTP_1_1)
         .code(code)
         .message(detail)
@@ -38,6 +38,20 @@ class ViewerErrorTest {
             assertFalse(viewerErrorMessage(error).contains("synthetic-private"))
             assertEquals(viewerErrorMessage(error), error.message)
             assertEquals(payload, result.body!!.string())
+        }
+    }
+
+    @Test fun ownerRefusalOutlivesLateSuccessAndNetworkErrors() {
+        for (path in listOf("/api/settings", "/api/messages", "/api/family", "/api/family/code", "/api/recordings")) {
+            for (code in listOf(401, 403, 500)) {
+                val before = client.ownerRevision.value
+                val error = assertThrows(CameraHttpException::class.java) {
+                    response(code, path).use { client.failOnError(it, "camera.invalid") }
+                }
+                assertEquals(code != 500, error.deniesAccess)
+                response(200, path).use { client.failOnError(it, "camera.invalid") }
+                assertEquals(before + (if (code == 500) 0L else 1L), client.ownerRevision.value)
+            }
         }
     }
 

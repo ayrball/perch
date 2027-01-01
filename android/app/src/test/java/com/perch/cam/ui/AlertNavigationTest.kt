@@ -4,6 +4,7 @@ import com.perch.cam.MainActivity
 import com.perch.cam.data.PhoneRole
 import com.perch.cam.restorePendingCamera
 import com.perch.cam.savePendingCamera
+import com.perch.cam.viewer.AlertAccess
 import java.time.LocalDate
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
@@ -68,7 +69,7 @@ class AlertNavigationTest {
     }
 
     @Test fun repeatedDriveWarningsReplaceAnOldCameraDestination() {
-        val pages = mutableListOf<Page>(Page.Live("A"), Page.CameraSettings("A"))
+        val pages = mutableListOf<Page>(Page.Live("A"), Page.CameraSettings(AlertAccess("A"), 0))
         repeat(2) { pages.openSettingsWarning(PhoneRole.VIEWER, driveConnected = true) }
         assertEquals(listOf(Page.LocalDrive), pages)
     }

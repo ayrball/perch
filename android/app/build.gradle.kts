@@ -21,8 +21,8 @@ android {
         applicationId = "com.perch.cam"
         minSdk = 26
         targetSdk = 35
-        versionCode = 80
-        versionName = "2.0.0-beta76"
+        versionCode = 81
+        versionName = "2.0.0-beta77"
 
         // -Pphones leaves out the libraries that only emulators need, for a much smaller file.
         ndk {
@@ -65,7 +65,8 @@ android {
             applicationIdSuffix = ".driveuitest"
             testInstrumentationRunner = "com.perch.cam.ui.DriveUiTestRunner"
             testInstrumentationRunnerArguments["class"] =
-                "com.perch.cam.ui.DriveActionsInstrumentedTest,com.perch.cam.ui.AlertRecoveryInstrumentedTest"
+                "com.perch.cam.ui.DriveActionsInstrumentedTest,com.perch.cam.ui.AlertRecoveryInstrumentedTest," +
+                "com.perch.cam.ui.RemoteSettingsInstrumentedTest"
         }
         // -Psecond installs next to the normal app, to try camera and viewer on one phone.
         if (project.hasProperty("second")) applicationIdSuffix = ".second"

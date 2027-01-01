@@ -62,7 +62,9 @@ data class CameraStatus(
             val storage = m["storage"] as? Map<*, *>
             val limits = m["limits"] as? Map<*, *>
             fun limit(key: String, default: Float) = (limits?.get(key) as? Number)?.toFloat() ?: default
-            val access = viewerAccess(m["access"] as? String, family) ?: "owner"
+            // The camera omits access for an authenticated owner. A malformed field is not that response.
+            val access = viewerAccess(m["access"] as? String, family)
+                ?: if ("access" in m) "unknown" else "owner"
             return CameraStatus(
                 cameraId = m["cameraId"] as? String ?: return null,
                 name = (m["cameraName"] as? String).orEmpty(),

@@ -1,12 +1,28 @@
-# Perch 2.0 beta 76
+# Perch 2.0 beta 77
 
 This is a private Android test build. Use it on a spare phone first. Keep your original recordings and pairing codes.
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
 
+## Viewer settings privacy
+
+Update the Android viewer to 2.0.0-beta77 (81).
+Open **Settings** and select a camera. Perch waits for the camera to confirm owner access.
+You can still remove the camera from this viewer while offline or signed out.
+
+If the camera signs you out or stops confirming your owner role, Perch clears the private settings.
+This includes greeting choices, family codes, access history and pending changes that need confirmation.
+Perch also closes Messages or Recordings if you opened them from these settings.
+Replacing a pairing closes the old pages, even when the camera ID stays the same.
+After a refusal, reopen the camera settings when you have owner access again.
+
+A temporary connection loss keeps the last confirmed settings on an open owner page.
+Wait for reconnection before making changes. Perch does not queue changes while offline.
+Settings and recordings on the camera phone work as before.
+
 ## Viewer message privacy
 
-Update the Android viewer to 2.0.0-beta76 (80).
+In 2.0.0-beta76 (80), the Android viewer added access checks for Messages.
 The viewer checks owner access while **Settings > Messages** stays open, even after the list loads.
 If the camera signs you out or denies owner access, the viewer closes Messages.
 It stops voice playback and recording on the viewer and discards unsaved drafts.

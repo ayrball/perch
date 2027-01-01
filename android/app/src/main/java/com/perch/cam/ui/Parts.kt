@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -153,10 +154,14 @@ fun ValueRow(label: String, value: String, enabled: Boolean = true, icon: ImageV
     }
 }
 
+// A viewer can read confirmed settings during an outage. Only the remote form overrides this.
+internal val LocalSettingsEnabled = staticCompositionLocalOf { true }
+
 @Composable
 fun SwitchRow(label: String, on: Boolean, note: String? = null, onChange: (Boolean) -> Unit) {
+    val enabled = LocalSettingsEnabled.current
     Row(
-        Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = onChange)
+        Modifier.fillMaxWidth().toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = onChange)
             .heightIn(min = 54.dp).padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically
     ) {
@@ -164,7 +169,7 @@ fun SwitchRow(label: String, on: Boolean, note: String? = null, onChange: (Boole
             Text(label, fontSize = 16.sp)
             if (note != null) Note(note)
         }
-        Switch(checked = on, onCheckedChange = null)
+        Switch(checked = on, onCheckedChange = null, enabled = enabled)
     }
 }
 
@@ -172,7 +177,8 @@ fun SwitchRow(label: String, on: Boolean, note: String? = null, onChange: (Boole
 @Composable
 fun <T> ChoiceRow(label: String, options: List<Pair<T, String>>, current: T, shown: String? = null, onPick: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    ValueRow(label, shown ?: options.firstOrNull { it.first == current }?.second ?: "$current") { open = true }
+    ValueRow(label, shown ?: options.firstOrNull { it.first == current }?.second ?: "$current",
+        enabled = LocalSettingsEnabled.current) { open = true }
     if (open) {
         AlertDialog(
             onDismissRequest = { open = false },
@@ -211,7 +217,7 @@ fun TextRow(
     onSave: (String) -> Unit
 ) {
     var open by remember { mutableStateOf(false) }
-    ValueRow(label, shown) { open = true }
+    ValueRow(label, shown, enabled = LocalSettingsEnabled.current) { open = true }
     if (open) {
         var text by remember { mutableStateOf(value) }
         val problem = check(text.trim())
@@ -285,6 +291,7 @@ fun SliderRow(
         }
         Slider(
             value.coerceIn(range.start, range.endInclusive), onChange, valueRange = range, onValueChangeFinished = onDone,
+            enabled = LocalSettingsEnabled.current,
             colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent, inactiveTrackColor = palette.line),
             modifier = Modifier.semantics { contentDescription = label; stateDescription = shown }
         )
