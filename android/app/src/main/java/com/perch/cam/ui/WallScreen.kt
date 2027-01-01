@@ -1,6 +1,18 @@
 package com.perch.cam.ui
 
 import android.content.res.Configuration
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.key
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,10 +57,7 @@ private val TILE = 18.dp
 fun ColumnScope.Wall(links: List<CameraLink>, onOpen: (CameraLink) -> Unit) {
     KeepScreenOn()
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val columns = when {
-        landscape -> if (links.size == 1) 1 else if (links.size <= 4) 2 else 3
-        else -> if (links.size <= 4) 1 else 2
-    }
+    val columns = LocalViewer.current.layout.columns(links.size, landscape)
     val rows = links.chunked(columns)
     val fits = rows.size <= 4
     Column(
@@ -62,7 +71,10 @@ fun ColumnScope.Wall(links: List<CameraLink>, onOpen: (CameraLink) -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 row.forEach { link ->
-                    Tile(link, Modifier.weight(1f).then(if (fits) Modifier.fillMaxHeight() else Modifier.aspectRatio(16f / 9f))) { onOpen(link) }
+                    key(link.id) {
+                        val tile = Modifier.weight(1f).then(if (fits) Modifier.fillMaxHeight() else Modifier.aspectRatio(16f / 9f))
+                        Tile(link, tile) { onOpen(link) }
+                    }
                 }
                 repeat(columns - row.size) { if (rows.size > 1) Spacer(Modifier.weight(1f)) }
             }
@@ -74,7 +86,7 @@ fun ColumnScope.Wall(links: List<CameraLink>, onOpen: (CameraLink) -> Unit) {
 private fun Tile(link: CameraLink, modifier: Modifier, onClick: () -> Unit) {
     val state by link.state.whileVisible()
     val status = (state as? LinkState.Online)?.status
-    val person = (status?.people ?: 0) > 0
+    val person = status?.hasLivePerson == true
     Box(modifier.clickable(onClickLabel = "Open ${link.name}", onClick = onClick)) {
         LiveView(link, state, Modifier.fillMaxSize(), corner = TILE)
         if (person) Box(Modifier.fillMaxSize().border(3.dp, palette.accent, RoundedCornerShape(TILE)))
@@ -96,12 +108,13 @@ fun PictureLabel(name: String, status: CameraStatus?, modifier: Modifier = Modif
             name, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        if (status != null) Text(now(status), fontSize = 14.sp, color = if (status.people > 0) Color(0xFFFFD02E) else Color.White)
+        if (status != null) Text(now(status), fontSize = 14.sp, color = if (status.hasLivePerson) Color(0xFFFFD02E) else Color.White)
     }
 }
 
 /** In a few words, what matters most now. */
 fun now(s: CameraStatus): String = when {
+    s.cameraUnavailable -> "Camera unavailable"
     s.people > 1 -> "${s.people} people"
     s.people == 1 -> "Person now"
     s.paused -> "Paused"
@@ -117,5 +130,41 @@ fun KeepScreenOn() {
     DisposableEffect(view) {
         view.keepScreenOn = true
         onDispose { view.keepScreenOn = false }
+    }
+}
+
+internal class MonitorMode(val landscape: Boolean, val active: Boolean, val toggle: () -> Unit)
+
+@Composable
+internal fun monitorFullscreen(enabled: Boolean): MonitorMode {
+    val viewer = LocalViewer.current
+    val landscape = enabled && !viewer.inPip &&
+        LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    var full by remember(landscape, viewer.fullscreen) { mutableStateOf(landscape && viewer.fullscreen) }
+    if (full) HideSystemBars()
+    BackHandler(full) { full = false }
+    return MonitorMode(landscape, full) { full = !full }
+}
+
+@Composable
+internal fun ColumnScope.MonitorBox(mode: MonitorMode, content: @Composable ColumnScope.() -> Unit) {
+    Box(Modifier.weight(1f).fillMaxWidth()) {
+        Column(Modifier.fillMaxSize(), content = content)
+        MonitorControls(mode)
+    }
+}
+
+@Composable
+internal fun BoxScope.MonitorControls(mode: MonitorMode, onPip: (() -> Unit)? = null) {
+    Row(Modifier.align(Alignment.TopEnd).padding(8.dp).background(Color(0x88000000), CircleShape)) {
+        if (onPip != null) IconButton(onPip) {
+            Icon(Icons.Outlined.PictureInPictureAlt, "Picture-in-picture", tint = Color.White)
+        }
+        if (mode.landscape) IconButton(mode.toggle) {
+            Icon(
+                if (mode.active) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
+                if (mode.active) "Show controls" else "Full screen", tint = Color.White
+            )
+        }
     }
 }

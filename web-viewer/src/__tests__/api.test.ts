@@ -221,6 +221,15 @@ describe('getClip', () => {
       { status: 200, headers }
     )
 
+  it('reports an already cancelled clip as AbortError without sending a request', async () => {
+    const send = vi.fn()
+    vi.stubGlobal('fetch', send)
+    const abort = new AbortController()
+    abort.abort()
+    await expect(client().getClip(12, abort.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('reports progress and returns the whole clip as video', async () => {
     const fetchMock = vi.fn(async () => clip(['abc', 'de'], { 'Content-Length': '5' }))
     vi.stubGlobal('fetch', fetchMock)
@@ -335,6 +344,20 @@ describe('event stream', () => {
 })
 
 describe('normalizeStatus', () => {
+  it.each([-1, 1.5, '2', true, null, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1])(
+    'ignores an invalid automatic restart count of %s',
+    autoRestarts => {
+      expect(normalizeStatus({ autoRestarts }).autoRestarts).toBeUndefined()
+    }
+  )
+
+  it('keeps zero and null and drops unknown restart reasons', () => {
+    expect(normalizeStatus({ autoRestarts: 0, lastAutoRestart: null }))
+      .toMatchObject({ autoRestarts: 0, lastAutoRestart: null })
+    expect(normalizeStatus({ autoRestarts: 2, lastAutoRestart: 'future_code' }))
+      .toMatchObject({ autoRestarts: 2, lastAutoRestart: null })
+  })
+
   it('passes a complete status through unchanged', () => {
     const status = makeStatus()
 

@@ -7,7 +7,7 @@ import { IDLE_MS } from '../hooks/useIdle'
 import { HOLD_MS } from '../hooks/usePressToTalk'
 import type { Status } from '../lib/api'
 import { STATUS_POLL_MS } from '../lib/cameraLink'
-import { saveCameras } from '../lib/cameras'
+import { saveCameras, STORAGE_KEY } from '../lib/cameras'
 import { FakePeerConnection, installFakeRtc } from '../test-utils/fakeRtc'
 import { jsonResponse, makeCamera, makeMessage, makeStatus } from '../test-utils/fixtures'
 import { fakeNetwork, fakePhone, type FakePhone } from '../test-utils/network'
@@ -54,6 +54,35 @@ beforeEach(() => {
 })
 
 describe('controls', () => {
+  it('keeps the picture, people, siren and controls during a recording gap', async () => {
+    await openLive({ recording: false, recordingGap: true, people: 1 })
+    const surface = await showPicture()
+    expect(screen.getByText('Person in view, Not recording')).toBeDefined()
+    expect(button('Pause recording').hasAttribute('disabled')).toBe(false)
+    phone.status = { ...phone.status, sirenActive: true }
+    await wait(STATUS_POLL_MS)
+    expect(screen.getByText('Siren is on, Not recording')).toBeDefined()
+    expect(button('Focus on the middle of the picture')).toBe(surface)
+    phone.status = { ...phone.status, recording: true, sirenActive: false }
+    await wait(STATUS_POLL_MS)
+    expect(screen.queryByText(/Not recording/)).toBeNull()
+    expect(screen.getByText('Person in view')).toBeDefined()
+  })
+
+  it('warns over a stalled picture and clears on recovery before recording starts', async () => {
+    await openLive({ recording: false })
+    await showPicture()
+    phone.status = { ...phone.status, cameraUnavailable: true }
+    await wait(STATUS_POLL_MS)
+    expect(screen.getByText('Camera unavailable. Not recording.')).toBeDefined()
+    expect(screen.queryByText('Live')).toBeNull()
+    expect(button('Pause recording').hasAttribute('disabled')).toBe(false)
+    phone.status = { ...phone.status, cameraUnavailable: false }
+    await wait(STATUS_POLL_MS)
+    expect(screen.queryByText(/Camera unavailable/)).toBeNull()
+    expect(screen.getByText('Live')).toBeDefined()
+  })
+
   it('shows the light at once, and takes it back when the camera refuses', async () => {
     await openLive()
     click('Light')
@@ -93,6 +122,32 @@ describe('controls', () => {
     click('Flip camera')
     await wait()
     expect(screen.getByText('The camera flips when the current clip ends.')).toBeDefined()
+  })
+
+  it('keeps the warning until pause is confirmed and never assumes resume started recording', async () => {
+    await openLive({ recording: false, cameraUnavailable: true })
+    click('Pause recording')
+    expect(screen.getByText('Camera unavailable. Not recording.')).toBeDefined()
+    expect(screen.queryByText(/recording paused/i)).toBeNull()
+    await wait()
+    expect(screen.queryByText(/Camera unavailable/)).toBeNull()
+    expect(screen.getByText('Live, recording paused')).toBeDefined()
+    expect(screen.queryByText(/live picture goes on/i)).toBeNull()
+    click('Resume recording')
+    await wait()
+    expect(screen.getByText('Camera unavailable. Not recording.')).toBeDefined()
+    expect(screen.getByText('Resume requested.')).toBeDefined()
+    expect(screen.queryByText(/Recording again|recording paused/i)).toBeNull()
+  })
+
+  it('keeps the warning when pause fails', async () => {
+    await openLive({ recording: false, cameraUnavailable: true })
+    network.mockResolvedValueOnce(jsonResponse({ error: 'Pause failed' }, 409))
+    click('Pause recording')
+    await wait()
+    expect(alert()).toBe('Pause failed')
+    expect(screen.getByText('Camera unavailable. Not recording.')).toBeDefined()
+    expect(button('Pause recording')).toBeDefined()
   })
 
   it('pauses and resumes recording', async () => {
@@ -228,6 +283,19 @@ describe('the picture', () => {
     expect(alert()).toBe('This camera has a fixed focus')
   })
 
+  it('hides stale boxes on a frozen picture and restores them after recovery', async () => {
+    await openLive({ recording: false, people: 1, objects: [{ kind: 'person', x: 0, y: 0, w: 0.2, h: 0.5 }] })
+    await showPicture()
+    expect(screen.getByTestId('box')).toBeDefined()
+    phone.status = { ...phone.status, cameraUnavailable: true }
+    await wait(STATUS_POLL_MS)
+    expect(screen.queryByTestId('box')).toBeNull()
+    expect(screen.queryByText('Person in view')).toBeNull()
+    phone.status = { ...phone.status, cameraUnavailable: false }
+    await wait(STATUS_POLL_MS)
+    expect(screen.getByTestId('box')).toBeDefined()
+  })
+
   it('has boxes around what was recognised, but not while the zoom changes or when they are off', async () => {
     await openLive({ people: 1, objects: [{ kind: 'person', x: 0.25, y: 0.1, w: 0.2, h: 0.5 }] })
     await showPicture()
@@ -347,6 +415,27 @@ describe('sound', () => {
 
 describe('stored messages', () => {
   const list = () => within(screen.getByRole('list', { name: 'Stored messages' }))
+
+  it('keeps a draft through first connect but clears it when the pairing is removed and added again', async () => {
+    let answer!: (response: Response) => void
+    network.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    render(<App />)
+    click(/^Open Front door/)
+    click('Messages')
+    const draft = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Say something' })
+    fireEvent.change(draft(), { target: { value: 'Leave it here' } })
+    answer(jsonResponse(phone.status))
+    await wait()
+    await wait()
+    expect(draft().value).toBe('Leave it here')
+    const oldValue = localStorage.getItem(STORAGE_KEY)
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY, oldValue, newValue: '[]' })) })
+    await wait()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    click('Messages')
+    expect(draft().value).toBe('')
+    expect(phone.said).toEqual([])
+  })
 
   it('plays one with one tap, adds and deletes', async () => {
     await openLive()

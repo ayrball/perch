@@ -11,7 +11,6 @@ import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,72 +21,73 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 import java.util.UUID
-import kotlin.math.roundToInt
 
-/** Turns the phone's volume up while Perch has something to say, and back afterwards. */
-class SpeakerVolume(context: Context, private val percent: () -> Int) {
-    private val audio = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private var users = 0
-    private var before = 0
+/** Only an explicit request made during this call may start while it is active. */
+internal class Playback(private val requestedDuring: Long?, private val currentCall: () -> Long?) {
+    val id = UUID.randomUUID().toString()
+    val finished = CompletableDeferred<Boolean>()
 
-    @Synchronized
-    fun raise() {
-        if (users++ > 0) return
-        before = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        set((max * percent() / 100f).roundToInt().coerceIn(1, max))
+    fun finishSpeech(utteranceId: String?, success: Boolean) {
+        if (utteranceId == id) finished.complete(success)
     }
 
-    @Synchronized
-    fun lower() {
-        if (users == 0 || --users > 0) return
-        set(before)
+    fun allowed(): Boolean {
+        val call = currentCall()
+        return !finished.isCompleted && (call == null || call == requestedDuring)
     }
 
-    @Synchronized
-    fun reset() {
-        if (users == 0) return
-        users = 0
-        set(before)
-    }
+    fun interruptForCall(): Boolean = !allowed() && finished.complete(false)
 
-    private fun set(volume: Int) {
-        runCatching { audio.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0) } // refused in Do Not Disturb
+    suspend fun start(launch: () -> Boolean): Boolean {
+        if (!allowed() || !launch()) return false
+        return finished.await()
     }
 }
 
 /** Says one thing at a time through the phone's speaker, with Android's own voice. */
-class Speaker(private val context: Context, private val volume: SpeakerVolume) {
+class Speaker(
+    private val context: Context,
+    private val volume: SpeakerVolume,
+    private val currentCall: () -> Long?
+) {
+    private var released = false
 
     private val tag = "Perch:Speaker"
     private val oneAtATime = Mutex()
-    private var tts: TextToSpeech? = null
-    @Volatile private var done: CompletableDeferred<Boolean>? = null
+    private val tts = SpeechEngine<TextToSpeech>(
+        stopEngine = { it.stop() },
+        shutdownEngine = { it.shutdown() },
+        warn = { Log.w(tag, it) }
+    )
+    @Volatile private var active: Playback? = null
 
     private val _speaking = MutableStateFlow(false)
     val speaking: StateFlow<Boolean> = _speaking.asStateFlow()
 
     /** Returns when it was said. False when it could not be said, or was stopped. */
-    suspend fun say(text: String): Boolean = output { finished ->
+    suspend fun say(text: String, requestedDuring: Long? = null): Boolean = output(requestedDuring) { playback ->
         val engine = engine() ?: return@output false
-        val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), UUID.randomUUID().toString())
-        if (result == TextToSpeech.SUCCESS) finished.await() else false
+        playback.start {
+            engine.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), playback.id) == TextToSpeech.SUCCESS
+        }
     }
 
-    suspend fun play(file: File): Boolean = output { finished ->
+    suspend fun play(file: File, requestedDuring: Long? = null): Boolean = output(requestedDuring) { playback ->
         val player = MediaPlayer()
         try {
             player.setAudioAttributes(SPEECH)
-            player.setOnCompletionListener { finished.complete(true) }
-            player.setOnErrorListener { _, _, _ -> finished.complete(false) }
+            player.setOnCompletionListener { playback.finished.complete(true) }
+            player.setOnErrorListener { _, _, _ -> playback.finished.complete(false) }
             withContext(Dispatchers.IO) {
                 player.setDataSource(file.absolutePath)
                 player.prepare()
             }
-            player.start()
-            finished.await()
+            playback.start {
+                player.start()
+                true
+            }
         } catch (e: IOException) {
-            Log.w(tag, "Could not play ${file.name}", e)
+            Log.w(tag, "Could not play audio")
             false
         } finally {
             player.release()
@@ -95,72 +95,72 @@ class Speaker(private val context: Context, private val volume: SpeakerVolume) {
     }
 
     /** "Speak after the tone." */
-    suspend fun tone(): Boolean = output {
+    suspend fun tone(): Boolean = output { playback ->
         val tone = ToneGenerator(AudioManager.STREAM_MUSIC, 90)
         try {
+            if (!playback.allowed()) return@output false
             tone.startTone(ToneGenerator.TONE_PROP_BEEP, 400)
-            delay(500)
-            true
+            withTimeoutOrNull(500L) { playback.finished.await() } ?: true
         } finally {
             tone.release()
         }
     }
 
-    fun stop() {
-        tts?.stop()
-        done?.complete(false)
+    fun onCallStarted() {
+        if (active?.interruptForCall() == true) tts.stop()
     }
 
     fun release() {
-        stop()
-        tts?.shutdown()
-        tts = null
+        released = true
+        tts.release()
+        active?.finished?.complete(false)
     }
 
-    private suspend fun output(block: suspend (CompletableDeferred<Boolean>) -> Boolean): Boolean = oneAtATime.withLock {
+    private suspend fun output(
+        requestedDuring: Long? = null,
+        block: suspend (Playback) -> Boolean
+    ): Boolean = oneAtATime.withLock {
         withContext(Dispatchers.Main) {
-            val finished = CompletableDeferred<Boolean>()
-            done = finished
-            volume.raise()
+            val playback = Playback(requestedDuring, currentCall)
+            if (released || !playback.allowed()) return@withContext false
+            val lower = volume.raise()
+            active = playback
             _speaking.value = true
             try {
-                withTimeoutOrNull(LONGEST_MS) { block(finished) } ?: false
+                withTimeoutOrNull(LONGEST_MS) { block(playback) } ?: false
             } catch (e: RuntimeException) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                Log.w(tag, "Could not speak", e)
+                Log.w(tag, "Could not speak")
                 false
             } finally {
-                tts?.stop()
-                _speaking.value = false
-                volume.lower()
-                done = null
+                try {
+                    tts.stop()
+                } finally {
+                    _speaking.value = false
+                    active = null
+                    lower()
+                }
             }
         }
     }
 
-    private suspend fun engine(): TextToSpeech? {
-        tts?.let { return it }
-        val ready = CompletableDeferred<Boolean>()
-        val created = TextToSpeech(context.applicationContext) { ready.complete(it == TextToSpeech.SUCCESS) }
-        if (withTimeoutOrNull(ENGINE_START_MS) { ready.await() } != true) {
-            Log.w(tag, "This phone has no voice installed")
-            created.shutdown()
-            return null
+    private suspend fun engine(): TextToSpeech? = tts.acquire(
+        create = { ready ->
+            TextToSpeech(context.applicationContext) { ready.complete(it == TextToSpeech.SUCCESS) }
+        },
+        configure = { created ->
+            created.setAudioAttributes(SPEECH)
+            created.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) = Unit
+                override fun onDone(id: String?) { active?.finishSpeech(id, true) }
+                @Deprecated("Android still asks for it")
+                override fun onError(id: String?) { active?.finishSpeech(id, false) }
+            })
         }
-        created.setAudioAttributes(SPEECH)
-        created.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(id: String?) = Unit
-            override fun onDone(id: String?) { done?.complete(true) }
-            @Deprecated("Android still asks for it")
-            override fun onError(id: String?) { done?.complete(false) }
-        })
-        tts = created
-        return created
-    }
+    )
 
     private companion object {
         const val LONGEST_MS = 60_000L
-        const val ENGINE_START_MS = 8_000L
         val SPEECH: AudioAttributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)

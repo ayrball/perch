@@ -2,6 +2,8 @@
 
 # 🦉 Perch
 
+[Perch 2.0 beta guide](docs/PERCH_2.md) · [Backup protection](docs/BACKUP_PROTECTION.md) · [Private and public builds](service/PUBLIC.md)
+
 **Turn an old Android phone into an always-on security camera.**
 Watch, listen and talk from your other phone or a browser, get an alert when somebody is there, and back up clips to Google Drive — no subscription, and nobody else holds your video.
 
@@ -112,7 +114,7 @@ The web viewer was tried in Chromium against the app on that emulator.
 - Up to 2 people can listen or talk at once, and 4 can watch.
 - The web viewer plays clips up to 300 MB. The phone app plays longer ones.
 - Perch finds people, it does not identify them. Somebody small, far away or mostly hidden can count as motion only.
-- Alerts come straight from the camera phone, without a push service. The viewer phone must reach it (home Wi-Fi or Tailscale; the Perch service does not carry alerts yet), and Android battery saving can delay them.
+- Alerts use a direct connection by default. The beta adds optional remote monitoring and [push for configured accounts](docs/PUSH.md). Android battery saving can delay notifications.
 - If your router gives the camera phone a new address while no viewer is connected, scan the code again. A reserved address in the router avoids this.
 - The API is plain HTTP, protected by the token. Use it at home, through the Perch service (which wraps it in an encrypted connection) or through a VPN such as Tailscale. Never open its port to the internet.
 - A killed process leaves the segment being written cut off. Perch indexes it as *Recovered* rather than deleting it, but a cut-off mp4 may not play in every player.

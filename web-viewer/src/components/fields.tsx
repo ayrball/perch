@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 
 /** Settings that belong together, under one heading. */
 export function Group({ title, note, children }: { title: string; note?: ReactNode; children: ReactNode }) {
@@ -99,14 +99,13 @@ interface SliderProps extends FieldProps<number> {
 /** Saved when the slider rests, not at every step. */
 export function Slider({ label, hint, value, min, max, step, unit, disabled, onChange }: SliderProps) {
   const id = useId()
-  const [draft, setDraft] = useState<number | null>(null)
-  const change = useRef(onChange)
-  change.current = onChange
+  // Keep the save callback from the edit. A replacement client must not inherit the timer.
+  const [draft, setDraft] = useState<{ value: number; save: SliderProps['onChange'] } | null>(null)
 
   useEffect(() => {
     if (draft === null) return
     const timer = setTimeout(() => {
-      change.current(draft)
+      draft.save(draft.value)
       setDraft(null)
     }, SLIDER_PAUSE_MS)
     return () => clearTimeout(timer)
@@ -121,13 +120,13 @@ export function Slider({ label, hint, value, min, max, step, unit, disabled, onC
           min={min}
           max={max}
           step={step}
-          value={draft ?? value}
+          value={draft?.value ?? value}
           disabled={disabled}
           aria-describedby={hint ? `${id}-hint` : undefined}
-          onChange={event => setDraft(Number(event.target.value))}
+          onChange={event => setDraft({ value: Number(event.target.value), save: onChange })}
         />
         <output htmlFor={id}>
-          {draft ?? value}
+          {draft?.value ?? value}
           {unit}
         </output>
       </span>

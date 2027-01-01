@@ -4,11 +4,15 @@
     <cloud-backup>
         <exclude domain="sharedpref" path="perch_settings.xml"/>
         <exclude domain="sharedpref" path="perch_backup_status.xml"/>
+        <exclude domain="sharedpref" path="perch_cameras.xml"/>
+        <exclude domain="sharedpref" path="perch_auth0.xml"/>
         <exclude domain="database" path="perch_security.db"/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="perch_settings.xml"/>
         <exclude domain="sharedpref" path="perch_backup_status.xml"/>
+        <exclude domain="sharedpref" path="perch_cameras.xml"/>
+        <exclude domain="sharedpref" path="perch_auth0.xml"/>
         <exclude domain="database" path="perch_security.db"/>
     </device-transfer>
 </data-extraction-rules>

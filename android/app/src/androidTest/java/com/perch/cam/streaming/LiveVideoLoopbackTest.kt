@@ -44,13 +44,13 @@ class LiveVideoLoopbackTest {
             }
         )!!
 
-        suspend fun offer(): String {
+        suspend fun offer(videoOnly: Boolean = false): String {
             val t = pc.addTransceiver(
                 MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
                 RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
             )
             // Browsers ask for sound too; the camera must cope with that section.
-            pc.addTransceiver(
+            if (!videoOnly) pc.addTransceiver(
                 MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
                 RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
             )
@@ -102,6 +102,31 @@ class LiveVideoLoopbackTest {
         assertTrue(server.close(answer.sessionId))
         assertFalse(server.close(answer.sessionId))
         viewer.pc.dispose()
+    }
+
+    @Test
+    fun revokingOneFamilyViewerKeepsTheOtherPictureMoving() = runBlocking {
+        feedGrayFrames()
+        val removed = TestViewer()
+        val kept = TestViewer()
+        try {
+            val first = server.open(removed.offer(videoOnly = true), familyToken = "one")
+            removed.accept(first.sdp)
+            val second = server.open(kept.offer(videoOnly = true), familyToken = "two")
+            kept.accept(second.sdp)
+            waitFor(20_000, "both family pictures") { removed.frames.get() >= 5 && kept.frames.get() >= 5 }
+            server.closeRevokedFamily(setOf("one", "two", "three"))
+            assertEquals(2, server.viewerCount.value)
+            server.closeRevokedFamily(setOf("two"))
+            assertEquals(1, server.viewerCount.value)
+            assertFalse(server.close(first.sessionId))
+            val before = kept.frames.get()
+            waitFor(10_000, "remaining family picture") { kept.frames.get() >= before + 10 }
+            assertTrue(server.close(second.sessionId))
+        } finally {
+            removed.pc.dispose()
+            kept.pc.dispose()
+        }
     }
 
     @Test

@@ -129,6 +129,30 @@ describe('useSound', () => {
     expect(tracks.every(track => track.stopped)).toBe(true)
   })
 
+  it('ends talk immediately without sending the old code on cleanup or resuming on the same URL', async () => {
+    const route = new AbortController()
+    const send = whepFetchMock()
+    vi.stubGlobal('fetch', send)
+    const { result, rerender } = renderHook(signal => useSound(URL_, 'token', true, null, signal), {
+      initialProps: route.signal,
+    })
+    act(() => void result.current.startTalking())
+    await flush()
+    expect(send).toHaveBeenCalledTimes(1)
+    act(() => {
+      route.abort()
+      expect(tracks[0].stopped).toBe(true)
+      expect(open()).toBe(0)
+    })
+    rerender(new AbortController().signal)
+    await flush(20_000)
+    expect(result.current.talk).toBe('off')
+    expect(send).toHaveBeenCalledTimes(1)
+    act(() => void result.current.startTalking())
+    await flush()
+    expect(send.mock.calls.map(([, init]) => init?.method)).toEqual(['POST', 'POST'])
+  })
+
   it('stops listening when the camera turns its sound off', async () => {
     const { result, rerender } = start()
     act(() => result.current.setListening(true))

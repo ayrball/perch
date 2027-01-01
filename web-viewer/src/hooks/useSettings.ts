@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { describeError, type CameraSettings, type PerchClient, type SettingsChange } from '../lib/api'
 
 /**
@@ -9,45 +9,56 @@ export function useSettings(client: PerchClient | null, active = true) {
   const [saved, setSaved] = useState<CameraSettings | null>(null)
   const [pending, setPending] = useState<SettingsChange>({})
   const [error, setError] = useState<string | null>(null)
-  const queue = useRef<Promise<void>>(Promise.resolve())
-  const waiting = useRef(0)
+  const queue = useMemo(() => ({ tail: Promise.resolve(), waiting: 0 }), [client])
   const clientRef = useRef(client)
   clientRef.current = client
-  const wanted = client !== null && active
+  const stale = useCallback(() => !client || client !== clientRef.current || client.inactive, [client])
 
   const load = useCallback(async () => {
+    if (!client || stale()) return
     try {
-      const settings = await clientRef.current?.getSettings()
-      if (settings) setSaved(settings)
-      return true
+      const settings = await client.getSettings()
+      if (stale()) return
+      setSaved(settings)
+      setError(null)
     } catch (reason) {
-      setError(describeError(reason))
-      return false
+      if (!stale()) setError(describeError(reason))
     }
-  }, [])
+  }, [client, stale])
 
   useEffect(() => {
-    if (wanted) void load().then(ok => ok && setError(null))
-  }, [wanted, load])
+    setPending({})
+    setSaved(null)
+    setError(null)
+  }, [client])
+
+  useEffect(() => {
+    if (active) void load()
+  }, [active, load])
 
   const save = (change: SettingsChange, onSaved?: (settings: CameraSettings) => void) => {
-    waiting.current++
+    if (!client || stale()) return
+    queue.waiting++
     setPending(current => ({ ...current, ...change }))
     setError(null)
-    queue.current = queue.current.then(async () => {
+    queue.tail = queue.tail.then(async () => {
       try {
-        if (!clientRef.current) throw new Error()
-        const settings = await clientRef.current.changeSettings(change)
+        if (stale()) return
+        const settings = await client.changeSettings(change)
+        if (stale()) return
         setSaved(settings)
         onSaved?.(settings)
       } catch (reason) {
+        if (stale()) return
         // The camera may have taken the change although the answer got lost, so ask for the real values.
         await load()
+        if (stale()) return
         setError(`Not saved. ${reason instanceof Error && reason.message ? describeError(reason) : "The camera can't be reached."}`)
+      } finally {
+        if (--queue.waiting === 0 && !stale()) setPending({})
       }
-      if (--waiting.current === 0) setPending({})
     })
   }
 
-  return { settings: saved && { ...saved, ...pending }, error, save, retry: () => void load().then(ok => ok && setError(null)) }
+  return { settings: saved && { ...saved, ...pending }, error, save, retry: load }
 }

@@ -27,11 +27,10 @@ class WhipClient(
 
             val status = conn.responseCode
             if (status != HttpURLConnection.HTTP_CREATED && status != HttpURLConnection.HTTP_OK) {
-                val detail = readBody(conn, error = true).take(200)
-                throw WhipException("WHIP server answered HTTP $status${if (detail.isNotBlank()) ": $detail" else ""}", status)
+                throw WhipException("WHIP server answered HTTP $status", status)
             }
 
-            val answer = readBody(conn, error = false)
+            val answer = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             if (answer.isBlank()) throw WhipException("WHIP server returned an empty SDP answer", status)
 
             val location = conn.getHeaderField("Location")
@@ -62,11 +61,6 @@ class WhipClient(
         return conn
     }
 
-    private fun readBody(conn: HttpURLConnection, error: Boolean): String {
-        val stream = (if (error) conn.errorStream else conn.inputStream) ?: return ""
-        return stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-    }
-
     companion object {
         /**
          * The same rule the web viewer uses for WHEP: "user:password" becomes HTTP Basic auth
@@ -87,7 +81,7 @@ class WhipClient(
             val url = try {
                 URL(raw.trim())
             } catch (e: Exception) {
-                throw WhipException("Invalid stream URL: $raw")
+                throw WhipException("Invalid stream URL")
             }
             if (url.protocol != "http" && url.protocol != "https") {
                 throw WhipException("Stream URL must start with http:// or https://")

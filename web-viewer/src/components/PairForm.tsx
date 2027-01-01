@@ -1,4 +1,5 @@
 import { useId, useState, type FormEvent } from 'react'
+import { publicMode, sameService } from '../lib/account'
 import { homeAllowed } from '../lib/cameraLink'
 import { parsePairingCode, type Camera } from '../lib/cameras'
 
@@ -14,7 +15,9 @@ export function PairForm({ onAdd }: { onAdd: (camera: Camera) => void }) {
   const submit = (event: FormEvent) => {
     event.preventDefault()
     const camera = parsePairingCode(code)
-    const problem = !camera ? NOT_COMPLETE : !camera.service && !homeAllowed() ? ONLY_AT_HOME : null
+    const problem = !camera ? NOT_COMPLETE
+      : publicMode() && !sameService(camera.service) ? 'Use a camera code for this hosted service.'
+      : !camera.service && !homeAllowed() ? ONLY_AT_HOME : null
     setInvalid(problem)
     if (!camera || problem) return
     setCode('')

@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +77,7 @@ import com.perch.cam.util.PermissionHelper
 import com.perch.cam.viewer.CameraLink
 import com.perch.cam.viewer.CameraStatus
 import com.perch.cam.viewer.LinkState
+import com.perch.cam.viewer.viewerErrorMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -108,6 +110,32 @@ private fun <T : Any> rememberSteady(link: CameraLink, send: suspend (T) -> Unit
     return channel
 }
 
+internal fun liveStatusLabel(s: CameraStatus): String {
+    if (!s.recordingGap || s.access != "owner") {
+        return listOf(now(s), s.quality).filter(String::isNotEmpty).joinToString(", ")
+    }
+    return listOfNotNull(
+        "Siren".takeIf { s.siren },
+        now(s).takeIf { s.hasLivePerson || s.motion },
+        "Not recording"
+    ).joinToString(" · ")
+}
+
+internal fun recordingAction(paused: Boolean, requestedPause: Boolean?): String = when {
+    requestedPause == true && !paused -> "Pause requested"
+    requestedPause == false && paused -> "Resume requested"
+    paused -> "Paused. Resume"
+    else -> "Pause"
+}
+
+internal enum class LiveSheet { Say, More }
+
+internal fun retainedLiveSheet(open: LiveSheet?, state: LinkState): LiveSheet? = when (state) {
+    is LinkState.Online -> open.takeIf { state.status.access == "owner" }
+    LinkState.Unreachable, LinkState.Connecting -> open.takeIf { it == LiveSheet.Say }
+    LinkState.SignedOut -> null
+}
+
 /** One camera with everything that can be done from here. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -117,10 +145,14 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
     val state by link.state.whileVisible()
     val status = (state as? LinkState.Online)?.status
     val scope = rememberCoroutineScope()
-    val sound = rememberLiveSound(link)
+    val owner = status?.access == "owner"
+    val sound = if (owner) rememberLiveSound(link) else remember { LiveSound() }
     var message by remember(link) { mutableStateOf<String?>(null) }
-    var sheet by rememberSaveable { mutableStateOf<String?>(null) }
-    var showBoxes by rememberSaveable { mutableStateOf(false) }
+    // Only online owner buttons open a sheet. Never restore it for a new pairing.
+    var sheet by remember(link) { mutableStateOf<LiveSheet?>(null) }
+    val visibleSheet = retainedLiveSheet(sheet, state)
+    if (sheet != visibleSheet) SideEffect { sheet = null }
+    var showBoxes by rememberSaveable(link) { mutableStateOf(false) }
     val light = rememberAsked<Boolean>(link)
     val zoom = rememberAsked<Float>(link)
 
@@ -132,7 +164,7 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
             throw e
         } catch (e: Exception) {
             undo()
-            message = "${link.name} did not do that. ${e.message.orEmpty()}"
+            message = viewerErrorMessage(e)
         }
     }
     LaunchedEffect(message) { if (message != null) { delay(5_000); message = null } }
@@ -150,22 +182,41 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
         message = if (ok) "Now hold the button and talk." else "Allow the microphone for Perch in Android's settings to talk."
     }
 
+    val viewer = LocalViewer.current
+    val full = monitorFullscreen(true)
+    val pip = viewer.inPip
+    // A hands-free conversation must stop when rotation hides its stop button.
+    LaunchedEffect(full.active, pip, sound) {
+        if (full.active || pip) sound.talk(false)
+        if (pip) sound.listen(false)
+    }
     val picture: @Composable (Modifier) -> Unit = { m ->
         Box(m, contentAlignment = Alignment.Center) {
             LiveView(link, state, Modifier.matchParentSize(), fill = false) {
-                if (status != null) {
+                if (owner && status != null && !pip) {
                     if (showBoxes) ObjectBoxes(status)
                     PictureTouch(zoom.shown(status.zoom), setZoom) { x, y -> send({}) { link.client.focusAt(x, y) } }
                 }
             }
-            if (status != null && status.maxZoom > status.minZoom + 0.1f) {
+            if (!pip) {
+                val floatVideo: (() -> Unit)? = if (viewer.supportsPip && viewer.allowPip) {
+                    {
+                        sound.talk(false)
+                        sound.listen(false)
+                        viewer.enterPip()
+                    }
+                } else null
+                MonitorControls(full, floatVideo)
+            }
+            if (owner && !pip && !full.active && status != null && status.maxZoom > status.minZoom + 0.1f) {
                 ZoomChips(status, zoom.shown(status.zoom), Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp), setZoom)
             }
         }
     }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val line: @Composable () -> Unit = {
-        val person = (status?.people ?: 0) > 0
+        val person = status?.hasLivePerson == true
+        val gap = owner && status?.recordingGap == true
         val special = message ?: sound.problem ?: when {
             sound.isTalking && sound.isConnected -> "Talking to ${link.name}"
             sound.isTalking || (sound.isListening && !sound.isConnected) -> "Connecting the sound"
@@ -173,9 +224,14 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
             else -> null
         }
         Text(
-            special ?: status?.let { listOf(now(it), it.quality).filter(String::isNotEmpty).joinToString(", ") }.orEmpty(),
+            special ?: status?.let(::liveStatusLabel).orEmpty(),
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (landscape) 6.dp else 12.dp),
-            color = if (special == null && person) palette.accent else palette.muted, fontSize = 15.sp
+            color = when {
+                special != null -> palette.muted
+                person -> palette.accent
+                gap -> palette.danger
+                else -> palette.muted
+            }, fontSize = 15.sp
         )
     }
     val lightOn = light.shown(status?.flashlight == true)
@@ -205,40 +261,41 @@ fun LiveScreen(link: CameraLink, onSettings: () -> Unit, onBack: () -> Unit) = S
                 } else microphone.launch(Manifest.permission.RECORD_AUDIO)
             }
         },
-        { RoundButton(Icons.AutoMirrored.Outlined.Message, "Say", enabled = status != null) { sheet = "say" } },
-        { RoundButton(Icons.Outlined.Tune, "More", enabled = status != null) { sheet = "more" } }
+        { RoundButton(Icons.AutoMirrored.Outlined.Message, "Say", enabled = status != null) { sheet = LiveSheet.Say } },
+        { RoundButton(Icons.Outlined.Tune, "More", enabled = status != null) { sheet = LiveSheet.More } }
     )
 
-    if (landscape) {
+    if (landscape || pip) {
         Row(Modifier.weight(1f)) {
             picture(Modifier.weight(1f).fillMaxHeight())
-            Column(Modifier.width(196.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
+            if (!full.active && !pip) Column(Modifier.width(196.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
                 TopBar(link.name, onBack)
                 line()
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) { buttons[0](); buttons[1]() }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { buttons[2]() }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) { buttons[3](); buttons[4]() }
+                if (owner) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) { buttons[0](); buttons[1]() }
+                if (owner) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { buttons[2]() }
+                if (owner) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) { buttons[3](); buttons[4]() }
             }
         }
     } else {
         TopBar(link.name, onBack)
         picture(Modifier.weight(1f).fillMaxWidth())
         line()
-        Row(
+        if (owner) Row(
             Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 16.dp),
             horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically
         ) { buttons.forEach { it() } }
     }
 
-    if (sheet != null) ModalBottomSheet(
+    if (!pip && visibleSheet != null) ModalBottomSheet(
         onDismissRequest = { sheet = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Color(0xFF181A19), contentColor = palette.ink
     ) {
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
-            if (sheet == "say") {
+            if (visibleSheet == LiveSheet.Say) {
                 Text("Say something", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                if (!owner) Note("Camera offline. Wait for it to reconnect before sending or saving.", Modifier.padding(horizontal = 16.dp))
                 MessagesPanel(link)
-            } else if (status != null) {
+            } else if (owner && status != null) {
                 MorePanel(link, status, showBoxes, { showBoxes = it }, zoom.shown(status.zoom), setZoom, ::attempt, { sheet = null; onSettings() })
                 message?.let { Note(it, Modifier.padding(16.dp), danger = true) }
             }
@@ -321,7 +378,7 @@ private fun BoxScope.PictureTouch(zoom: Float, onZoom: (Float) -> Unit, onFocus:
 
 @Composable
 private fun BoxScope.ObjectBoxes(status: CameraStatus) = Canvas(Modifier.matchParentSize()) {
-    status.objects.forEach { (kind, box) ->
+    status.liveObjects.forEach { (kind, box) ->
         drawRoundRect(
             if (kind == ObjectKind.PERSON) Color(0xFFFFD02E) else Color.White,
             Offset(box.x * size.width, box.y * size.height), Size(box.w * size.width, box.h * size.height),
@@ -375,10 +432,13 @@ private fun MorePanel(
     Line()
     ValueRow("Front or back camera", "Switch") { scope.launch { attempt({}) { link.client.flipCamera() } } }
     Line()
-    val isPaused = paused.shown(status.paused)
-    ValueRow("Recording", if (isPaused) "Paused. Resume" else "Pause") {
-        paused.wish = !isPaused
-        scope.launch { attempt({ paused.wish = null }) { link.client.setRecording(isPaused) } }
+    LaunchedEffect(status.paused) {
+        if (paused.wish == status.paused) paused.wish = null
+    }
+    ValueRow("Recording", recordingAction(status.paused, paused.wish),
+        enabled = paused.shown(status.paused) == status.paused) {
+        paused.wish = !status.paused
+        scope.launch { attempt({ paused.wish = null }) { link.client.setRecording(status.paused) } }
     }
     Line()
     ValueRow("Camera", "Restart") { askRestart = true }

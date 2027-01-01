@@ -7,6 +7,8 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.util.Size
@@ -46,17 +48,27 @@ import com.perch.cam.data.VideoQuality
 import com.perch.cam.detection.AlertManager
 import com.perch.cam.detection.AnalysisScheduler
 import com.perch.cam.detection.Box
+import com.perch.cam.detection.DeliveryDetector
+import com.perch.cam.detection.DeliveryPreferences
+import com.perch.cam.detection.DeliveryScene
 import com.perch.cam.detection.DetectedObject
+import com.perch.cam.detection.DetectionPreferences
 import com.perch.cam.detection.FramePicture
+import com.perch.cam.detection.HeatPolicy
 import com.perch.cam.detection.MotionDetector
 import com.perch.cam.detection.ObjectDetector
 import com.perch.cam.detection.ObjectKind
 import com.perch.cam.detection.ObjectTracker
+import com.perch.cam.detection.PowerProfile
 import com.perch.cam.detection.RegionPicker
+import com.perch.cam.detection.SoundTarget
+import com.perch.cam.detection.Zones
+import com.perch.cam.storage.StorageBudget
 import com.perch.cam.streaming.FrameSink
 import com.perch.cam.streaming.StreamState
 import com.perch.cam.util.PermissionHelper
 import com.perch.cam.util.RestartBackoff
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -68,9 +80,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.time.LocalTime
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+
+// CameraX must enforce the limit even if Status events stall.
+internal fun recordingOptions(file: File, seconds: Long): FileOutputOptions =
+    FileOutputOptions.Builder(file)
+        .setDurationLimitMillis(seconds * 1000L)
+        .build()
 
 data class CameraEngineState(
     val isInitialized: Boolean = false,
@@ -89,14 +108,18 @@ data class CameraEngineState(
     val currentRecordingSeconds: Long = 0L,
     val isFlashlightOn: Boolean = false,
     val isFrontCamera: Boolean = false,
-    /** The phone is overheating: analysis is reduced and recording drops to 720p. */
+    /** Heat limits recording quality or analysis frequency. */
     val isThermalThrottled: Boolean = false,
     /** The current segment includes sound from the microphone. */
     val isRecordingAudio: Boolean = false,
     /** What the camera really records now; it can be lower than the setting. */
     val actualQuality: VideoQuality? = null,
     /** What this camera says it can record. */
-    val supportedQualities: List<VideoQuality> = emptyList()
+    val supportedQualities: List<VideoQuality> = emptyList(),
+    val lastAutoRestart: String? = null,
+    val autoRestarts: Int = 0,
+    /** Last completed binding attempt. A successful rebind never publishes a temporary failure. */
+    val isBound: Boolean = false
 ) {
     val people: Int get() = objects.count { it.kind == ObjectKind.PERSON }
 }
@@ -108,7 +131,9 @@ class CameraEngine(
     private val preferences: PerchPreferences
 ) {
     private val tag = "Perch:CameraEngine"
-    private val analysisExecutor = Executors.newSingleThreadExecutor()
+    private val analysisExecutor = Executors.newSingleThreadExecutor { worker ->
+        Thread(worker, "Perch-analysis").apply { isDaemon = true }
+    }
     private val coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private var cameraProvider: ProcessCameraProvider? = null
@@ -116,41 +141,45 @@ class CameraEngine(
     private var previewUseCase: Preview? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var activeRecording: Recording? = null
-    @Volatile
-    private var currentSegment: Segment<File>? = null
-    private val idleHold = IdleHold<File>()
+    private var activeRollover: RecordingRollover? = null
+    private val _engineState = MutableStateFlow(CameraEngineState())
+    val engineState: StateFlow<CameraEngineState> = _engineState.asStateFlow()
+    private val activity = RecordingActivity<File>(_engineState, SystemClock::elapsedRealtime)
+    private var idleHold = IdleHold<File>()
+    private var currentFinalFile: CameraLifetime.FinalFile? = null
 
     /** When the file being written now began. */
-    val currentSegmentStart: Long? get() = currentSegment?.startedAtMs
+    val currentSegmentStart: Long? get() = activity.current?.startedAtMs
 
-    // Tracks whether the user/app wants continuous recording active
-    @Volatile
-    private var isContinuousRecordingActive = false
-
-    // Camera use cases must be re-bound for a different camera, quality or thermal mode. A bind
-    // while recording would kill the segment, so we finalize it first and re-bind in Finalize.
-    private var rebindPending = false
+    private val lifetime = CameraLifetime(stopActivity = activity::stop) { wait, retry ->
+        val job = coroutineScope.launch {
+            delay(wait)
+            retry()
+        }
+        val cancel: () -> Unit = { job.cancel() }
+        cancel
+    }
 
     // False while the camera could not be bound (unsupported combo, held by another app).
     private var useCasesBound = false
     private val restartBackoff = RestartBackoff()
+    private val recordingStart = RecordingStart(lifetime, restartBackoff) { Log.w(tag, it) }
 
     // Watchdog inputs. Another app taking the camera can leave CameraX closed or a recorder
     // that "records" without ever receiving a video frame; neither raises an error by itself.
     private var cameraOpen = false
-    private var cameraNotOpenSinceMs = 0L
+    private val progress = CameraProgress()
 
     // CameraX retries "camera in use"-type errors on its own, roughly once a second.
     private var cameraRetrying = false
-    private var lastRecordingEventMs = 0L
     private var cameraStateLive: LiveData<CameraState>? = null
     private val cameraStateObserver = Observer<CameraState> { state ->
+        if (lifetime.released) return@Observer
         val open = state.type == CameraState.Type.OPEN
-        if (open) {
-            cameraOpen = true
-        } else if (cameraOpen) {
-            cameraOpen = false
-            cameraNotOpenSinceMs = SystemClock.elapsedRealtime()
+        if (open != cameraOpen) {
+            cameraOpen = open
+            val now = SystemClock.elapsedRealtime()
+            if (open) progress.onCameraOpen(now) else progress.onCameraClosed(now)
         }
         cameraRetrying = state.error?.code in RECOVERABLE_CAMERA_ERRORS
         state.error?.let { Log.w(tag, "Camera state ${state.type} with error code ${it.code}") }
@@ -163,8 +192,12 @@ class CameraEngine(
     private var quickFailures = 0
     private var appliedQualityPref: VideoQuality = preferences.settingsFlow.value.videoQuality
 
-    @Volatile
-    private var thermalThrottled = false
+    private val options = DetectionPreferences(context)
+    private val heatPolicy = HeatPolicy()
+    private val powerManager = context.getSystemService(PowerManager::class.java)
+    private var batteryHot = false
+    @Volatile private var profile = PowerProfile.NORMAL
+    private var analysisZones = options.zones
 
     @Volatile
     var frameSink: FrameSink? = null
@@ -172,21 +205,34 @@ class CameraEngine(
     private val scheduler = AnalysisScheduler()
 
     // Recording waits while retention frees space for the next segment.
-    private var makingRoom = false
+    private val recordingDeferred: Boolean get() = lifetime.recordingDeferred
     private val storageBackoff = RestartBackoff(baseMs = 30_000L, maxMs = 10 * 60_000L)
 
     private val motionDetector = MotionDetector()
 
-    // Object detection has its own thread: it takes far longer than one camera frame.
-    private val detectionExecutor = Executors.newSingleThreadExecutor()
-    private val detecting = AtomicBoolean(false)
     // Detection thread only. Loaded at the first look, so a phone that never looks never loads it.
     private var objectDetector: ObjectDetector? = null
+    // Object detection has its own thread: it takes far longer than one camera frame.
+    private val detectionExecutor = Executors.newSingleThreadExecutor { worker ->
+        // A timeout can remove queued tasks. Close on the detector thread when native work returns.
+        Thread({
+            try {
+                worker.run()
+            } finally {
+                runCatching { objectDetector?.close() }
+                objectDetector = null
+            }
+        }, "Perch-detection").apply { isDaemon = true }
+    }
+    private val detecting = AtomicBoolean(false)
     private var detectorTried = false
     private var detectorFailures = 0
     private val detectionPicture = FramePicture()
     private val motionPicture = FramePicture()
     private val tracker = ObjectTracker()
+    private val deliveryOptions = DeliveryPreferences(context)
+    private val delivery = DeliveryDetector()
+    private var deliveryRotation = -1
     private val regionPicker = RegionPicker()
     @Volatile private var trackerStale = false
     @Volatile private var motionBox: Box? = null
@@ -199,7 +245,7 @@ class CameraEngine(
     @Volatile private var exposureMs: Float? = null
     @Volatile private var iso: Int? = null
 
-    /** Called after every look at the scene with the number of people, on the detection thread. */
+    /** Fresh confirmed sightings only, on the detection thread. */
     @Volatile var onPeople: ((Int) -> Unit)? = null
 
     private val exposureCallback = object : CameraCaptureSession.CaptureCallback() {
@@ -209,8 +255,10 @@ class CameraEngine(
         }
     }
 
-    private val _engineState = MutableStateFlow(CameraEngineState())
-    val engineState: StateFlow<CameraEngineState> = _engineState.asStateFlow()
+    // A worker can finish after release timed out waiting for it. Check on every state update attempt.
+    private inline fun updateFromCallback(change: (CameraEngineState) -> CameraEngineState) {
+        _engineState.update { if (lifetime.released) it else change(it) }
+    }
 
     private var currentCameraSelector =
         if (preferences.settingsFlow.value.frontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
@@ -220,6 +268,8 @@ class CameraEngine(
         // Observe settings changes reactively
         coroutineScope.launch {
             preferences.settingsFlow.collect { settings ->
+                // A mode change can require a stop even during activity between recording callbacks.
+                activeRollover?.failureSince(SystemClock.elapsedRealtime())
                 motionDetector.sensitivity = settings.motionSensitivity
                 _engineState.update {
                     it.copy(
@@ -243,36 +293,43 @@ class CameraEngine(
         surfaceProvider: Preview.SurfaceProvider? = null,
         onInitialized: (() -> Unit)? = null
     ) {
-        boundLifecycleOwner = lifecycleOwner
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-        cameraProviderFuture.addListener({
+        lifetime.acquireProviderFuture(
+            scope = coroutineScope,
+            request = { ProcessCameraProvider.getInstance(context) },
+            onFirstFailure = { Log.w(tag, "Camera provider unavailable. Retrying with delays up to 30 seconds.") },
+            onSetupFailure = { Log.e(tag, "Camera setup failed after provider acquisition") }
+        ) { provider ->
+            boundLifecycleOwner = lifecycleOwner
+            cameraProvider = provider
             try {
-                cameraProvider = cameraProviderFuture.get()
-                bindCameraUseCases(lifecycleOwner, surfaceProvider)
-                _engineState.update { it.copy(isInitialized = true) }
-                onInitialized?.invoke()
-
-                // Auto-start recording if configured in preferences
-                if (preferences.settingsFlow.value.continuousRecording && !isContinuousRecordingActive) {
-                    startContinuousRecording()
-                }
-                startWatchdog()
-            } catch (e: Exception) {
-                Log.e(tag, "Failed to initialize CameraEngine", e)
+                refreshPower()
+            } catch (_: Exception) {
+                Log.w(tag, "Initial power update failed. Using current profile.")
             }
-        }, ContextCompat.getMainExecutor(context))
+            bindCameraUseCases(lifecycleOwner, surfaceProvider)
+            if (lifetime.released) return@acquireProviderFuture
+            _engineState.update { it.copy(isInitialized = true) }
+            startWatchdog()
+            try {
+                onInitialized?.invoke()
+            } catch (_: Exception) {
+                Log.e(tag, "Camera initialization callback failed")
+            }
+            startRecordingIfRequested()
+        }
     }
 
     private var pendingSurfaceProvider: Preview.SurfaceProvider? = null
 
     fun attachSurfaceProvider(surfaceProvider: Preview.SurfaceProvider?) {
+        if (lifetime.released) return
         pendingSurfaceProvider = surfaceProvider
         previewUseCase?.setSurfaceProvider(surfaceProvider)
     }
 
-    /** The quality to record at right now: the user's choice, or 720p while the phone is hot. */
+    /** The user, power profile and camera failure limits all apply. */
     private fun effectiveQuality(): VideoQuality {
-        val wanted = if (thermalThrottled) VideoQuality.HD else preferences.settingsFlow.value.videoQuality
+        val wanted = minOf(profile.ceiling, preferences.settingsFlow.value.videoQuality)
         return qualityCeiling?.let { minOf(it, wanted) } ?: wanted
     }
 
@@ -288,44 +345,46 @@ class CameraEngine(
         lifecycleOwner: LifecycleOwner,
         surfaceProvider: Preview.SurfaceProvider?
     ) {
+        if (lifetime.released) return
         val provider = cameraProvider ?: return
-        provider.unbindAll()
         useCasesBound = false
-        appliedQualityPref = preferences.settingsFlow.value.videoQuality
-
-        val providerToUse = surfaceProvider ?: pendingSurfaceProvider
-        // 1. Preview (can have null surface provider when UI is hidden)
-        previewUseCase = Preview.Builder().build().also {
-            if (providerToUse != null) {
-                it.setSurfaceProvider(providerToUse)
-            }
-        }
-
-        // 2. Image Analysis for motion, object detection and the live stream (YUV_420_888).
-        // 720p keeps the stream sharp; motion detection subsamples to a tiny grid anyway.
-        val analysisResolution = ResolutionSelector.Builder()
-            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
-            .setResolutionStrategy(
-                ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
-            )
-            .build()
-        val imageAnalysis = ImageAnalysis.Builder()
-            .setResolutionSelector(analysisResolution)
-            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-            .also { Camera2Interop.Extender(it).setSessionCaptureCallback(exposureCallback) }
-            .build()
-
-        imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
-            processFrame(imageProxy)
-        }
-
+        activity.onRebind()
         try {
+            provider.unbindAll()
+            appliedQualityPref = preferences.settingsFlow.value.videoQuality
+
+            val providerToUse = surfaceProvider ?: pendingSurfaceProvider
+            // 1. Preview (can have null surface provider when UI is hidden)
+            previewUseCase = Preview.Builder().build().also {
+                if (providerToUse != null) {
+                    it.setSurfaceProvider(providerToUse)
+                }
+            }
+
+            // 2. Image Analysis for motion, object detection and the live stream (YUV_420_888).
+            // 720p keeps the stream sharp; motion detection subsamples to a tiny grid anyway.
+            val analysisResolution = ResolutionSelector.Builder()
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                .setResolutionStrategy(
+                    ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
+                )
+                .build()
+            val imageAnalysis = ImageAnalysis.Builder()
+                .setResolutionSelector(analysisResolution)
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                .also { Camera2Interop.Extender(it).setSessionCaptureCallback(exposureCallback) }
+                .build()
+
             val supported = supportedQualities(provider)
             val bound = bindBest(provider, lifecycleOwner, supported, imageAnalysis)
             cameraStateLive?.removeObserver(cameraStateObserver)
             cameraOpen = false
-            cameraNotOpenSinceMs = SystemClock.elapsedRealtime()
+            cameraRetrying = false
+            val bindId = progress.onBind(SystemClock.elapsedRealtime())
+            imageAnalysis.setAnalyzer(activity.analyzerExecutor(analysisExecutor)) { imageProxy ->
+                processFrame(imageProxy, bindId, activity.frameSession)
+            }
             cameraStateLive = camera?.cameraInfo?.cameraState?.also { it.observe(lifecycleOwner, cameraStateObserver) }
 
             val front = currentCameraSelector == CameraSelector.DEFAULT_FRONT_CAMERA
@@ -338,12 +397,20 @@ class CameraEngine(
             }
             forgetScene()
             useCasesBound = true
+            _engineState.update { it.copy(isBound = true) }
+            lifetime.cancelBindRetry()
             applyZoom()
             applyExposure()
             Log.d(tag, "Camera use cases bound (front=$front, wanted=${effectiveQuality().label}, bound=${bound.label})")
         } catch (e: Exception) {
-            Log.e(tag, "Use case binding failed; will retry in ${BIND_RETRY_MS / 1000}s", e)
-            scheduleBindRetry()
+            Log.e(tag, "Camera setup failed")
+            if (!useCasesBound) {
+                _engineState.update { it.copy(isBound = false) }
+                lifetime.scheduleBindRetry {
+                    lifetime.requestRebind()
+                    rebindAndResumeIfRequested()
+                }
+            }
         }
     }
 
@@ -387,28 +454,12 @@ class CameraEngine(
                     return quality
                 } catch (e: IllegalArgumentException) {
                     // This combination does not fit the camera. Any other error is for the retry.
-                    Log.w(tag, "${quality.label} does not fit (preview=$withPreview): ${e.message}")
+                    Log.w(tag, "Camera does not support this use case combination")
                     last = e
                 }
             }
         }
         throw last ?: IllegalStateException("No recording quality works")
-    }
-
-    /**
-     * A failed bind (camera busy, unsupported combination) must not leave a "recording" service
-     * that records nothing: keep retrying, and resume recording once the camera comes back.
-     */
-    private fun scheduleBindRetry() {
-        coroutineScope.launch {
-            delay(BIND_RETRY_MS)
-            if (useCasesBound) return@launch
-            rebindPending = true
-            rebindIfPending()
-            if (useCasesBound && preferences.settingsFlow.value.continuousRecording && activeRecording == null) {
-                startContinuousRecording()
-            }
-        }
     }
 
     private fun startWatchdog() {
@@ -417,47 +468,39 @@ class CameraEngine(
                 delay(WATCHDOG_INTERVAL_MS)
                 try {
                     watchdogTick()
+                    refreshPower()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    Log.e(tag, "Watchdog error", e)
+                    Log.e(tag, "Watchdog error")
                 }
             }
         }
     }
 
-    /** Detects "recording" that is not actually receiving video and repairs it. */
+    /** Check analysis even when the user has paused recording. */
     private fun watchdogTick() {
         if (!useCasesBound || !_engineState.value.isInitialized) return
         val now = SystemClock.elapsedRealtime()
-
-        // 1. The camera is not open. While CameraX is retrying a recoverable error (another app
-        //    is using the camera) it reconnects by itself the moment the camera is free, and
-        //    tearing the session down would only add churn, so wait much longer in that case.
-        if (!cameraOpen) {
-            val limit = if (cameraRetrying) BUSY_CAMERA_LIMIT_MS else STALL_LIMIT_MS
-            if (now - cameraNotOpenSinceMs > limit) {
-                Log.w(tag, "Camera has not been open for ${(now - cameraNotOpenSinceMs) / 1000}s; re-binding")
-                cameraNotOpenSinceMs = now
-                forceRebind()
+        val reason = progress.restartReason(
+            now, cameraOpen, lifetime.recordingRequested && activeRecording != null,
+            recordingDeferred, cameraRetrying, activeRollover?.failureSince(now)
+        )
+        if (reason == null) {
+            // A dropped start needs no rebind and should not wait for the camera repair delay.
+            if (cameraOpen && lifetime.recordingRequested && activeRecording == null &&
+                !recordingDeferred && progress.recordingOverdue(now)
+            ) {
+                Log.w(tag, "Continuous recording is on but nothing is recording; restarting")
+                startRecordingIfRequested()
             }
             return
         }
 
-        // 2. The camera is open and a segment is "recording", yet no progress events arrive:
-        //    no video frames are flowing (the recorder is only buffering audio).
-        if (activeRecording != null && now - lastRecordingEventMs > STALL_LIMIT_MS) {
-            Log.w(tag, "Recording made no progress for ${(now - lastRecordingEventMs) / 1000}s; re-binding")
-            lastRecordingEventMs = now
-            forceRebind()
-            return
-        }
-
-        // 3. We should be recording but nothing is running (e.g. a restart was dropped).
-        if (isContinuousRecordingActive && activeRecording == null &&
-            now - lastRecordingEventMs > STALL_LIMIT_MS
-        ) {
-            Log.w(tag, "Continuous recording is on but nothing is recording; restarting")
-            startContinuousRecording()
-        }
+        Log.w(tag, "Watchdog re-binding camera: $reason")
+        progress.onAutoRestart(reason, now)
+        _engineState.update { it.copy(lastAutoRestart = reason, autoRestarts = it.autoRestarts + 1) }
+        forceRebind()
     }
 
     /**
@@ -466,16 +509,11 @@ class CameraEngine(
      * Finalize event eventually arrives.
      */
     private fun forceRebind() {
-        try {
-            activeRecording?.stop()
-        } catch (e: Exception) {
-            Log.w(tag, "Stopping stalled recording failed", e)
-        }
-        activeRecording = null
-        _engineState.update { it.copy(isRecording = false, currentRecordingSeconds = 0L) }
-        rebindPending = true
-        rebindIfPending()
-        if (useCasesBound && isContinuousRecordingActive) startContinuousRecording()
+        if (lifetime.released) return
+        if (!tryStopRecording()) Log.w(tag, "Stopping stalled recording failed")
+        clearRecording()
+        lifetime.requestRebind()
+        rebindAndResumeIfRequested()
     }
 
     /**
@@ -484,93 +522,132 @@ class CameraEngine(
      */
     private fun requestRebind() {
         coroutineScope.launch {
-            rebindPending = true
-            val recording = activeRecording
-            if (recording != null) {
-                try {
-                    recording.stop()
-                } catch (e: Exception) {
-                    Log.e(tag, "Error stopping segment for re-bind", e)
-                    activeRecording = null
-                    rebindIfPending()
-                }
-            } else {
-                rebindIfPending()
+            lifetime.requestRebind()
+            if (activeRecording != null) {
+                if (tryStopRecording()) return@launch // Finalize will rebind.
+                Log.e(tag, "Error stopping segment for re-bind")
+                clearRecording()
             }
+            rebindAndResumeIfRequested()
         }
     }
 
+    private fun rebindAndResumeIfRequested() {
+        lifetime.rebindAndResumeIfRequested(
+            rebind = {
+                rebindIfPending()
+                useCasesBound
+            },
+            recordingActive = { activeRecording != null },
+            start = ::startRecordingIfRequested
+        )
+    }
+
     private fun rebindIfPending() {
-        if (!rebindPending) return
-        rebindPending = false
+        if (!lifetime.takeRebind()) return
         boundLifecycleOwner?.let { bindCameraUseCases(it, null) }
     }
 
     /** Called with the latest thermal state; changes take effect on a fresh recording segment. */
     fun setThermalThrottle(throttled: Boolean) {
-        if (thermalThrottled == throttled) return
-        thermalThrottled = throttled
-        _engineState.update { it.copy(isThermalThrottled = throttled) }
-        Log.w(tag, if (throttled) "Thermal throttle ON: reducing analysis and quality" else "Thermal throttle OFF")
-        if (_engineState.value.isInitialized) requestRebind()
+        coroutineScope.launch {
+            batteryHot = throttled
+            refreshPower()
+        }
     }
 
-    private fun processFrame(image: ImageProxy) {
+    // Main thread. Poll with the watchdog so clock and time zone changes need no receiver.
+    private fun refreshPower() {
+        val settings = options.read()
+        val status = if (settings.adaptive && Build.VERSION.SDK_INT >= 29) {
+            runCatching { powerManager?.currentThermalStatus }.getOrNull() ?: 0
+        } else 0
+        val reading = when {
+            batteryHot || status >= PowerManager.THERMAL_STATUS_SEVERE -> PowerProfile.SAVER
+            status >= PowerManager.THERMAL_STATUS_MODERATE -> PowerProfile.BALANCED
+            else -> PowerProfile.NORMAL
+        }
+        val heat = heatPolicy.update(SystemClock.elapsedRealtime(), reading)
+        val oldQuality = effectiveQuality()
+        profile = settings.profile(LocalTime.now().hour, heat)
+        _engineState.update { it.copy(isThermalThrottled = heat != PowerProfile.NORMAL) }
+        if (useCasesBound && effectiveQuality() != oldQuality) requestRebind()
+    }
+
+    private fun processFrame(image: ImageProxy, bindId: Long, source: RecordingActivity.Session?) {
         try {
             val state = _engineState.value
-            val throttled = thermalThrottled
+            val throttled = profile == PowerProfile.SAVER
             val now = SystemClock.elapsedRealtime()
-            rotation = image.imageInfo.rotationDegrees
+            val info = image.imageInfo
+            progress.onFrame(bindId, info.timestamp, now)
+            rotation = info.rotationDegrees
 
             // Live stream: converted synchronously, because the frame is closed below.
             frameSink?.onFrame(image, brightening)
 
             if (scheduler.shouldCheckMotion(now, throttled)) {
-                val result = motionDetector.processYPlane(image)
+                val zones = options.zones
+                if (analysisZones != zones) {
+                    analysisZones = zones
+                    motionBox = null
+                    trackerStale = true
+                    updateFromCallback { it.copy(objects = emptyList(), motionDetected = false) }
+                }
+                val result = motionDetector.processYPlane(image, zones)
                 adaptToLight(now)
-                if (state.isMotionDetectionActive) onMotionResult(now, result, image)
+                if (state.isMotionDetectionActive) onMotionResult(now, result, image, source)
             }
-            if (state.isObjectDetectionActive && !detecting.get() &&
+            if (analysisZones != 0 && state.isObjectDetectionActive && !detecting.get() &&
                 scheduler.shouldScan(now, throttled, state.isMotionDetectionActive)
             ) {
-                scanForObjects(now, image, state.isMotionDetectionActive)
+                scanForObjects(now, image, state.isMotionDetectionActive, source)
             }
         } catch (e: Exception) {
-            Log.e(tag, "Error analyzing frame", e)
+            Log.e(tag, "Error analyzing frame")
         } finally {
             image.close()
         }
     }
 
-    private fun onMotionResult(now: Long, result: MotionDetector.MotionResult, image: ImageProxy) {
+    private fun onMotionResult(
+        now: Long, result: MotionDetector.MotionResult, image: ImageProxy, source: RecordingActivity.Session?
+    ) {
         scheduler.onMotionResult(now, result.hasMotion)
         if (result.hasMotion) {
             motionBox = result.region?.let { Box.upright(it, rotation) }
             motionAt = now
-            currentSegment?.onMotion(System.currentTimeMillis())
-            markSavingClip()
-            alertManager.onMotion {
-                motionPicture.copyFrom(image, brightening)
-                motionPicture.snapshot()
+            activity.onMotion(source)
+            lifetime.ifLive {
+                alertManager.onMotion {
+                    motionPicture.copyFrom(image, brightening)
+                    motionPicture.snapshot()
+                }
             }
         }
         if (_engineState.value.motionDetected != result.hasMotion) {
-            _engineState.update { it.copy(motionDetected = result.hasMotion) }
+            updateFromCallback { it.copy(motionDetected = result.hasMotion) }
         }
     }
 
     /** Copies the frame and looks at it on another thread, so the live view stays smooth. */
-    private fun scanForObjects(now: Long, image: ImageProxy, motionOn: Boolean) {
+    private fun scanForObjects(now: Long, image: ImageProxy, motionOn: Boolean, source: RecordingActivity.Session?) {
         detecting.set(true)
         try {
+            val zones = analysisZones
+            val deliveryZone = deliveryOptions.zone and zones
             detectionPicture.copyFrom(image, brightening)
+            val scene = if (deliveryZone == 0) null else {
+                val y = image.planes[0]
+                DeliveryScene.sample(y.buffer, image.width, image.height, y.rowStride, y.pixelStride, detectionPicture.rotation)
+            }
             val motion = motionBox?.takeIf { now - motionAt < MOTION_BOX_MS }
             detectionExecutor.execute {
                 try {
-                    lookForObjects(now, motion, motionOn)
+                    lookForObjects(now, motion, motionOn, zones, deliveryZone, scene, source)
                     detectorFailures = 0
                 } catch (e: Exception) {
-                    Log.e(tag, "Object detection failed", e)
+                    Log.e(tag, "Object detection failed")
                     // On a phone where it never works, motion detection goes on alone.
                     if (++detectorFailures == DETECTOR_FAILURE_LIMIT) {
                         Log.e(tag, "Object detection is off until Perch starts again")
@@ -587,37 +664,53 @@ class CameraEngine(
         }
     }
 
-    private fun lookForObjects(now: Long, motion: Box?, motionOn: Boolean) {
+    private fun lookForObjects(
+        now: Long, motion: Box?, motionOn: Boolean, zones: Int, deliveryZone: Int, scene: DeliveryScene?,
+        source: RecordingActivity.Session?
+    ) {
         if (!detectorTried) {
             detectorTried = true
             objectDetector = ObjectDetector.createOrNull(context)
         }
         val detector = objectDetector ?: return
+        if (trackerStale || deliveryRotation != detectionPicture.rotation || scene == null) delivery.reset()
+        deliveryRotation = detectionPicture.rotation
         if (trackerStale) {
             trackerStale = false
             tracker.clear()
         }
         val region = regionPicker.next(motion, tracker.lastPerson(), detectionPicture.aspect)
-        val found = detector.detect(detectionPicture.crop(region)).map {
+        val measured = detector.detect(detectionPicture.crop(region)).map {
             it.copy(box = Box(region.x + it.box.x * region.w, region.y + it.box.y * region.h, it.box.w * region.w, it.box.h * region.h).clipped())
         }
+        val found = measured.filter { Zones.includes(zones, it.box.centerX, it.box.centerY) }
+        if (trackerStale || options.zones != zones || !_engineState.value.isObjectDetectionActive) return
         // Without motion detection there is nothing to compare with, so everything counts.
         tracker.onDetections(now, region, found, if (motionOn) motion else WHOLE)
         val objects = tracker.current()
-        val people = objects.count { it.kind == ObjectKind.PERSON }
-        scheduler.onPeople(now, people)
-        if (people > 0) {
-            currentSegment?.onPerson(System.currentTimeMillis())
-            markSavingClip()
+        // Only a watched, tracked person can start a visit. Even an unconfirmed person
+        // outside the mask can prevent a premature departure decision.
+        if (scene != null && deliveryZone == deliveryOptions.zone &&
+            delivery.observe(now, deliveryZone, scene, region, measured, objects)
+        ) {
+            activity.onMotion(source)
+            lifetime.ifLive { alertManager.onPossibleDelivery { detectionPicture.snapshot() } }
         }
+        val people = objects.count { it.kind == ObjectKind.PERSON }
+        val seenNow = objects.count { it.kind == ObjectKind.PERSON && it in found }
+        scheduler.onPeople(now, people)
+        if (people > 0) activity.onPerson(source, seenNow > 0)
         for (kind in objects.map { it.kind }.distinct()) {
             val moving = motion != null && objects.any { it.kind == kind && motion.intersects(it.box) }
             if (kind == ObjectKind.PERSON || moving || !motionOn) {
-                alertManager.onObjects(kind, objects.count { it.kind == kind }) { detectionPicture.snapshot() }
+                lifetime.ifLive {
+                    alertManager.onObjects(kind, objects.count { it.kind == kind }) { detectionPicture.snapshot() }
+                }
             }
         }
-        if (_engineState.value.objects != objects) _engineState.update { it.copy(objects = objects) }
-        onPeople?.invoke(people)
+        if (_engineState.value.objects != objects) updateFromCallback { it.copy(objects = objects) }
+        // A retained track can outlive a visitor. Only a fresh sighting can trigger speech.
+        lifetime.ifLive { onPeople?.invoke(seenNow) }
     }
 
     /** Follows the light in the room: night settings, a brighter live view, and the lamp. */
@@ -630,7 +723,7 @@ class CameraEngine(
         brightening = if (night) Brightening.of(light.mean, light.dark, light.bright) else null
         if (night != state.isNight) {
             Log.d(tag, "Night $night (mean=${light.mean}, exposure=$exposureMs ms, iso=$iso)")
-            _engineState.update { it.copy(isNight = night) }
+            updateFromCallback { it.copy(isNight = night) }
             coroutineScope.launch { applyExposure() }
         }
         lightPolicy.update(now, settings.nightLight, night, state.people > 0, state.isFlashlightOn)?.let { on ->
@@ -668,7 +761,7 @@ class CameraEngine(
                 )
             }
         } catch (e: Exception) {
-            Log.w(tag, "This camera does not take the exposure settings", e)
+            Log.w(tag, "This camera does not take the exposure settings")
         }
         motionDetector.reset()
     }
@@ -719,171 +812,243 @@ class CameraEngine(
         return true
     }
 
-    private fun markSavingClip() {
-        if (currentSegment != null && !_engineState.value.isSavingClip) _engineState.update { it.copy(isSavingClip = true) }
+    internal fun captureEventClip(): (() -> SoundTarget)? = activity.captureEventClip(lifetime)
+
+    suspend fun observeRecording() {
+        lifetime.observeRecording(
+            preferences.settingsFlow,
+            start = {
+                try {
+                    startRecordingIfRequested()
+                } catch (_: Exception) {
+                    Log.e(tag, "Could not start recording after settings update")
+                }
+            },
+            stop = { stopRecording() }
+        )
     }
 
     @SuppressLint("MissingPermission")
-    fun startContinuousRecording() {
+    private fun startRecordingIfRequested() {
+        if (!lifetime.canStartRecording || activeRecording != null) return
+        if (!_engineState.value.isInitialized || !useCasesBound) return
         val capture = videoCapture ?: return
-        if (!useCasesBound || activeRecording != null) return
-
-        isContinuousRecordingActive = true
-        lastRecordingEventMs = SystemClock.elapsedRealtime()
 
         // Never start a segment that cannot fit: free space first, and wait if that is impossible.
-        val required = segmentedRecorder.requiredFreeBytes()
-        if (segmentedRecorder.freeBytes() < required) {
-            makeRoomThenRecord(required)
+        val settings = preferences.settingsFlow.value
+        val plan = StorageBudget.segmentPlan(
+            requested = settings.videoQuality,
+            bound = _engineState.value.actualQuality ?: return,
+            minutes = settings.segmentDurationMinutes
+        )
+        if (segmentedRecorder.freeBytes() < plan.requiredFreeBytes) {
+            makeRoomThenRecord(plan.requiredFreeBytes)
             return
         }
-        val settings = preferences.settingsFlow.value
-        val enableAudio = settings.recordAudio && PermissionHelper.hasAudioPermission(context)
-        val segmentMaxSeconds = effectiveQuality().maxSegmentSeconds(settings.segmentDurationMinutes)
 
-        val nextFile = segmentedRecorder.createNextRecordingFile()
-        val segment = Segment(nextFile, System.currentTimeMillis())
-        currentSegment = segment
-        _engineState.update { it.copy(isSavingClip = ClipPolicy.effectiveMode(settings) == RecordMode.CONTINUOUS) }
-
-        val outputOptions = FileOutputOptions.Builder(nextFile).build()
-        var pendingRecording = capture.output.prepareRecording(context, outputOptions)
-        if (enableAudio) {
-            pendingRecording = pendingRecording.withAudioEnabled()
+        val startMode = ClipPolicy.effectiveMode(settings)
+        val session = idleHold
+        val finalFile = CameraLifetime.FinalFile()
+        val segment by lazy(LazyThreadSafetyMode.NONE) {
+            val now = System.currentTimeMillis()
+            Segment(segmentedRecorder.createNextRecordingFile(now, startMode), now, SystemClock.elapsedRealtime())
         }
-
+        var enableAudio = false
         var recordingHandle: Recording? = null
-        val newRecording = pendingRecording.start(ContextCompat.getMainExecutor(context)) { event ->
+        val rollover = RecordingRollover(
+            lifetime,
+            ownsRecording = {
+                activity.current === segment && recordingHandle != null && activeRecording === recordingHandle
+            },
+            evaluate = { now, previous ->
+                val mode = ClipPolicy.effectiveMode(preferences.settingsFlow.value)
+                ClipPolicy.stopRequest(
+                    startMode, mode, segment, segment.durationSeconds, plan.durationSeconds, now, previous
+                )
+            },
+            onFirstFailure = { Log.w(tag, "Error stopping segment for rollover") }
+        )
+
+        fun onEvent(event: VideoRecordEvent) {
+            // A throwing start may still have queued events. Leave its file untouched.
+            val handle = recordingHandle ?: return
             when (event) {
                 is VideoRecordEvent.Start -> {
-                    lastRecordingEventMs = SystemClock.elapsedRealtime()
+                    if (!rollover.acceptsProgress()) return
+                    val now = SystemClock.elapsedRealtime()
+                    progress.onStatus(event.recordingStats.recordedDurationNanos, now, rollover.failing)
                     _engineState.update { it.copy(isRecording = true, isRecordingAudio = enableAudio) }
-                    Log.d(tag, "Recording segment started: ${nextFile.name}")
+                    Log.d(tag, "Recording segment started")
                 }
                 is VideoRecordEvent.Status -> {
-                    lastRecordingEventMs = SystemClock.elapsedRealtime()
-                    val durationSeconds = event.recordingStats.recordedDurationNanos / 1_000_000_000L
+                    val durationSeconds = segment.noteDuration(event.recordingStats.recordedDurationNanos)
+                    val now = SystemClock.elapsedRealtime()
+                    if (!rollover.onStatus(now, handle::stop)) return
+                    progress.onStatus(event.recordingStats.recordedDurationNanos, now, rollover.failing)
                     _engineState.update { it.copy(currentRecordingSeconds = durationSeconds) }
-
-                    val mode = ClipPolicy.effectiveMode(preferences.settingsFlow.value)
-                    val now = System.currentTimeMillis()
-                    if (isContinuousRecordingActive &&
-                        ClipPolicy.shouldRollOver(mode, segment, durationSeconds, segmentMaxSeconds, now)
-                    ) {
-                        Log.d(tag, "Segment ends after $durationSeconds s (activity=${segment.hadActivity})")
-                        try {
-                            recordingHandle?.stop()
-                        } catch (e: Exception) {
-                            Log.e(tag, "Error stopping segment for rollover", e)
-                        }
-                    }
                 }
                 is VideoRecordEvent.Finalize -> {
-                    val durationSec = (System.currentTimeMillis() - segment.startedAtMs) / 1000L
-                    segment.durationSeconds = durationSec
-                    if (event.hasError()) Log.e(tag, "Video recording ended with error ${event.error}")
+                    recordingHandle = null // Ignore any further events for this file, including duplicate Finalize.
+                    val durationSec = segment.noteDuration(event.recordingStats.recordedDurationNanos)
+                    val failed = event.hasError() && event.error != VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED
+                    if (failed) Log.e(tag, "Video recording ended with error ${event.error}")
                     if (event.error == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE) {
                         // The next start checks space and frees it, or waits and raises an alert.
-                        Log.w(tag, "Segment ${nextFile.name} stopped: storage full")
+                        Log.w(tag, "Recording segment stopped because storage is full")
                     }
                     // Errors such as SOURCE_INACTIVE (camera re-bound or taken by another app)
                     // still leave a playable file; onSegmentCompleted skips empty/missing ones.
-                    Log.d(tag, "Recording segment finalized: ${nextFile.name} ($durationSec s, error=${event.hasError()})")
-                    keepOrDiscard(segment)
-                    val failedFast = event.hasError() && durationSec < MIN_HEALTHY_SEGMENT_SECONDS
-
-                    // Only clear activeRecording if it hasn't been superseded
-                    if (activeRecording == recordingHandle) {
-                        activeRecording = null
+                    Log.d(tag, "Recording segment finalized")
+                    // Freeze live activity before deciding. Pause already closed its file, and
+                    // shutdown captured its last file before detaching the recording handle.
+                    val lastFile = currentFinalFile
+                    val wasCurrent = activity.current === segment
+                    if (wasCurrent) {
+                        clearRecording(rollover = !failed && !lifetime.rebindPending)
+                    } else if (lastFile === finalFile) {
+                        currentFinalFile = null
                     }
-                    // After a forced re-bind the next file is already recording.
-                    if (currentSegment === segment || currentSegment == null) {
-                        currentSegment = null
-                        _engineState.update { it.copy(isRecording = false, isSavingClip = false, isRecordingAudio = false, currentRecordingSeconds = 0L) }
+                    lifetime.finalizeFile(finalFile, lastFile) { forceKeep ->
+                        keepOrDiscard(segment, session, startMode, forceKeep)
                     }
-
-                    // Camera/quality/thermal changes wait for a segment boundary
-                    rebindIfPending()
+                    if (!wasCurrent || lifetime.released) return
+                    if (!recordingStart.canRestartAfterFinalize({ idleHold === session }, ::rebindIfPending)) return
+                    val failedFast = failed && durationSec < MIN_HEALTHY_SEGMENT_SECONDS
 
                     // Auto-start next segment only if continuous recording is still active. A
                     // segment that failed within seconds backs off so a camera that cannot be
                     // opened does not turn into a tight start/fail loop.
-                    if (isContinuousRecordingActive && _engineState.value.isInitialized) {
+                    if (_engineState.value.isInitialized) {
                         quickFailures = if (failedFast) quickFailures + 1 else 0
                         val bound = _engineState.value.actualQuality
                         if (quickFailures == MAX_QUICK_FAILURES && bound != null && bound > VideoQuality.HD) {
                             Log.w(tag, "Recording at ${bound.label} keeps failing; using a lower quality")
                             quickFailures = 0
                             qualityCeiling = VideoQuality.entries[bound.ordinal - 1]
-                            rebindPending = true
+                            lifetime.requestRebind()
                             rebindIfPending()
-                            if (useCasesBound) startContinuousRecording()
+                            if (useCasesBound && lifetime.recordingRequested && idleHold === session) {
+                                startRecordingIfRequested()
+                            }
                         } else if (failedFast) {
                             val wait = restartBackoff.onFailure()
                             Log.w(tag, "Segment failed immediately; retrying in ${wait}ms")
-                            coroutineScope.launch {
-                                delay(wait)
-                                if (isContinuousRecordingActive && activeRecording == null) startContinuousRecording()
+                            lifetime.scheduleRetry(wait) {
+                                if (activeRecording == null) startRecordingIfRequested()
                             }
                         } else {
                             restartBackoff.onSuccess()
-                            startContinuousRecording()
+                            startRecordingIfRequested()
+                            // A failed start or a storage wait interrupts this rollover.
+                            if (activeRecording == null && !lifetime.released) activity.stop()
                         }
                     }
                 }
             }
         }
+
+        val newRecording = recordingStart.attempt(
+            ownsAttempt = { idleHold === session && activeRecording == null },
+            prepare = {
+                val options = recordingOptions(segment.file, plan.durationSeconds)
+                capture.output.prepareRecording(context, options)
+            },
+            enableAudio = { pending ->
+                if (settings.recordAudio && PermissionHelper.hasAudioPermission(context)) {
+                    pending.withAudioEnabled()
+                } else null
+            },
+            start = { pending, audio ->
+                enableAudio = audio
+                pending.start(ContextCompat.getMainExecutor(context), ::onEvent)
+            },
+            rebind = {
+                if (useCasesBound && videoCapture === capture) {
+                    lifetime.requestRebind()
+                    rebindIfPending()
+                }
+            },
+            retry = { if (useCasesBound) startRecordingIfRequested() }
+        ) ?: return
+
+        // CameraX dispatches events through the main queue after this call returns.
+        progress.onRecordingStart(SystemClock.elapsedRealtime())
+        currentFinalFile = finalFile
         recordingHandle = newRecording
         activeRecording = newRecording
+        activeRollover = rollover
+        activity.start(segment, startMode)
     }
 
-    private fun keepOrDiscard(segment: Segment<File>) {
-        val decision = idleHold.onFinished(segment, ClipPolicy.effectiveMode(preferences.settingsFlow.value))
-        decision.save.forEach {
-            segmentedRecorder.onSegmentCompleted(it.file, it.durationSeconds, it.hadMotion, it.hadPerson, it.startedAtMs)
-        }
-        decision.discard.forEach { segmentedRecorder.discard(it.file) }
-        if (!isContinuousRecordingActive) discardHeld()
+    private fun clearRecording(rollover: Boolean = false) {
+        activeRecording = null
+        activeRollover = null
+        progress.onRecordingEnd()
+        currentFinalFile = null
+        if (rollover) activity.rollover() else activity.stop()
     }
 
-    private fun discardHeld() {
-        idleHold.flush()?.let { segmentedRecorder.discard(it.file) }
+    private fun keepOrDiscard(
+        segment: Segment<File>,
+        session: IdleHold<File>,
+        startMode: RecordMode,
+        forceKeep: Boolean
+    ) {
+        session.onFinished(segment, startMode, forceKeep).applyToFiles(
+            save = segmentedRecorder::onSegmentCompleted,
+            discard = segmentedRecorder::discard
+        )
     }
 
     private fun makeRoomThenRecord(required: Long) {
-        if (makingRoom) return
-        makingRoom = true
-        coroutineScope.launch {
-            val ok = try {
-                segmentedRecorder.makeRoomForNextSegment()
-            } catch (e: Exception) {
-                Log.e(tag, "Freeing space failed", e)
-                false
-            }
-            if (ok) {
-                storageBackoff.onSuccess()
-            } else {
-                val free = segmentedRecorder.freeBytes()
-                Log.w(tag, "Not enough space for the next segment ($free free, $required needed)")
-                alertManager.onStorageFull(free, required)
-                // Still "making room" while waiting, so the watchdog does not retry early.
-                delay(storageBackoff.onFailure())
-            }
-            makingRoom = false
-            if (isContinuousRecordingActive && activeRecording == null) startContinuousRecording()
+        lifetime.startStorage { owner ->
+            val job = coroutineScope.launch { cleanUpStorage(owner, required) }
+            val cancel: () -> Unit = { job.cancel() }
+            cancel
         }
     }
 
-    fun stopRecording() {
-        isContinuousRecordingActive = false
-        if (activeRecording == null) discardHeld() // otherwise the last file decides, when it is finalized
-        try {
-            activeRecording?.stop()
+    private suspend fun cleanUpStorage(owner: CameraLifetime.Storage, required: Long) {
+        // RetentionManager holds its shared lock until disk work finishes, even on cancellation.
+        val ok = try {
+            segmentedRecorder.makeRoomForNextSegment(required)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.e(tag, "Error stopping recording", e)
+            if (!lifetime.ownsStorage(owner)) return
+            Log.e(tag, "Freeing space failed")
+            false
+        }
+        if (!lifetime.ownsStorage(owner)) return
+        if (ok) {
+            storageBackoff.onSuccess()
+        } else {
+            val free = segmentedRecorder.freeBytes()
+            Log.w(tag, "Not enough space for the next segment ($free free, $required needed)")
+            alertManager.onStorageFull(free, required)
+            // Keep ownership through the wait so the watchdog cannot retry early.
+            delay(storageBackoff.onFailure())
+        }
+        if (lifetime.finishStorage(owner) && activeRecording == null) startRecordingIfRequested()
+    }
+
+    // A rebind can clear both engine fields before the old file's Finalize arrives.
+    private fun tryStopRecording(): Boolean =
+        currentFinalFile?.tryStop { activeRecording?.stop() } ?: true
+
+    private fun stopRecording(): Boolean {
+        // CameraLifetime.pause already closed activity. Keep currentFinalFile for a possible
+        // shutdown before Finalize, including a failed stop with no remaining handle.
+        idleHold.stop(awaitingFinalFile = activeRecording != null)?.let { segmentedRecorder.discard(it.file) }
+        idleHold = IdleHold()
+        try {
+            val stopped = tryStopRecording()
+            if (!stopped) Log.e(tag, "Error stopping recording")
+            return stopped
         } finally {
             activeRecording = null
-            _engineState.update { it.copy(isRecording = false, currentRecordingSeconds = 0L) }
+            activeRollover = null
+            progress.onRecordingEnd()
         }
     }
 
@@ -907,6 +1072,7 @@ class CameraEngine(
     }
 
     fun switchCamera() {
+        if (lifetime.released) return
         val provider = cameraProvider ?: return
         val target = if (currentCameraSelector == CameraSelector.DEFAULT_BACK_CAMERA) {
             CameraSelector.DEFAULT_FRONT_CAMERA
@@ -926,33 +1092,47 @@ class CameraEngine(
 
     /** Mirrors the publisher's connection state into the UI state. */
     fun onStreamStateChanged(state: StreamState) {
-        _engineState.update { it.copy(streamState = state, isStreaming = state == StreamState.LIVE) }
+        updateFromCallback { it.copy(streamState = state, isStreaming = state == StreamState.LIVE) }
     }
 
     fun release() {
-        stopRecording()
-        // Order matters: nothing may still be handing frames to native code (the stream's
-        // converter, the detector) when the caller frees it, so unbind and drain the analysis
-        // thread before returning.
-        frameSink = null
-        cameraStateLive?.removeObserver(cameraStateObserver)
-        cameraProvider?.unbindAll()
-        analysisExecutor.shutdown()
-        if (!analysisExecutor.awaitTermination(2, TimeUnit.SECONDS)) {
-            Log.w(tag, "Analysis thread did not stop in time")
-        }
-        detectionExecutor.execute { objectDetector?.close() }
-        detectionExecutor.shutdown()
-        detectionExecutor.awaitTermination(2, TimeUnit.SECONDS)
-        coroutineScope.cancel()
+        lifetime.shutdownCamera(
+            finalFile = currentFinalFile,
+            detach = {
+                frameSink = null
+                onPeople = null
+                useCasesBound = false
+                boundLifecycleOwner = null
+                pendingSurfaceProvider = null
+                coroutineScope.cancel()
+            },
+            stopRecording = ::stopRecording,
+            removeObserver = { cameraStateLive?.removeObserver(cameraStateObserver) },
+            unbind = { cameraProvider?.unbindAll() },
+            clearReferences = {
+                cameraStateLive = null
+                cameraProvider = null
+                camera = null
+                previewUseCase = null
+                videoCapture = null
+                activeRecording = null
+                activeRollover = null
+                cameraOpen = false
+                cameraRetrying = false
+            },
+            analysis = analysisExecutor,
+            detection = detectionExecutor,
+            resetState = {
+                activity.stop()
+                _engineState.value = CameraEngineState(isMotionDetectionActive = false, isObjectDetectionActive = false)
+            },
+            warn = { step -> Log.w(tag, "Camera shutdown failed at $step") }
+        )
     }
 
     private companion object {
         const val DETECTOR_FAILURE_LIMIT = 20
-        const val BIND_RETRY_MS = 5_000L
         const val WATCHDOG_INTERVAL_MS = 5_000L
-        const val STALL_LIMIT_MS = 15_000L
-        const val BUSY_CAMERA_LIMIT_MS = 120_000L
 
         // CameraState.StateError: MAX_CAMERAS_IN_USE, CAMERA_IN_USE, OTHER_RECOVERABLE_ERROR
         val RECOVERABLE_CAMERA_ERRORS = setOf(1, 2, 3)

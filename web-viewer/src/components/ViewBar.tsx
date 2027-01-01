@@ -11,6 +11,7 @@ interface ViewBarProps {
 const MODES = [
   ['wall', 'Wall'],
   ['day', 'Day'],
+  ['health', 'Health'],
 ] as const
 
 export function ViewBar({ mode, onMode, onSettings }: ViewBarProps) {

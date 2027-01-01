@@ -2,15 +2,20 @@ package com.perch.cam.voice
 
 import android.content.Context
 import android.os.SystemClock
-import android.util.Log
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.detection.AlertManager
+import com.perch.cam.detection.DetectionPreferences
 import com.perch.cam.util.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalTime
 
 /** Decides when somebody has been in view long enough. Greets once per visit. */
 class LingerPolicy {
@@ -18,14 +23,18 @@ class LingerPolicy {
     private var lastSeenMs = -1L
     private var greeted = false
 
-    fun update(nowMs: Long, people: Int, delaySeconds: Int): Boolean {
+    fun update(nowMs: Long, people: Int, delaySeconds: Int, allowed: Boolean = true, busy: Boolean = false): Boolean {
+        if (!allowed) {
+            arrivedMs = -1L
+            return false
+        }
         val away = if (lastSeenMs < 0) Long.MAX_VALUE else nowMs - lastSeenMs
         if (away >= NEW_VISIT_MS) greeted = false
         if (people == 0) return false
         // Somebody who turns away for a moment is still here.
         if (arrivedMs < 0 || away > SHORT_GAP_MS) arrivedMs = nowMs
         lastSeenMs = nowMs
-        if (greeted || nowMs - arrivedMs < delaySeconds * 1000L) return false
+        if (greeted || busy || nowMs - arrivedMs < delaySeconds * 1000L) return false
         greeted = true
         return true
     }
@@ -47,7 +56,9 @@ class Greeter(
     /** Somebody is already talking to the visitor, or the siren sounds. */
     private val busy: () -> Boolean
 ) {
+    private val options = DetectionPreferences(context)
     private val policy = LingerPolicy()
+    private var previousZones = options.zones
     private var job: Job? = null
     val speaking get() = speaker.speaking
     @Volatile private var lastPersonMs = 0L
@@ -57,67 +68,117 @@ class Greeter(
         val now = SystemClock.elapsedRealtime()
         if (people > 0) lastPersonMs = now
         val s = preferences.settingsFlow.value
-        if (!s.greetingEnabled) return
-        if (policy.update(now, people, s.greetingDelaySeconds) && !busy()) scope.launch { greet() }
+        val zones = options.zones
+        if (previousZones != zones) {
+            previousZones = zones
+            policy.update(now, 0, 0, allowed = false)
+        }
+        val allowed = s.greetingEnabled && zones != 0 && options.read().canGreet(LocalTime.now().hour)
+        if (policy.update(now, people, s.greetingDelaySeconds, allowed, allowed && (busy() || speaking.value))) {
+            scope.launch { greet(zones) }
+        }
     }
 
-    private fun greet() {
+    private fun greet(zones: Int) {
         if (job?.isActive == true) return
         job = scope.launch {
             val s = preferences.settingsFlow.value
-            val message = messages.find(s.greetingMessageId) ?: messages.all().firstOrNull() ?: return@launch
+            val local = options.read()
+            if (!s.greetingEnabled || busy() || zones != local.zones || !local.canGreet(LocalTime.now().hour)) return@launch
+            val message = messages.greeting(s.greetingMessageId) ?: return@launch
             if (!speak(message)) return@launch
             alerts.onGreeted(message.name)
-            if (s.takeMessages && PermissionHelper.hasAudioPermission(context) && !busy()) takeMessage()
+            takeMessage(zones)
         }
     }
 
-    suspend fun speak(message: SavedMessage): Boolean =
-        message.text?.let { speaker.say(it) } ?: messages.audio(message.id)?.let { speaker.play(it) } ?: false
+    suspend fun speak(message: SavedMessage, requestedDuring: Long? = null): Boolean =
+        message.text?.let { speaker.say(it, requestedDuring) }
+            ?: messages.audio(message.id)?.let { speaker.play(it, requestedDuring) } ?: false
 
-    private suspend fun takeMessage() {
-        if (!canRecord()) return // never ask somebody to talk to a phone that cannot record it
-        if (!speaker.say("You can leave a message after the tone.") || !speaker.tone()) return
-        val at = System.currentTimeMillis()
-        val file = visitorMessage(context, at)
+    private fun allowed(zones: Int): Boolean {
+        val live = preferences.settingsFlow.value
+        if (!live.greetingEnabled || !live.takeMessages || busy() || speaking.value ||
+            !PermissionHelper.hasAudioPermission(context)) return false
+        val local = options.read()
+        return zones != 0 && zones == local.zones && local.canGreet(LocalTime.now().hour)
+    }
+
+    private suspend fun takeMessage(zones: Int) {
+        if (!allowed(zones) || !canRecord(zones) || !allowed(zones)) return
+        if (!speaker.say("You can leave a message after the tone.") || !allowed(zones) || !speaker.tone()) return
+        withContext(Dispatchers.IO) {
+            val directory = VisitorFiles.directory(context) ?: return@withContext
+            val at = System.currentTimeMillis()
+            recordVisitor(
+                directory, VoiceRecorder(context),
+                allowed = { allowed(zones) },
+                gone = { SystemClock.elapsedRealtime() - lastPersonMs > GONE_MS },
+                handOff = { seconds, reserved -> alerts.onVisitorMessage(at, seconds, reserved) }
+            )
+        }
+    }
+
+    /** Check microphone availability before inviting the visitor. */
+    private suspend fun canRecord(zones: Int): Boolean = withContext(Dispatchers.IO) {
         val recorder = VoiceRecorder(context)
-        if (!recorder.start(file)) return
-        var usable = false
-        var seconds = 0
+        val test = VisitorFiles.reserveCache(context) ?: return@withContext false
         try {
-            while (recorder.seconds < LONGEST_SECONDS && !busy()) {
-                delay(250)
-                recorder.measure()
-                if (SystemClock.elapsedRealtime() - lastPersonMs > GONE_MS) break
-            }
+            currentCoroutineContext().ensureActive()
+            allowed(zones) && recorder.start(test)
         } finally {
-            seconds = recorder.seconds
-            usable = recorder.stop() && seconds >= 2 && recorder.loudest > QUIET
-            if (!usable) file.delete()
-        }
-        Log.d("Perch:Greeter", "Visitor message: $seconds s, loudest ${recorder.loudest}, kept=$usable")
-        if (usable) alerts.onVisitorMessage(at, seconds)
-    }
-
-    /** Another app, or before Android 10 Perch's own video sound, may hold the microphone. */
-    private fun canRecord(): Boolean {
-        val test = File(context.cacheDir, "microphone_test.m4a")
-        val recorder = VoiceRecorder(context)
-        return recorder.start(test).also {
             recorder.stop()
-            test.delete()
+            test.discard()
         }
     }
 
     companion object {
-        private const val LONGEST_SECONDS = 30
         private const val GONE_MS = 7_000L
-        /** Below this nobody spoke near the phone. */
-        private const val QUIET = 1_500
 
-        fun directory(context: Context) = File(context.filesDir, "visitor_messages")
+        // The retention service catches storage failures and skips that pass.
+        fun directory(context: Context): File = VisitorFiles.directory(context)
+            ?: throw java.io.IOException("Visitor storage unavailable")
 
-        /** The recording that belongs to the event with this time. */
-        fun visitorMessage(context: Context, timestamp: Long) = File(directory(context), "message_$timestamp.m4a")
+        fun visitorMessage(context: Context, timestamp: Long, visitorFileName: String?): File? =
+            VisitorFiles.directory(context)?.let { VisitorFiles.resolve(it, timestamp, visitorFileName) }
+    }
+}
+
+private const val LONGEST_SECONDS = 30
+private const val QUIET = 1_500
+
+internal suspend fun recordVisitor(
+    directory: File,
+    recorder: VisitorRecorder,
+    allowed: () -> Boolean,
+    gone: () -> Boolean,
+    handOff: suspend (seconds: Int, reserved: VisitorFiles.Reserved) -> Unit
+) {
+    val reserved = VisitorFiles.reserve(directory) ?: return
+    var handedOff = false
+    try {
+        val seconds: Int
+        var stopped = false
+        try {
+            currentCoroutineContext().ensureActive()
+            if (!allowed() || !recorder.start(reserved)) return
+            while (recorder.seconds < LONGEST_SECONDS) {
+                delay(250)
+                if (!allowed()) return
+                recorder.measure()
+                if (gone()) break
+            }
+            seconds = recorder.seconds
+        } finally {
+            stopped = recorder.stop()
+        }
+        currentCoroutineContext().ensureActive()
+        if (!stopped || seconds < 2 || recorder.loudest <= QUIET || !reserved.ownsFile() || !allowed()) return
+        currentCoroutineContext().ensureActive()
+        // AlertSaver now owns cleanup, including cancellation while waiting to insert.
+        handedOff = true
+        handOff(seconds, reserved)
+    } finally {
+        if (!handedOff) reserved.discard()
     }
 }

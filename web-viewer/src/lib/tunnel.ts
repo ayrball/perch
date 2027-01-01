@@ -1,6 +1,7 @@
-import { NetworkError } from './api'
+import { forgetAttempts, publicMode, viewerTicket } from './account'
+import { isGuestCode, NetworkError } from './api'
 import { awayKeys, canSeal, type AwayKeys } from './awayKeys'
-import { waitForIceGathering } from './whep'
+import { tunnelRequestAllowed, waitForIceGathering } from './whep'
 
 /**
  * The way to a camera on another network. The Perch service passes on one sealed offer and one
@@ -38,6 +39,8 @@ let opened = 0
 
 /** Longer than this nobody waits for a camera on one connection. */
 const ABSENT_MS = 2 * 60_000
+/** With an account each new connection costs a ticket, and a day has only 60. */
+const ABSENT_ACCOUNT_MS = 30 * 60_000
 /** Cameras that are not at the service now. One open connection hears when each comes back. */
 const absent = new Map<string, WebSocket>()
 
@@ -65,31 +68,38 @@ export function stopWaiting(): void {
 }
 
 /** Waits on the open connection, which costs nothing, in place of asking the service every few seconds. */
-function waitForCamera(room: string, token: string, socket: WebSocket): void {
+function waitForCamera(room: string, token: string, socket: WebSocket, pairing?: AbortSignal): void {
   const end = () => {
     clearTimeout(timer)
+    pairing?.removeEventListener('abort', end)
     if (absent.get(room) === socket) absent.delete(room)
     socket.onmessage = socket.onclose = socket.onerror = null
     socket.close()
   }
-  const timer = setTimeout(end, ABSENT_MS)
+  const timer = setTimeout(end, publicMode() ? ABSENT_ACCOUNT_MS : ABSENT_MS)
   absent.set(room, socket)
+  pairing?.addEventListener('abort', end)
   socket.onclose = socket.onerror = end
   socket.onmessage = event => {
-    if (!String(event.data).includes('"ready"')) return
+    if (absent.get(room) !== socket || !String(event.data).includes('"ready"')) return
     end()
+    forgetAttempts(room)
     cameraBack.forEach(listener => listener(token))
   }
 }
 
-export async function openTunnel(service: string, token: string, signal: AbortSignal): Promise<Tunnel> {
+export async function openTunnel(
+  service: string, token: string, signal: AbortSignal, pairing?: AbortSignal,
+): Promise<Tunnel> {
   const keys = await awayKeys(token)
   if (signal.aborted || absent.has(keys.room)) throw new NetworkError()
+  const ticket = publicMode() ? await viewerTicket(service, keys.room, signal, isGuestCode(token)) : null
+  if (signal.aborted) throw new NetworkError()
 
   let pc: RTCPeerConnection | null = null
   const cleanUp: (() => void)[] = []
   try {
-    return await new Promise<Tunnel>((resolve, reject) => {
+    const tunnel = await new Promise<Tunnel>((resolve, reject) => {
       const fail = () => reject(new NetworkError())
       signal.addEventListener('abort', fail)
       cleanUp.push(() => signal.removeEventListener('abort', fail))
@@ -107,18 +117,22 @@ export async function openTunnel(service: string, token: string, signal: AbortSi
         check()
       }
 
-      const socket = introduce(service, keys, {
+      const socket = introduce(service, keys, ticket, {
+        signal,
         createConnection: iceServers => (pc = new RTCPeerConnection({ iceServers })),
         introduced,
         fail,
         absent: () => {
-          waitForCamera(keys.room, token, socket)
+          // Waiting outlives a failed search, but never the pairing that requested it.
+          if (!signal.aborted && !pairing?.aborted) waitForCamera(keys.room, token, socket, pairing)
           fail()
         },
       })
       // The two devices need no introduction any more.
       cleanUp.push(() => absent.get(keys.room) !== socket && socket.close())
     })
+    forgetAttempts(keys.room)
+    return tunnel
   } catch (error) {
     ;(pc as RTCPeerConnection | null)?.close()
     throw error
@@ -128,22 +142,25 @@ export async function openTunnel(service: string, token: string, signal: AbortSi
 }
 
 interface Introduction {
+  signal: AbortSignal
   createConnection: (iceServers: RTCIceServer[]) => RTCPeerConnection
   introduced: (pc: RTCPeerConnection, iceServers: RTCIceServer[]) => void
   fail: () => void
   absent: () => void
 }
 
-function introduce(service: string, keys: AwayKeys, { createConnection, introduced, fail, absent }: Introduction): WebSocket {
+function introduce(service: string, keys: AwayKeys, ticket: string | null, { signal, createConnection, introduced, fail, absent }: Introduction): WebSocket {
   const socket = new WebSocket(`${service.replace(/^http/, 'ws')}/v1/rooms/${keys.room}/viewer`, [
     'perch1',
     `key.${keys.auth}`,
+    ...(ticket ? [`ticket.${ticket}`] : []),
   ])
   let pc: RTCPeerConnection | null = null
   let iceServers: RTCIceServer[] = []
   let offer: string | null = null
 
   const onMessage = async (message: Record<string, unknown>) => {
+    if (signal.aborted) return
     if (message.t === 'away') return absent()
     if (message.t === 'ready') {
       if (!pc) {
@@ -156,14 +173,14 @@ function introduce(service: string, keys: AwayKeys, { createConnection, introduc
         offer = await keys.sealOffer(pc.localDescription!.sdp)
       }
       // A second "ready" is a camera that came back, for example on another network.
-      if (offer) socket.send(JSON.stringify({ t: 'offer', data: offer }))
+      if (offer && !signal.aborted) socket.send(JSON.stringify({ t: 'offer', data: offer }))
     } else if (message.t === 'answer' && pc && offer && !pc.remoteDescription) {
       const sdp = await keys.openAnswer(String(message.data), offer)
-      if (sdp === null) return
+      if (sdp === null || signal.aborted) return
       await pc.setRemoteDescription({ type: 'answer', sdp })
       // Asking again now would make the camera drop the tunnel that is opening.
       offer = null
-      introduced(pc, iceServers)
+      if (!signal.aborted) introduced(pc, iceServers)
     }
   }
 
@@ -213,7 +230,7 @@ function tunnelOver(pc: RTCPeerConnection, iceServers: RTCIceServer[]): Tunnel {
     onLost: null,
     close,
     fetch: async (url, init) => {
-      if (closed) throw new NetworkError()
+      if (closed || !tunnelRequestAllowed(tunnel, init)) throw new NetworkError()
       return httpOver(pc.createDataChannel('http'), url, init, requests)
     },
   }

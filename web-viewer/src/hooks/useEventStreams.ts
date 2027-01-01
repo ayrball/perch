@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { HttpError, RateLimitedError, UnauthorizedError, type PerchEvent } from '../lib/api'
+import { HttpError, RateLimitedError, UnauthorizedError, type PerchClient, type PerchEvent } from '../lib/api'
 import { REFUSED_PAUSE_MS } from '../lib/cameraLink'
 import { backoffDelay } from '../lib/whep'
 import type { LinkedCamera } from './useCameraLinks'
@@ -8,7 +8,7 @@ import type { LinkedCamera } from './useCameraLinks'
 export const STEADY_MS = 30_000
 
 interface Listener {
-  onEvent: (cameraId: string, event: PerchEvent) => void
+  onEvent: (cameraId: string, event: PerchEvent, signal: AbortSignal) => void
   /** The connection is back after a gap, so events may have been missed. */
   onReconnect: (cameraId: string) => void
 }
@@ -26,23 +26,16 @@ const pause = (delayMs: number, signal: AbortSignal) =>
 
 /** Hears of new events at once, over one connection for each reachable camera. */
 export function useEventStreams(links: LinkedCamera[], enabled: boolean, listener: Listener): void {
-  const linksRef = useRef(links)
-  linksRef.current = links
   const listenerRef = useRef(listener)
   listenerRef.current = listener
-  const running = useRef(new Map<string, AbortController>())
-
-  const keyOf = ({ camera, client, whepUrl }: LinkedCamera) => (client ? `${camera.id} ${whepUrl} ${camera.token}` : null)
-  const reachable = enabled ? links.map(keyOf).join() : ''
+  const running = useRef(new Map<PerchClient, AbortController>())
 
   useEffect(() => {
     const current = running.current
-    const wanted = new Map<string, LinkedCamera>()
-    if (reachable) {
-      for (const link of linksRef.current) {
-        const key = keyOf(link)
-        if (key) wanted.set(key, link)
-      }
+    // A new client can have the same address and code without an intervening offline render.
+    const wanted = new Map<PerchClient, LinkedCamera>()
+    if (enabled) {
+      for (const link of links) if (link.client) wanted.set(link.client, link)
     }
     for (const [key, controller] of current) {
       if (wanted.has(key)) continue
@@ -56,19 +49,23 @@ export function useEventStreams(links: LinkedCamera[], enabled: boolean, listene
       void listen(link, controller.signal)
     }
 
-    async function listen({ camera, client }: LinkedCamera, signal: AbortSignal) {
+    async function listen({ camera, client, pairing }: LinkedCamera, signal: AbortSignal) {
       let failures = 0
       let opened = 0
-      while (client && !signal.aborted) {
+      if (!client || !pairing) return
+      while (!signal.aborted && !client.inactive) {
         let since = Infinity
         const onOpen = () => {
+          if (signal.aborted || client.inactive) return
           since = Date.now()
           if (opened++ > 0) listenerRef.current.onReconnect(camera.id)
         }
         try {
-          await client.streamEvents(signal, onOpen, event => listenerRef.current.onEvent(camera.id, event))
+          await client.streamEvents(signal, onOpen, event => {
+            if (!signal.aborted && !client.inactive) listenerRef.current.onEvent(camera.id, event, pairing.signal)
+          })
         } catch (error) {
-          if (signal.aborted) return
+          if (signal.aborted || client.inactive) return
           const refused = error instanceof UnauthorizedError || error instanceof RateLimitedError
           // An older camera app does not have this. The day list still asks by itself.
           if (error instanceof HttpError && error.status === 404) return
@@ -77,7 +74,7 @@ export function useEventStreams(links: LinkedCamera[], enabled: boolean, listene
         }
       }
     }
-  }, [reachable])
+  }, [links, enabled])
 
   useEffect(() => {
     const current = running.current

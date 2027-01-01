@@ -39,6 +39,18 @@ class TooManyViewersException : IOException("Too many people are watching")
 /** The offer was not something this phone can answer. */
 class BadOfferException(message: String) : IOException(message)
 
+/** Updated under the viewer mutex. Overlapping listeners share one session. */
+internal class CallSessions {
+    private var nextId = 0L
+    private val active = MutableStateFlow<Long?>(null)
+    val id = active.asStateFlow()
+
+    fun update(count: Int) {
+        if (count == 0) active.value = null
+        else if (active.value == null) active.value = ++nextId
+    }
+}
+
 /**
  * Serves live video straight from the phone: each viewer sends a WebRTC offer (WHEP) and gets the
  * camera over its own peer connection, so no media server is needed. All viewers share one video
@@ -61,7 +73,7 @@ class WhepServer(
     private val converter = I420Converter()
     private val limiter = FrameRateLimiter(StreamConfig.DEFAULT_FPS)
 
-    private class Viewer(val pc: PeerConnection, val isCall: Boolean) {
+    private class Viewer(val pc: PeerConnection, val isCall: Boolean, val familyToken: String?) {
         @Volatile var connected = false
         /** While the offer is being answered nothing else may dispose the connection. */
         var negotiating = true
@@ -87,9 +99,14 @@ class WhepServer(
     /** Viewers who listen or talk now. */
     val callCount: StateFlow<Int> = _callCount.asStateFlow()
 
+    private val sessions = CallSessions()
+    internal val callSession = sessions.id
+
     private fun count() {
         _viewerCount.value = viewers.values.count { !it.isCall }
-        _callCount.value = viewers.values.count { it.isCall }
+        val calls = viewers.values.count { it.isCall }
+        sessions.update(calls)
+        _callCount.value = calls
     }
 
     fun setFrameRateLimit(fps: Int) = limiter.setFps(fps)
@@ -101,7 +118,7 @@ class WhepServer(
         val buffer = try {
             converter.convert(image, brighten)
         } catch (e: Exception) {
-            Log.w(tag, "Dropping frame: conversion failed", e)
+            Log.w(tag, "Dropping frame: conversion failed (${e.javaClass.simpleName})")
             return
         }
         push(VideoFrame(buffer, 0, now))
@@ -120,7 +137,11 @@ class WhepServer(
      * Answers a viewer's offer. The session ends by [close], or by itself when the viewer is gone.
      * [awayServers] help to reach a viewer on another network; null for one on this network.
      */
-    suspend fun open(offerSdp: String, awayServers: List<PeerConnection.IceServer>? = null): WhepAnswer {
+    suspend fun open(
+        offerSdp: String,
+        awayServers: List<PeerConnection.IceServer>? = null,
+        familyToken: String? = null,
+    ): WhepAnswer {
         val id = UUID.randomUUID().toString()
         val gathering = IceGathering(away = awayServers != null)
         val isCall = "m=audio" in offerSdp && "m=video" !in offerSdp
@@ -131,7 +152,7 @@ class WhepServer(
             val factory = PeerFactory.get(appContext)
             val pc = factory.createPeerConnection(peerConfig(awayServers.orEmpty()), observerFor(id, gathering))
                 ?: throw IOException("Could not create peer connection")
-            Viewer(pc, isCall).also {
+            Viewer(pc, isCall, familyToken).also {
                 viewers[id] = it
                 count()
             }
@@ -195,12 +216,19 @@ class WhepServer(
         mutex.withLock { viewers.keys.toList() }.forEach { close(it) }
     }
 
+    /** Owner sessions have no family token and stay connected. */
+    suspend fun closeRevokedFamily(validTokens: Set<String>) {
+        mutex.withLock {
+            viewers.filterValues { it.familyToken != null && it.familyToken !in validTokens }.keys.toList()
+        }.forEach { close(it) }
+    }
+
     /** Ends live sound only. */
     suspend fun closeCalls() {
         mutex.withLock { viewers.filterValues { it.isCall }.keys.toList() }.forEach { close(it) }
     }
 
-    /** Frees all native memory. Call after the camera stopped handing out frames. */
+    /** Late frames own their buffers. frameLock protects the source and the converter locks its scratch buffer. */
     suspend fun release() {
         mutex.withLock { released = true }
         closeAll()

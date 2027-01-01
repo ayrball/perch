@@ -4,6 +4,7 @@ import com.perch.cam.util.MiniJson
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -17,6 +18,7 @@ class ControlServerTest {
 
     private val token = "test-token"
     private val backend = FakeBackend()
+    @Volatile private var guests = emptyList<FamilyCode>()
     private var now = 1_000L
     private lateinit var server: ControlServer
     private var port = 0
@@ -25,7 +27,7 @@ class ControlServerTest {
     fun setUp() {
         port = ServerSocket(0).use { it.localPort }
         server = ControlServer(
-            ControlApi(backend) { token },
+            ControlApi(backend, guests = { guests }) { token },
             port,
             AuthThrottle(maxFailures = 3, windowMs = 60_000),
             clock = { now },
@@ -59,6 +61,59 @@ class ControlServerTest {
 
     private fun HttpURLConnection.text() =
         (if (responseCode >= 400) errorStream else inputStream).bufferedReader().use { it.readText() }
+
+    private fun alerts(code: String): java.io.BufferedReader {
+        val (status, connection) = request("GET", "/api/events/stream", auth = "Bearer $code")
+        assertEquals(200, status)
+        return connection.inputStream.bufferedReader()
+    }
+
+    @Test
+    fun announceRejectsRevokedViewerBeforeDropViewersRuns() {
+        val revoked = FamilyCode.create("Pat", true)
+        val sibling = FamilyCode.create("Sam", true)
+        guests = listOf(revoked, sibling)
+        alerts(revoked.token).use { removed ->
+            alerts(sibling.token).use { retained ->
+                guests = listOf(sibling)
+                // The IO callback can run before the main thread calls dropViewers().
+                server.announce("first")
+                assertEquals("data: first", retained.readLine())
+                assertNull(removed.readLine())
+            }
+        }
+    }
+
+    @Test
+    fun revocationAndLossOfClipsOnlyEndTheAffectedAlertStreams() {
+        val revoked = FamilyCode.create("Pat", true)
+        val sibling = FamilyCode.create("Sam", true)
+        guests = listOf(revoked, sibling)
+        alerts(token).use { owner ->
+            alerts(sibling.token).use { retained ->
+                alerts(revoked.token).use { removed ->
+                    guests = listOf(sibling)
+                    server.dropViewers()
+                    server.announce("first")
+                    assertNull(removed.readLine())
+                    assertEquals("data: first", retained.readLine())
+                    assertEquals("data: first", owner.readLine())
+                    assertEquals("", retained.readLine())
+                    assertEquals("", owner.readLine())
+                }
+
+                guests = listOf(FamilyCode(sibling.token, sibling.name, false))
+                server.dropViewers()
+                server.announce("second")
+                assertNull(retained.readLine())
+                assertEquals("data: second", owner.readLine())
+                assertEquals(403, request("GET", "/api/events/stream", auth = "Bearer ${sibling.token}").first)
+            }
+            server.stop()
+            assertEquals("", owner.readLine())
+            assertNull(owner.readLine())
+        }
+    }
 
     @Test
     fun servesStatusToAuthorizedClients() {

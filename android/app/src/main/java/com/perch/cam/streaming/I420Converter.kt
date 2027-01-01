@@ -114,16 +114,31 @@ class I420Converter {
             return
         }
         // Semi-planar (NV12/NV21) devices expose interleaved chroma: pick every other byte.
-        for (row in 0 until height) {
-            val srcBase = row * src.rowStride
-            val dstBase = row * dstStride
-            for (col in 0 until width) {
-                dst.put(dstBase + col, src.buffer.get(srcBase + col * src.pixelStride))
-            }
-        }
+        val needed = width * src.pixelStride
+        if (row.size < needed) row = ByteArray(needed)
+        spreadRows(src, dst, dstStride, width, height, row)
     }
 
-    private companion object {
-        val ROTATIONS = setOf(0, 90, 180, 270)
+    internal companion object {
+        private val ROTATIONS = setOf(0, 90, 180, 270)
+
+        /**
+         * Takes every [YuvPlane.pixelStride]th byte of each row, a whole row at a time: reading a
+         * native buffer byte by byte held live video at 8 to 10 pictures a second. [row] is scratch space.
+         */
+        fun spreadRows(src: YuvPlane, dst: ByteBuffer, dstStride: Int, width: Int, height: Int, row: ByteArray) {
+            val from = src.buffer.duplicate()
+            val to = dst.duplicate()
+            val step = src.pixelStride
+            // The last row of a plane can end right after its last value.
+            val rowBytes = (width - 1) * step + 1
+            for (r in 0 until height) {
+                from.position(r * src.rowStride)
+                from.get(row, 0, rowBytes)
+                for (c in 0 until width) row[c] = row[c * step]
+                to.position(r * dstStride)
+                to.put(row, 0, width)
+            }
+        }
     }
 }

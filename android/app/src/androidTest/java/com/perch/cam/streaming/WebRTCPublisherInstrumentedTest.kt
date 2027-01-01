@@ -2,6 +2,7 @@ package com.perch.cam.streaming
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.perch.cam.DiagnosticWindow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -124,15 +125,15 @@ class WebRTCPublisherInstrumentedTest {
     @Test
     fun aServerErrorIsReportedAndRetriedWithBackoffUntilStopped() {
         server.status = 500
-        publisher.start(StreamConfig(whipUrl = url))
+        val logs = DiagnosticWindow()
+        server.answerBody = "private response body: token=example"
+        publisher.start(StreamConfig(whipUrl = "$url?key=private-url"))
 
         await(20_000, "first attempt") { server.posts().size >= 1 }
         await(5_000, "RECONNECTING status") { publisher.status.value.state == StreamState.RECONNECTING }
-        assertTrue(
-            "detail should mention the HTTP status: ${publisher.status.value.detail}",
-            publisher.status.value.detail?.contains("500") == true
-        )
+        assertEquals("HTTP 500. Check the WHIP server.", publisher.status.value.detail)
         await(10_000, "automatic retry") { server.posts().size >= 2 }
+        logs.assertPrivate("Stream session ended", "private-url", "private response body", "token=example")
 
         publisher.stop()
         assertEquals(StreamState.IDLE, publisher.status.value.state)

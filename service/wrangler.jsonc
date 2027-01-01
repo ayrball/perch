@@ -6,10 +6,21 @@
   "observability": { "enabled": false },
   // The web viewer, copied here by `npm run pages`.
   "assets": { "directory": "public" },
-  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOMS", "class_name": "Room" },
+      { "name": "ACCOUNTS", "class_name": "Account" },
+      { "name": "PUSH", "class_name": "PushRegistry" },
+      { "name": "PUSH_TARGETS", "class_name": "PushTarget" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Room"] },
+    { "tag": "v2", "new_sqlite_classes": ["Account"] },
+    { "tag": "v3", "new_sqlite_classes": ["PushRegistry", "PushTarget"] }
+  ],
   "ratelimits": [{ "name": "CONNECTS", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } }],
   // "off" stops handing out relay access (the only part that costs money per use).
   // The secrets TURN_KEY_ID and TURN_KEY_API_TOKEN are set with `wrangler secret put`.
-  "vars": { "RELAY": "on" }
+  "vars": { "RELAY": "on", "FCM_ENABLED": "off" }
 }

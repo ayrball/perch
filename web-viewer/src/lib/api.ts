@@ -1,5 +1,8 @@
 import { cleanService } from './cameras'
+import { parseRecordings, RECORDING_LIMIT, type RecordingPage } from './recordings'
 import type { Tunnel } from './tunnel'
+
+export type { RecordingEntry, RecordingPage } from './recordings'
 
 export type CameraFacing = 'back' | 'front'
 export type VideoQuality = '720p' | '1080p' | '1440p' | '4K'
@@ -56,6 +59,7 @@ export interface StorageInfo {
 }
 
 export interface BackupInfo {
+  issue?: 'full' | 'failed'
   state: BackupState
   account: string | null
   autoUpload: boolean
@@ -66,7 +70,10 @@ export interface BackupInfo {
   quotaTotalBytes: number | null
 }
 
+export const isGuestCode = (token: string) => /^g[a-f0-9]{16}\.[A-Za-z0-9]{32}$/.test(token)
+
 export interface Status {
+  access?: 'live' | 'clips'
   deviceName: string
   cameraId: string
   cameraName: string
@@ -79,6 +86,9 @@ export interface Status {
   timestamp: number
   recording: boolean
   recordingSeconds: number
+  /** Automatic restart attempts since the camera service started. */
+  autoRestarts?: number
+  lastAutoRestart?: 'camera_closed' | 'frames_stalled' | 'recording_stalled' | null
   segmentMinutes: number
   motion: boolean
   people: number
@@ -90,6 +100,8 @@ export interface Status {
   videoQuality: VideoQuality
   supportedQualities: VideoQuality[]
   paused: boolean
+  cameraUnavailable?: boolean
+  recordingGap?: boolean
   /** It is dark and the camera works with its night settings. */
   night: boolean
   zoom: number
@@ -176,6 +188,8 @@ export interface CameraChange {
 export interface ClientConfig {
   controlUrl: string
   token: string
+  /** A local address is trusted only until the browser reports a network change. */
+  networkSignal?: AbortSignal
   /** Replaces the browser's own fetch when the camera is on another network. */
   fetch?: typeof fetch | Tunnel['fetch']
 }
@@ -188,6 +202,7 @@ export interface RequestOptions {
 export const REQUEST_TIMEOUT_MS = 5000
 /** Clips can take minutes, so only a download that stopped moving is given up. */
 export const DOWNLOAD_STALL_MS = 20_000
+export const MAX_CLIP_BYTES = 300 * 1024 * 1024
 /** The camera sends a sign of life about every 50 seconds. */
 export const STREAM_SILENCE_MS = 120_000
 export const EVENT_PAGE_SIZE = 500
@@ -293,6 +308,7 @@ function normalizeBackup(value: unknown): BackupInfo | null {
     intervalMinutes: numberOr(value.intervalMinutes, 0),
     pending: numberOr(value.pending, 0),
     uploaded: numberOr(value.uploaded, 0),
+    ...(value.issue === 'full' || value.issue === 'failed' ? { issue: value.issue } : {}),
     quotaUsedBytes: numberOrNull(value.quotaUsedBytes),
     quotaTotalBytes: numberOrNull(value.quotaTotalBytes),
   }
@@ -302,7 +318,11 @@ function normalizeBackup(value: unknown): BackupInfo | null {
 export function normalizeStatus(raw: unknown): Status {
   if (!isRecord(raw)) throw new TypeError('Status is not an object.')
   const objects = normalizeObjects(raw.objects)
+  const { autoRestarts, lastAutoRestart } = raw
+  const ownerWaiting = raw.access !== 'live' && raw.access !== 'clips' &&
+    raw.paused !== true && raw.recording !== true
   return {
+    ...(raw.access === 'live' || raw.access === 'clips' ? { access: raw.access } : {}),
     deviceName: stringOr(raw.deviceName, 'Phone'),
     cameraId: stringOr(raw.cameraId, ''),
     cameraName: stringOr(raw.cameraName, ''),
@@ -313,7 +333,16 @@ export function normalizeStatus(raw: unknown): Status {
     viewers: numberOr(raw.viewers, 0),
     timestamp: numberOr(raw.timestamp, 0),
     recording: raw.recording === true,
+    cameraUnavailable: ownerWaiting && raw.cameraUnavailable === true,
+    recordingGap: ownerWaiting && raw.recordingGap === true && raw.cameraUnavailable !== true,
     recordingSeconds: numberOr(raw.recordingSeconds, 0),
+    ...(typeof autoRestarts === 'number' && Number.isSafeInteger(autoRestarts) && autoRestarts >= 0
+      ? { autoRestarts }
+      : {}),
+    ...(lastAutoRestart === undefined ? {} : {
+      lastAutoRestart: lastAutoRestart === 'camera_closed' || lastAutoRestart === 'frames_stalled'
+        || lastAutoRestart === 'recording_stalled' ? lastAutoRestart : null,
+    }),
     segmentMinutes: numberOr(raw.segmentMinutes, 0),
     motion: raw.motion === true,
     people: numberOr(raw.people, objects.filter(({ kind }) => kind === 'person').length),
@@ -367,6 +396,13 @@ function normalizeEvent(item: unknown): PerchEvent | null {
     clipBackedUp: item.clipBackedUp === true,
     driveFileId: typeof item.driveFileId === 'string' && item.driveFileId ? item.driveFileId : null,
   }
+}
+
+/** Older cameras include owner backup details in family event lists. */
+function familyEvent(event: PerchEvent): PerchEvent {
+  const local = { ...event, driveFileId: null, clipBackedUp: false }
+  if (event.clipState === 'ready' || event.clipState === 'recording') return local
+  return { ...local, clipState: 'none', clipId: null, clipStart: null, clipSeconds: null, clipBytes: null }
 }
 
 /** Validates the events payload, dropping entries that cannot be shown. */
@@ -462,24 +498,73 @@ const readProof = (raw: unknown): Proof | null =>
 
 const timedOut = () => new NetworkError('The camera did not answer in time.')
 
+/** Keep all cancellations active through the response body, even without AbortSignal.any. */
+export function requestAbort(...signals: (AbortSignal | undefined)[]) {
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  if (signals.some(signal => signal?.aborted)) cancel()
+  else for (const signal of signals) signal?.addEventListener('abort', cancel)
+  const detach = () => {
+    for (const signal of signals) signal?.removeEventListener('abort', cancel)
+  }
+  return { signal: controller.signal, cancel, detach }
+}
+
 /** Talks to one camera phone at one address. */
 export class PerchClient {
+  readonly networkSignal?: AbortSignal
   private readonly baseUrl: string
   private readonly token: string
   private readonly fetch: ClientConfig['fetch']
 
-  constructor(config: ClientConfig) {
+  constructor(config: ClientConfig, private readonly lifetime = new AbortController()) {
+    this.networkSignal = config.networkSignal
     this.fetch = config.fetch
     this.baseUrl = config.controlUrl.replace(/\/+$/, '')
     this.token = config.token
   }
 
+  /** A retired client cannot be reused, even if its address and code come back. */
+  get signal(): AbortSignal {
+    return this.lifetime.signal
+  }
+
+  get inactive(): boolean {
+    return this.signal.aborted || !!this.networkSignal?.aborted
+  }
+
+  retire(): void {
+    this.lifetime.abort()
+  }
+
+  private readonly readStatus = (raw: unknown): Status => {
+    const status = normalizeStatus(raw)
+    if (!isGuestCode(this.token)) return status
+    // Legacy phones may omit access and include the owner's backup details.
+    return { ...status, access: status.access ?? 'live', backup: null, cameraUnavailable: false, recordingGap: false }
+  }
+
   getStatus(options?: RequestOptions): Promise<Status> {
-    return this.request('GET', '/api/status', normalizeStatus, undefined, options)
+    return this.request('GET', '/api/status', this.readStatus, undefined, options)
+  }
+
+  async getRecordings(before: number | null, signal?: AbortSignal): Promise<RecordingPage> {
+    if (isGuestCode(this.token)) throw new HttpError(403, 'Only the owner can view recordings.')
+    if (before !== null && (!Number.isSafeInteger(before) || before <= 0)) {
+      throw new RangeError('Invalid recording cursor.')
+    }
+    signal?.throwIfAborted()
+    const path = `/api/recordings?limit=${RECORDING_LIMIT}` + (before === null ? '' : `&before=${before}`)
+    try {
+      return await this.request('GET', path, raw => parseRecordings(raw, before), undefined, { signal })
+    } finally {
+      signal?.throwIfAborted()
+    }
   }
 
   /** Everything in the time range (`to` is exclusive), newest first, however many there are. */
   async getEvents(from: number, to: number, signal?: AbortSignal): Promise<PerchEvent[]> {
+    const guest = isGuestCode(this.token)
     const all = new Map<number, PerchEvent>()
     let end = to
     for (let page = 0; page < MAX_EVENT_PAGES; page++) {
@@ -491,7 +576,7 @@ export class PerchClient {
         undefined,
         { signal },
       )
-      events.forEach(event => all.set(event.id, event))
+      events.forEach(event => all.set(event.id, guest ? familyEvent(event) : event))
       if (rows < EVENT_PAGE_SIZE || events.length === 0) break
       const oldest = events.reduce((min, event) => Math.min(min, event.timestamp), Infinity)
       // The same millisecond can hold more than one event, so the next page includes it again.
@@ -503,8 +588,11 @@ export class PerchClient {
 
   /** What the device at this address makes of `challenge`. The access code is not sent. */
   async getProof(challenge: string, { signal, timeoutMs }: RequestOptions = {}): Promise<Proof | null> {
-    const open = new PerchClient({ controlUrl: this.baseUrl, token: '', fetch: this.fetch })
-    return open.request('GET', `/api/hello?challenge=${challenge}`, readProof, undefined, { signal, timeoutMs })
+    const open = new PerchClient({
+      controlUrl: this.baseUrl, token: '', fetch: this.fetch, networkSignal: this.networkSignal,
+    }, this.lifetime)
+    const guest = isGuestCode(this.token) ? '&guest=' + this.token.split('.')[0] : ''
+    return open.request('GET', `/api/hello?challenge=${challenge}${guest}`, readProof, undefined, { signal, timeoutMs })
   }
 
   /** The current version of one event, or null when the camera no longer has it. */
@@ -522,31 +610,31 @@ export class PerchClient {
   }
 
   setFlashlight(on: boolean): Promise<Status> {
-    return this.request('POST', '/api/flashlight', normalizeStatus, { on })
+    return this.request('POST', '/api/flashlight', this.readStatus, { on })
   }
 
   startSiren(seconds: number): Promise<Status> {
-    return this.request('POST', '/api/siren', normalizeStatus, { seconds })
+    return this.request('POST', '/api/siren', this.readStatus, { seconds })
   }
 
   stopSiren(): Promise<Status> {
-    return this.request('POST', '/api/siren/stop', normalizeStatus)
+    return this.request('POST', '/api/siren/stop', this.readStatus)
   }
 
   flipCamera(): Promise<Status> {
-    return this.request('POST', '/api/camera/flip', normalizeStatus)
+    return this.request('POST', '/api/camera/flip', this.readStatus)
   }
 
   adjustCamera(change: CameraChange): Promise<Status> {
-    return this.request('POST', '/api/camera', normalizeStatus, change)
+    return this.request('POST', '/api/camera', this.readStatus, change)
   }
 
   restartCamera(): Promise<Status> {
-    return this.request('POST', '/api/camera/restart', normalizeStatus)
+    return this.request('POST', '/api/camera/restart', this.readStatus)
   }
 
   setRecording(on: boolean): Promise<Status> {
-    return this.request('POST', '/api/recording', normalizeStatus, { on })
+    return this.request('POST', '/api/recording', this.readStatus, { on })
   }
 
   getMessages(): Promise<StoredMessage[]> {
@@ -596,14 +684,12 @@ export class PerchClient {
    * never ends it by itself. The events come without their clip.
    */
   async streamEvents(signal: AbortSignal, onOpen: () => void, onEvent: (event: PerchEvent) => void): Promise<never> {
-    const controller = new AbortController()
-    const cancel = () => controller.abort()
+    const { signal: active, cancel, detach } = requestAbort(signal, this.networkSignal, this.signal)
     let timer = setTimeout(cancel, REQUEST_TIMEOUT_MS)
-    if (signal.aborted) cancel()
-    signal.addEventListener('abort', cancel)
     try {
-      const response = await this.send('/api/events/stream', { method: 'GET', signal: controller.signal })
+      const response = await this.send('/api/events/stream', { method: 'GET', signal: active })
       await failOnError(response)
+      if (active.aborted) throw new NetworkError()
       onOpen()
       const read = eventReader()
       const decoder = new TextDecoder()
@@ -612,20 +698,25 @@ export class PerchClient {
         clearTimeout(timer)
         timer = setTimeout(cancel, STREAM_SILENCE_MS)
         const { done, value } = await reader.read()
-        if (done || signal.aborted) break
-        read(decoder.decode(value, { stream: true })).forEach(onEvent)
+        if (done || active.aborted) break
+        for (const event of read(decoder.decode(value, { stream: true }))) {
+          if (active.aborted) throw new NetworkError()
+          onEvent(event)
+        }
       }
       throw new NetworkError()
     } catch (error) {
       throw error instanceof PerchApiError ? error : new NetworkError()
     } finally {
       clearTimeout(timer)
-      signal.removeEventListener('abort', cancel)
+      detach()
       cancel()
     }
   }
 
   private send(path: string, init: RequestInit): Promise<Response> {
+    // Old callbacks can still run before React replaces the controls.
+    if (this.inactive || init.signal?.aborted) throw new NetworkError()
     const send: Tunnel['fetch'] = this.fetch ?? fetch
     return send(`${this.baseUrl}${path}`, {
       ...init,
@@ -643,11 +734,8 @@ export class PerchClient {
     body?: unknown,
     { signal, timeoutMs = REQUEST_TIMEOUT_MS }: RequestOptions = {},
   ): Promise<T> {
-    const controller = new AbortController()
-    const cancel = () => controller.abort()
+    const { signal: active, cancel, detach } = requestAbort(signal, this.networkSignal, this.signal)
     const timer = setTimeout(cancel, timeoutMs)
-    if (signal?.aborted) cancel()
-    signal?.addEventListener('abort', cancel)
 
     try {
       let response: Response
@@ -656,22 +744,24 @@ export class PerchClient {
           method,
           headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
           body: body === undefined ? undefined : JSON.stringify(body),
-          signal: controller.signal,
+          signal: active,
         })
       } catch {
-        throw controller.signal.aborted ? timedOut() : new NetworkError()
+        throw active.aborted ? timedOut() : new NetworkError()
       }
       await failOnError(response)
       try {
-        return parse(await response.json())
+        const raw = await response.json()
+        if (active.aborted) throw timedOut()
+        return parse(raw)
       } catch {
-        throw controller.signal.aborted
+        throw active.aborted
           ? timedOut()
           : new HttpError(response.status, 'The camera sent an answer that can\'t be read.')
       }
     } finally {
       clearTimeout(timer)
-      signal?.removeEventListener('abort', cancel)
+      detach()
     }
   }
 
@@ -681,27 +771,32 @@ export class PerchClient {
     signal: AbortSignal,
     onProgress?: (received: number, total: number | null) => void,
   ): Promise<Blob> {
-    const controller = new AbortController()
-    const cancel = () => controller.abort()
+    const { signal: active, cancel, detach } = requestAbort(signal, this.networkSignal, this.signal)
     let timer = setTimeout(cancel, DOWNLOAD_STALL_MS)
     const moving = () => {
       clearTimeout(timer)
       timer = setTimeout(cancel, DOWNLOAD_STALL_MS)
     }
-    if (signal.aborted) cancel()
-    signal.addEventListener('abort', cancel)
-
     try {
-      const response = await this.send(path, { method: 'GET', signal: controller.signal })
+      const response = await this.send(path, { method: 'GET', signal: active })
       await failOnError(response)
       const length = Number(response.headers.get('Content-Length'))
       const total = length > 0 ? length : null
+      const limit = type === 'video/mp4' ? MAX_CLIP_BYTES : Infinity
+      const reader = response.body?.getReader()
+      const tooLarge = (): never => {
+        cancel()
+        void reader?.cancel().catch(() => {})
+        throw new NetworkError('The recording is too large to download.')
+      }
+      if (length > limit) tooLarge()
       const chunks: Uint8Array<ArrayBuffer>[] = []
       let received = 0
-      const reader = response.body?.getReader()
       while (reader) {
         const { done, value } = await reader.read()
+        if (active.aborted) throw timedOut()
         if (done) break
+        if (received + value.byteLength > limit) tooLarge()
         moving()
         chunks.push(value)
         received += value.byteLength
@@ -712,12 +807,12 @@ export class PerchClient {
       }
       return new Blob(chunks, { type })
     } catch (error) {
-      if (error instanceof PerchApiError) throw error
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
-      throw controller.signal.aborted ? timedOut() : new NetworkError()
+      if (error instanceof PerchApiError) throw error
+      throw active.aborted ? timedOut() : new NetworkError()
     } finally {
       clearTimeout(timer)
-      signal.removeEventListener('abort', cancel)
+      detach()
     }
   }
 }

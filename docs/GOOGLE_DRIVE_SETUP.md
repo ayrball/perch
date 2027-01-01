@@ -38,12 +38,15 @@ On the camera phone: **Settings → Connect Google Drive**
 3. Perch makes a real Drive call to confirm it works. Only then does it show your account and real storage usage. If anything fails you get the reason right on the screen and nothing is marked as connected.
 
 Backups then run automatically: right after each clip is saved, and every 15/30/60 minutes as a safety net. **Only on Wi-Fi** (default) holds uploads until you're on an unmetered network.
+Android decides which connections count as unmetered. Perch checks again when queued work starts and between upload parts.
+If you change networks, a part already in transit can still finish. A later backup can restart an interrupted file.
 
 ## 6. What happens to the files
 
 - Each saved clip is uploaded to **Perch Recordings** in your Drive with the camera's name and the time.
 - **Drive clean-up**: Perch deletes its own clips after 14 days, and the oldest ones when they take more than 10 GB in total. Change both in Settings, or choose *Never* and *No limit*. The limits count the clips of **all cameras** on the same Google account, and the strictest camera wins. Deleted clips do **not** go to Drive's trash, because files there still use space. Perch cannot see or delete any other file. Clips uploaded by versions from before this feature are never deleted, and those installs start with both limits off.
-- If Drive itself is full, Perch deletes its oldest clips to make room for the new one, but only when at least one limit is on.
+- If Drive is full, Perch only considers files already due for removal under your limits. Perch protects shared and starred files and files less than one hour old. If eligible files cannot free enough space, uploads pause.
+- Version 2 verifies uploads and remembers incomplete attempts. It also offers [optional backup encryption](BACKUP_PROTECTION.md). Save and test the recovery code before relying on encrypted backups.
 - **Space on the phone is capped** (Settings → Space for clips, default 8 GB). The oldest clips that are already in Drive go first, then the oldest others. Viewers open a clip that is only in Drive through a link.
 
 ## Troubleshooting

@@ -73,8 +73,8 @@ class TalkConnection(private val context: Context, private val client: CameraCli
 
     /** Stays connected until cancelled. Throws when it cannot connect, or the connection ends. */
     suspend fun run(onConnected: (hears: Boolean) -> Unit): Nothing {
-        // Decided once: the offer has to match the way it is sent.
-        val away = client.awayServers()
+        val route = client.prepareLive()
+        val away = route.awayServers
         val gathering = IceGathering(away != null)
         val connected = CompletableDeferred<Unit>()
         val ended = CompletableDeferred<String>()
@@ -94,7 +94,7 @@ class TalkConnection(private val context: Context, private val client: CameraCli
                 }
             }
         ) ?: throw IOException("Could not create peer connection")
-        var path: String? = null
+        var session: CameraClient.LiveSession? = null
         try {
             val transceiver = pc.addTransceiver(
                 MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
@@ -102,8 +102,8 @@ class TalkConnection(private val context: Context, private val client: CameraCli
             )
             pc.setLocalDescriptionSuspend(pc.createOfferSuspend())
             gathering.await()
-            val (answer, location) = client.openLive(pc.localDescription?.description ?: throw IOException("No local SDP"), away != null)
-            path = location
+            val (answer, opened) = route.openLive(pc.localDescription?.description ?: throw IOException("No local SDP"))
+            session = opened
             pc.setRemoteDescriptionSuspend(SessionDescription(SessionDescription.Type.ANSWER, answer))
             synchronized(lock) {
                 sender = transceiver.sender
@@ -122,7 +122,7 @@ class TalkConnection(private val context: Context, private val client: CameraCli
                     closeMicrophone()
                 }
                 runCatching { pc.dispose() }
-                path?.let { p -> runCatching { withTimeout(2_000) { client.closeLive(p) } } }
+                session?.let { runCatching { withTimeout(2_000) { client.closeLive(it) } } }
                 Log.d("Perch:Talk", "Live sound ended")
             }
         }

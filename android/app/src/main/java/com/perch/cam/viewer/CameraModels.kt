@@ -4,6 +4,13 @@ import com.perch.cam.away.ServiceAddress
 import com.perch.cam.detection.Box
 import com.perch.cam.detection.ObjectKind
 
+/** A family pairing needs explicit clip access, even with an old owner response. */
+internal fun viewerAccess(reported: String?, family: Boolean): String? = when {
+    !family -> reported
+    reported == "clips" -> "clips"
+    else -> "live"
+}
+
 /** The parts of `GET /api/status` that the viewer shows. */
 data class CameraStatus(
     val cameraId: String,
@@ -32,14 +39,32 @@ data class CameraStatus(
     val hasLight: Boolean = false,
     val canHear: Boolean = false,
     val speaking: Boolean = false,
-    val service: String? = null
+    val access: String = "owner",
+    val charging: Boolean = false,
+    val freeBytes: Long? = null,
+    val throttled: Boolean = false,
+    val backupState: String = "",
+    val backupQueue: Int = 0,
+    val lastClip: Long? = null,
+    val service: String? = null,
+    val autoRestarts: Int = 0,
+    val lastAutoRestart: String? = null,
+    val cameraUnavailable: Boolean = false,
+    val recordingGap: Boolean = false
 ) {
+    val hasLivePerson: Boolean get() = !cameraUnavailable && people > 0
+    val liveObjects get() = if (cameraUnavailable) emptyList() else objects
+
     companion object {
-        fun from(m: Map<String, Any?>): CameraStatus? {
+        fun from(m: Map<String, Any?>, family: Boolean = false): CameraStatus? {
+            val backup = if (family) null else m["backup"] as? Map<*, *>
             val battery = m["battery"] as? Map<*, *>
             val storage = m["storage"] as? Map<*, *>
             val limits = m["limits"] as? Map<*, *>
             fun limit(key: String, default: Float) = (limits?.get(key) as? Number)?.toFloat() ?: default
+            // The camera omits access for an authenticated owner. A malformed field is not that response.
+            val access = viewerAccess(m["access"] as? String, family)
+                ?: if ("access" in m) "unknown" else "owner"
             return CameraStatus(
                 cameraId = m["cameraId"] as? String ?: return null,
                 name = (m["cameraName"] as? String).orEmpty(),
@@ -67,6 +92,19 @@ data class CameraStatus(
                 hasLight = limits?.get("light") == true,
                 canHear = m["canHear"] == true,
                 speaking = m["speaking"] == true,
+                access = access,
+                recordingGap = access == "owner" && m["recordingGap"] == true &&
+                    m["paused"] != true && m["recording"] != true && m["cameraUnavailable"] != true,
+                cameraUnavailable = access == "owner" && m["cameraUnavailable"] == true &&
+                    m["paused"] != true && m["recording"] != true,
+                charging = battery?.get("charging") == true,
+                freeBytes = (storage?.get("freeBytes") as? Number)?.toLong(),
+                throttled = m["throttled"] == true,
+                backupState = backup?.get("issue") as? String ?: if (backup?.get("state") == "connected" && backup["autoUpload"] == false) "off" else (backup?.get("state") as? String).orEmpty(),
+                backupQueue = (backup?.get("pending") as? Number)?.toInt() ?: 0,
+                lastClip = (m["lastClipAt"] as? Number)?.toLong(),
+                autoRestarts = (m["autoRestarts"] as? Number)?.toInt() ?: 0,
+                lastAutoRestart = m["lastAutoRestart"] as? String,
                 service = ServiceAddress.clean(m["service"] as? String)
             )
         }
@@ -109,6 +147,18 @@ data class CameraEvent(
     val isGreeting: Boolean = false
 ) {
     val key: String get() = "$cameraId/$id"
+
+    /** Apply again at display time because a paired camera can change codes. */
+    internal fun forViewer(family: Boolean): CameraEvent {
+        if (!family) return this
+        return when (clipState) {
+            ClipState.READY, ClipState.RECORDING -> copy(clipBackedUp = false, driveFileId = null)
+            ClipState.DRIVE_ONLY, ClipState.DELETED, ClipState.NONE -> copy(
+                clipState = ClipState.NONE, clipId = null, clipStart = 0L,
+                clipBackedUp = false, driveFileId = null
+            )
+        }
+    }
 
     companion object {
         private val DRIVE_ID = Regex("[A-Za-z0-9_-]{1,200}")

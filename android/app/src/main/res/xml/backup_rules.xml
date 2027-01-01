@@ -3,5 +3,7 @@
 <full-backup-content>
     <exclude domain="sharedpref" path="perch_settings.xml"/>
     <exclude domain="sharedpref" path="perch_backup_status.xml"/>
+    <exclude domain="sharedpref" path="perch_cameras.xml"/>
+    <exclude domain="sharedpref" path="perch_auth0.xml"/>
     <exclude domain="database" path="perch_security.db"/>
 </full-backup-content>

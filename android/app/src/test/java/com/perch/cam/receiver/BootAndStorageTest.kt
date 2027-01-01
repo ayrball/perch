@@ -103,15 +103,41 @@ class StorageBudgetTest {
     }
 
     @Test
-    fun longHighQualitySegmentsNeedMuchMoreThanTheOldFlatMargin() {
-        val required = StorageBudget.requiredFreeBytes(VideoQuality.UHD, 30) // ~4.5 GB of video
-        assertTrue("required ${required / gb} GB", required > 5 * gb)
-        assertTrue(required > VideoQuality.UHD.bytesPerSegment(30))
+    fun longQhdFilesReserveTheirFullSizePlusEncoderAndSystemHeadroom() {
+        val video = 2_475_000_000L
+        assertEquals(video, VideoQuality.QHD.bytesPerSegment(30))
+        val required = StorageBudget.requiredFreeBytes(VideoQuality.QHD, 30)
+        assertEquals(video + video / 4 + gb / 2, required)
+        assertTrue(required > 3 * gb)
+    }
+
+    @Test
+    fun fourKReservesOnlyTheOneMinuteFileEvenAtTheLongestSetting() {
+        for (minutes in listOf(1, 2, 10, 30)) {
+            assertEquals(60L, VideoQuality.UHD.maxSegmentSeconds(minutes))
+            assertEquals(150_000_000L, VideoQuality.UHD.bytesPerSegment(minutes))
+            assertEquals(gb, StorageBudget.requiredFreeBytes(VideoQuality.UHD, minutes))
+        }
+    }
+
+    @Test
+    fun fallbackKeepsTheShorterRolloverAndUsesTheBoundEncoderRate() {
+        for (requested in VideoQuality.entries) {
+            for (bound in VideoQuality.entries) {
+                for (minutes in listOf(1, 2, 5, 10, 15, 30)) {
+                    val plan = StorageBudget.segmentPlan(requested, bound, minutes)
+                    val seconds = if (requested == VideoQuality.UHD || bound == VideoQuality.UHD) 60L else minutes * 60L
+                    val video = bound.bitrateBps * seconds / 8
+                    assertEquals(seconds, plan.durationSeconds)
+                    assertEquals(maxOf(gb, video + video / 4 + gb / 2), plan.requiredFreeBytes)
+                }
+            }
+        }
     }
 
     @Test
     fun growsWithQualityAndLength() {
         assertTrue(StorageBudget.requiredFreeBytes(VideoQuality.FHD, 30) > StorageBudget.requiredFreeBytes(VideoQuality.FHD, 5))
-        assertTrue(StorageBudget.requiredFreeBytes(VideoQuality.UHD, 10) > StorageBudget.requiredFreeBytes(VideoQuality.FHD, 10))
+        assertTrue(StorageBudget.requiredFreeBytes(VideoQuality.QHD, 10) > StorageBudget.requiredFreeBytes(VideoQuality.FHD, 10))
     }
 }

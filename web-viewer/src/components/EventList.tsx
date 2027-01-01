@@ -7,17 +7,18 @@ import { formatClock, formatTime } from '../lib/format'
 import { Icon } from './Icon'
 
 interface EventListProps {
+  guest: (id: string) => boolean
   events: DayEvent[]
   clientFor: (cameraId: string) => PerchClient | null
   onOpen: (key: string) => void
 }
 
-export function EventList({ events, clientFor, onOpen }: EventListProps) {
+export function EventList({ guest, events, clientFor, onOpen }: EventListProps) {
   return (
     <ul className="events">
       {events.map(event => {
         if (isQuiet(event)) return <QuietRow key={event.key} event={event} />
-        const Row = event.type === 'MESSAGE' ? MessageRow : EventRow
+        const Row = event.type === 'MESSAGE' && !guest(event.cameraId) ? MessageRow : EventRow
         return <Row key={event.key} event={event} client={clientFor(event.cameraId)} onOpen={onOpen} />
       })}
     </ul>

@@ -18,6 +18,7 @@ class RetentionPlannerTest {
         fileSizeBytes = sizeMb * mb,
         createdAtTimestamp = id, // id doubles as age: lower id = older
         uploadStatus = status,
+        driveFileId = if (status == UploadStatus.UPLOADED) "drive_$id" else null,
         localAvailable = local
     )
 
@@ -25,6 +26,17 @@ class RetentionPlannerTest {
         RetentionPolicy(limitMb * mb, minFreeMb * mb, deleteAfterUpload)
 
     private fun ids(items: List<RecordingItem>) = items.map { it.id }
+
+    @Test
+    fun largeHistoryCountsEachUploadedFileOnceAcrossBothLimits() {
+        val items = (1L..10_000L).map {
+            rec(it, 1, if (it % 2L == 0L) UploadStatus.UPLOADED else UploadStatus.PENDING)
+        }
+        val plan = RetentionPlanner.plan(items, 0L, policy(4_500, deleteAfterUpload = true, minFreeMb = 6_000))
+        assertEquals(6_000, plan.size)
+        assertEquals((2L..10_000L step 2).toList(), ids(plan.take(5_000)))
+        assertEquals((1L..1_999L step 2).toList(), ids(plan.drop(5_000)))
+    }
 
     @Test
     fun underLimitDeletesNothing() {
@@ -42,6 +54,35 @@ class RetentionPlannerTest {
         )
         val plan = RetentionPlanner.plan(items, 10_000 * mb, policy(10_000, deleteAfterUpload = true))
         assertEquals(listOf(1L, 3L), ids(plan))
+    }
+
+    @Test
+    fun deleteAfterUploadRequiresUploadedStatusAndValidDriveId() {
+        val uploaded = rec(1, 10, UploadStatus.UPLOADED)
+        val items = listOf(
+            uploaded.copy(driveFileId = null),
+            uploaded.copy(id = 2, driveFileId = ""),
+            uploaded.copy(id = 3, driveFileId = "bad/id"),
+            uploaded.copy(id = 4, driveFileId = "a".repeat(201)),
+            uploaded.copy(id = 5, uploadStatus = UploadStatus.FAILED),
+            uploaded.copy(id = 6, driveFileId = "-"),
+            uploaded.copy(id = 7, driveFileId = "A_09".repeat(50))
+        )
+        assertEquals(listOf(6L, 7L), ids(RetentionPlanner.plan(items, 0, policy(100, deleteAfterUpload = true))))
+    }
+
+    @Test
+    fun missingAndMalformedDriveIdsShareUnbackedAgeOrderUnderBothLimits() {
+        val items = listOf(
+            rec(1, 100, UploadStatus.PENDING),
+            rec(2, 100, UploadStatus.UPLOADED).copy(driveFileId = null),
+            rec(3, 100, UploadStatus.UPLOADED).copy(driveFileId = " invalid "),
+            rec(4, 100, UploadStatus.FAILED),
+            rec(5, 100, UploadStatus.UPLOADED)
+        )
+        val expected = listOf(5L, 1L, 2L, 3L)
+        assertEquals(expected, ids(RetentionPlanner.plan(items, 0, policy(100))))
+        assertEquals(expected, ids(RetentionPlanner.plan(items, 0, policy(500, minFreeMb = 400))))
     }
 
     @Test
@@ -67,6 +108,19 @@ class RetentionPlannerTest {
         // 400 MB used, limit 150 -> 250 MB must go: uploaded(2), then oldest pending/failed (1, 3).
         val plan = RetentionPlanner.plan(items, 10_000 * mb, policy(150))
         assertEquals(listOf(2L, 1L, 3L), ids(plan))
+    }
+
+    @Test
+    fun privateLocalSharesLastResortOrderWithFailedClips() {
+        val items = listOf(
+            rec(1, 100, UploadStatus.FAILED),
+            rec(2, 100, UploadStatus.PRIVATE_LOCAL),
+            rec(3, 100, UploadStatus.FAILED),
+            rec(4, 100, UploadStatus.UPLOADED)
+        )
+        assertEquals(listOf(4L), ids(RetentionPlanner.plan(items, 0, policy(400, deleteAfterUpload = true))))
+        assertEquals(listOf(4L, 1L, 2L), ids(RetentionPlanner.plan(items, 0, policy(100))))
+        assertEquals(listOf(4L, 1L, 2L), ids(RetentionPlanner.plan(items, 0, policy(400, minFreeMb = 300))))
     }
 
     @Test

@@ -110,7 +110,9 @@ class AwayClientTest {
     fun staysDirectAtHome() = runBlocking {
         val route = Route()
         val c = client(route, listOf("127.0.0.1"))
-        assertEquals("Porch", c.status().name)
+        val online = c.linkStatus()
+        assertEquals("Porch", online.status.name)
+        assertFalse(online.remote)
         assertNull(c.awayServers())
         assertEquals(0, route.connects)
     }
@@ -121,7 +123,9 @@ class AwayClientTest {
         val nobody = ServerSocket(0).use { it.localPort }
         for (hosts in listOf(listOf("127.0.0.1"), emptyList())) {
             val c = client(route, hosts, at = nobody)
-            assertEquals("Porch", c.status().name)
+            val online = c.linkStatus()
+            assertEquals("Porch", online.status.name)
+            assertTrue(online.remote)
             assertNotNull(c.awayServers())
             assertTrue(c.url("/x")!!.endsWith(":$port/x"))
         }

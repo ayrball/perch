@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type Ref, type RefObject } from 'react'
 import { useAdjust } from '../hooks/useAdjust'
-import type { LinkedCamera } from '../hooks/useCameraLinks'
+import { accessOf, type LinkedCamera } from '../hooks/useCameraLinks'
 import { useCommands } from '../hooks/useCommands'
 import { useIdle } from '../hooks/useIdle'
 import { usePressToTalk } from '../hooks/usePressToTalk'
@@ -9,6 +9,7 @@ import { canTalk, useSound, type Talk } from '../hooks/useSound'
 import type { CameraSettings, NightMode } from '../lib/api'
 import { loadBoxes, saveBoxes } from '../lib/cameras'
 import type { Rect } from '../lib/videoRect'
+import { DisplayControls } from './DisplayControls'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Icon, type IconName } from './Icon'
 import { IconButton } from './IconButton'
@@ -25,6 +26,7 @@ type Panel = 'messages' | 'say' | 'picture'
 
 interface LiveViewProps {
   link: LinkedCamera
+  videoRef: RefObject<HTMLVideoElement | null>
   picture: Rect | null
   /** False while a dialog covers the page, so its Escape does not also leave the camera. */
   active: boolean
@@ -36,6 +38,7 @@ interface LiveViewProps {
 function liveText({ status, connection }: LinkedCamera): string {
   if (connection === 'connecting') return 'Connecting'
   if (!status) return 'Not reachable'
+  if (status.cameraUnavailable) return 'Camera unavailable'
   if (status.sirenActive) return 'Siren is on'
   if (status.speaking) return 'Saying a message'
   if (status.people > 0) return status.people === 1 ? 'Person in view' : `${status.people} people in view`
@@ -49,19 +52,45 @@ function whyNoSound(settings: CameraSettings | null): string {
 }
 
 /** Everything over the live picture of one camera. */
-export function LiveView({ link, picture, active, backRef, onBack, onSettings }: LiveViewProps) {
+export function LiveView(props: LiveViewProps) {
+  return accessOf(props.link) ? <FamilyView {...props} /> : <OwnerView key={props.link.pairing?.id} {...props} />
+}
+
+function FamilyView({ link, active, backRef, onBack, videoRef }: LiveViewProps) {
+  useEffect(() => {
+    const back = (event: KeyboardEvent) => {
+      if (active && event.key === 'Escape' && !document.fullscreenElement) onBack()
+    }
+    window.addEventListener('keydown', back)
+    return () => window.removeEventListener('keydown', back)
+  }, [active, onBack])
+  return (
+    <div className="overlay">
+      <header className="live-header">
+        <IconButton ref={backRef} icon="back" label="Back" onClick={onBack} />
+        <div className="live-title"><h2>{link.camera.name}</h2><p>View only</p></div>
+        <DisplayControls videoRef={videoRef} />
+      </header>
+    </div>
+  )
+}
+
+function OwnerView({ link, videoRef, picture, active, backRef, onBack, onSettings }: LiveViewProps) {
   const { camera, client, status, whepUrl, tunnel } = link
   const { run, notice, say, fail } = useCommands(link)
   const { zoom, exposure, zooming, adjust } = useAdjust(link, fail)
   const { settings, error: settingsError, save } = useSettings(client, active)
   const canHear = status?.canHear ?? false
-  const sound = useSound(whepUrl, camera.token, canHear, tunnel)
+  const sound = useSound(whepUrl, camera.token, canHear, tunnel, client?.networkSignal, client?.signal)
   const [panel, setPanel] = useState<Panel | null>(null)
   const [confirming, setConfirming] = useState<'siren' | 'restart' | null>(null)
   const [boxes, setBoxes] = useState(loadBoxes)
   const speaker = useRef<HTMLAudioElement>(null)
   const talkPossible = canTalk()
   const idle = useIdle(active && !panel && !confirming && sound.talk === 'off')
+
+  // Confirmations belong to a connection. Drafts stay with this pairing through reconnects.
+  useEffect(() => setConfirming(null), [client])
 
   const limits = status?.limits
   const canZoom = limits !== undefined && limits.maxZoom > limits.minZoom
@@ -75,7 +104,7 @@ export function LiveView({ link, picture, active, backRef, onBack, onSettings }:
   useEffect(() => {
     if (!active || confirming) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || document.fullscreenElement) return
       if (panel) setPanel(null)
       else onBack()
     }
@@ -97,7 +126,7 @@ export function LiveView({ link, picture, active, backRef, onBack, onSettings }:
       {picture && (
         <PictureSurface
           picture={picture}
-          objects={boxes && !zooming ? (status?.objects ?? []) : []}
+          objects={boxes && !zooming && !status?.cameraUnavailable ? (status?.objects ?? []) : []}
           onFocus={focus => void run('focus', api => api.adjustCamera({ focus }))}
           onDoubleClick={() => zoomTo(zoom > (limits?.minZoom ?? 1) * 1.05 ? Math.max(1, limits?.minZoom ?? 1) : DOUBLE_CLICK_ZOOM)}
           onWheel={factor => zoomTo(zoom * factor)}
@@ -120,9 +149,10 @@ export function LiveView({ link, picture, active, backRef, onBack, onSettings }:
             <h2>{camera.name}</h2>
             <p>
               <span className={status ? 'dot on' : 'dot'} />
-              {[text, paused && 'recording paused', status?.night && 'night'].filter(Boolean).join(', ')}
+              {[text, status?.recordingGap && 'Not recording', paused && 'recording paused', status?.night && 'night'].filter(Boolean).join(', ')}
             </p>
           </div>
+          <DisplayControls videoRef={videoRef} />
           <IconButton icon="settings" label="Settings" onClick={onSettings} />
         </header>
 
@@ -226,12 +256,12 @@ export function LiveView({ link, picture, active, backRef, onBack, onSettings }:
                 label={paused ? 'Resume' : 'Pause'}
                 name={paused ? 'Resume recording' : 'Pause recording'}
                 disabled={offline}
-                onClick={() =>
+                onClick={() => {
+                  // Apply pause and availability together from the camera's reply.
                   void run('recording', api => api.setRecording(paused), {
-                    expected: { paused: !paused },
-                    done: paused ? 'Recording again.' : 'Recording is paused. The live picture goes on.',
+                    done: paused ? 'Resume requested.' : undefined,
                   })
-                }
+                }}
               />
               <Control icon="picture" label="Picture" expanded={panel === 'picture'} onClick={() => toggle('picture')} />
             </div>

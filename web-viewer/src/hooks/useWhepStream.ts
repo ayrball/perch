@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { Tunnel } from '../lib/tunnel'
-import { backoffDelay, describeWhepError, whepConnect, whepDisconnect, type LiveMedia } from '../lib/whep'
+import { backoffDelay, describeWhepError, whepConnect, type LiveMedia, type WhepSession } from '../lib/whep'
 
 export type StreamState = 'idle' | 'connecting' | 'live' | 'reconnecting'
 
@@ -21,6 +21,9 @@ export function useWhepStream(
   token: string,
   media: LiveMedia = 'video',
   tunnel: Tunnel | null = null,
+  networkSignal?: AbortSignal,
+  // Ends negotiation and playback. Only the original network signal governs the session DELETE.
+  clientSignal?: AbortSignal,
 ): WhepStream {
   const [stream, setStream] = useState<MediaStream | null>(null)
   const [sender, setSender] = useState<RTCRtpSender | null>(null)
@@ -31,7 +34,7 @@ export function useWhepStream(
     setStream(null)
     setSender(null)
     setError(null)
-    if (!whepUrl) {
+    if (!whepUrl || networkSignal?.aborted || clientSignal?.aborted) {
       setState('idle')
       return
     }
@@ -45,10 +48,11 @@ export function useWhepStream(
     let failCurrent: (message: string) => void = () => {}
 
     const connect = () => {
+      if (stopped) return
       const pc = new RTCPeerConnection(tunnel ? { iceServers: tunnel.iceServers } : undefined)
       const received = new MediaStream()
       const abort = new AbortController()
-      let resourceUrl: string | null = null
+      let session: WhepSession | undefined
       let graceTimer: ReturnType<typeof setTimeout> | undefined
       let finished = false
 
@@ -60,7 +64,7 @@ export function useWhepStream(
         pc.onconnectionstatechange = null
         pc.ontrack = null
         pc.close()
-        if (resourceUrl) void whepDisconnect(resourceUrl, token, tunnel)
+        void session?.disconnect()
       }
 
       const fail = (message: string) => {
@@ -78,11 +82,13 @@ export function useWhepStream(
       failCurrent = fail
 
       pc.ontrack = event => {
+        if (finished) return
         received.addTrack(event.track)
         setStream(received)
       }
 
       pc.onconnectionstatechange = () => {
+        if (finished) return
         const next = pc.connectionState
         if (next === 'connected') {
           clearTimeout(graceTimer)
@@ -97,12 +103,12 @@ export function useWhepStream(
         }
       }
 
-      whepConnect(pc, whepUrl, token, { media, signal: abort.signal, tunnel })
-        .then(session => {
-          resourceUrl = session.resourceUrl
+      whepConnect(pc, whepUrl, token, { media, signal: abort.signal, tunnel, networkSignal })
+        .then(connected => {
+          session = connected
           // The page may have been torn down while the answer was in flight.
           if (!finished) setSender(session.sender)
-          else if (resourceUrl) void whepDisconnect(resourceUrl, token, tunnel)
+          else void session.disconnect()
         })
         .catch(err => fail(describeWhepError(err)))
     }
@@ -111,15 +117,19 @@ export function useWhepStream(
     const onPageHide = () => failCurrent('The page was hidden.')
     window.addEventListener('pagehide', onPageHide)
 
-    connect()
-
-    return () => {
+    const stop = () => {
       stopped = true
+      networkSignal?.removeEventListener('abort', stop)
+      clientSignal?.removeEventListener('abort', stop)
       window.removeEventListener('pagehide', onPageHide)
       clearTimeout(retryTimer)
       teardownCurrent()
     }
-  }, [whepUrl, token, media, tunnel])
+    networkSignal?.addEventListener('abort', stop)
+    clientSignal?.addEventListener('abort', stop)
+    connect()
+    return stop
+  }, [whepUrl, token, media, tunnel, networkSignal, clientSignal])
 
   return { stream, sender, state, error }
 }

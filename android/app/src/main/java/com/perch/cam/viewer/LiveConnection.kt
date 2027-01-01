@@ -40,7 +40,7 @@ class LiveConnection(private val context: Context, private val client: CameraCli
                 throw e
             } catch (e: Exception) {
                 failures++
-                Log.d(tag, "Live video ended: ${e.message}")
+                Log.d(tag, "Live video ended")
                 onProblem(if (e is CameraHttpException && e.status == 503) "4 people are watching already" else "Connecting")
             }
             delay(minOf(1_000L shl (failures - 1).coerceIn(0, 4), 10_000L))
@@ -48,8 +48,8 @@ class LiveConnection(private val context: Context, private val client: CameraCli
     }
 
     private suspend fun session(sink: VideoSink, onConnected: () -> Unit) {
-        // Decided once: the offer has to match the way it is sent.
-        val away = client.awayServers()
+        val route = client.prepareLive()
+        val away = route.awayServers
         val gathering = IceGathering(away != null)
         val connected = CompletableDeferred<Unit>()
         val ended = CompletableDeferred<String>()
@@ -72,7 +72,7 @@ class LiveConnection(private val context: Context, private val client: CameraCli
         ) ?: throw IOException("Could not create peer connection")
 
         var track: VideoTrack? = null
-        var sessionPath: String? = null
+        var session: CameraClient.LiveSession? = null
         try {
             val transceiver = pc.addTransceiver(
                 MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
@@ -82,8 +82,8 @@ class LiveConnection(private val context: Context, private val client: CameraCli
             pc.setLocalDescriptionSuspend(pc.createOfferSuspend())
             gathering.await()
             val offer = pc.localDescription?.description ?: throw IOException("No local SDP")
-            val (answer, path) = client.openLive(offer, away != null)
-            sessionPath = path
+            val (answer, opened) = route.openLive(offer)
+            session = opened
             pc.setRemoteDescriptionSuspend(SessionDescription(SessionDescription.Type.ANSWER, answer))
             withTimeoutOrNull(CONNECT_TIMEOUT_MS) { connected.await() } ?: throw IOException("Timed out")
             onConnected()
@@ -92,7 +92,7 @@ class LiveConnection(private val context: Context, private val client: CameraCli
             withContext(NonCancellable) {
                 runCatching { track?.removeSink(sink) }
                 runCatching { pc.dispose() }
-                sessionPath?.let { p -> runCatching { withTimeout(2_000) { client.closeLive(p) } } }
+                session?.let { runCatching { withTimeout(2_000) { client.closeLive(it) } } }
             }
         }
     }

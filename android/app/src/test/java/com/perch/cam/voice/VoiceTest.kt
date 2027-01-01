@@ -17,6 +17,17 @@ class LingerPolicyTest {
         range.flatMap { s -> listOf(s * 1000L, s * 1000L + 500).filter { p.update(it, people(s), 15) }.map { s } }
 
     @Test
+    fun quietHoursResetTheWaitAndBusySpeechDoesNotConsumeTheGreeting() {
+        assertFalse(p.update(0, 1, 5))
+        assertFalse(p.update(4_000, 1, 5, allowed = false))
+        assertFalse(p.update(5_000, 1, 5))
+        assertFalse(p.update(9_999, 1, 5))
+        assertFalse(p.update(10_000, 1, 5, busy = true))
+        assertTrue(p.update(10_500, 1, 5))
+        assertFalse(p.update(11_000, 1, 5))
+    }
+
+    @Test
     fun itGreetsOnceAfterTheDelay() = assertEquals(listOf(15), greets(0..300) { 1 })
 
     @Test

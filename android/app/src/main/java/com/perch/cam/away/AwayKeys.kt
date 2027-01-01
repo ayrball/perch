@@ -1,6 +1,7 @@
 package com.perch.cam.away
 
 import com.perch.cam.BuildConfig
+import com.perch.cam.control.FamilyCode
 import com.perch.cam.data.PerchSettings
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -25,6 +26,9 @@ class AwayKeys(token: String) {
     private val offerKey = key("offer")
     private val answerKey = key("answer")
     private val helloKey = key("hello")
+
+    /** A family member has an account of their own, so that room can't belong to one account. */
+    val shared: Boolean = FamilyCode.isFamily(token)
 
     /** Lets a phone into the room. */
     val auth: String = hex(authKey)

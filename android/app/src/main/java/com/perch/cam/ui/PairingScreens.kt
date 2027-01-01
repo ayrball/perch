@@ -1,6 +1,8 @@
 package com.perch.cam.ui
 
 import android.content.ClipData
+import com.perch.cam.control.FamilyCode
+import com.perch.cam.control.AccessHistory
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
@@ -75,14 +77,34 @@ fun ShowCodeScreen(prefs: PerchPreferences, onBack: () -> Unit) = Screen {
     var askNew by remember { mutableStateOf(false) }
     WhileVisible { while (true) { hosts = LocalNetwork.addresses(); delay(3_000) } }
 
+    SecureViewer()
+    val scroll = rememberScrollState()
     TopBar("Add a viewer", onBack)
-    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).widthIn(max = 560.dp)) {
+    Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 20.dp).widthIn(max = 560.dp)) {
         val camera = s.asPairedCamera(hosts)
         if (camera == null) {
             Note("This phone is not on Wi-Fi. Connect it, then the code shows here.", Modifier.padding(top = 24.dp), danger = true)
             return@Column
         }
-        val code = remember(camera) { PairingCode.encode(camera) }
+        val family = remember(s.familyCodes) { FamilyCode.decode(s.familyCodes) }
+        var selected by remember { mutableStateOf<String?>(null) }
+        var name by remember { mutableStateOf("") }
+        var clips by remember { mutableStateOf(false) }
+        var revoke by remember { mutableStateOf(false) }
+        var history by remember { mutableStateOf(false) }
+        androidx.compose.runtime.LaunchedEffect(selected) { scroll.scrollTo(0) }
+        val guest = family.find { it.id == selected }
+        if (selected != null && guest == null) {
+            Note("This code has been removed.")
+            QuietButton("Back to owner code") { selected = null }
+            return@Column
+        }
+        val code = remember(camera, guest) { PairingCode.encode(if (guest == null) camera else camera.copy(token = guest.token)) }
+        ChoiceRow("Show code", listOf("" to "Owner · Full control") + family.map { it.id to it.name }, selected.orEmpty()) {
+            selected = it.ifEmpty { null }
+        }
+        if (guest != null) Note(if (guest.clips) "Live video and recorded clips, including their sound." else "Live video only. No microphone or controls.")
+
         Text("On the other phone, open Perch, choose Watch my cameras, and scan this.", fontSize = 16.sp, lineHeight = 23.sp)
         QrCode(code, Modifier.padding(vertical = 20.dp).widthIn(max = 300.dp).fillMaxWidth().align(Alignment.CenterHorizontally))
         Text("On a computer, open ${camera.service ?: "http://${hosts.first()}:${s.controlPort}"} and paste the code.", fontSize = 16.sp, lineHeight = 23.sp)
@@ -93,8 +115,34 @@ fun ShowCodeScreen(prefs: PerchPreferences, onBack: () -> Unit) = Screen {
                 context.startActivity(Intent.createChooser(send, "Send code"))
             }
         }
-        Note("Anyone who has this code can watch live, play clips and change this camera's settings. Send it only to yourself or people you trust.", Modifier.padding(top = 16.dp))
-        QuietButton("Make a new code", Modifier.padding(top = 20.dp, bottom = 24.dp), danger = true) { askNew = true }
+        if (guest != null) {
+            QuietButton("Revoke this code", danger = true) { revoke = true }
+            if (revoke) Confirm("Revoke access?", "This code stops working. Only viewers using this code disconnect.", "Revoke", { revoke = false }) {
+                prefs.updateSettings { it.copy(familyCodes = FamilyCode.encode(FamilyCode.decode(it.familyCodes).filterNot { item -> item.id == guest.id })) }
+                selected = "removed"
+                revoke = false
+            }
+        } else Note("Anyone who has this code can watch live, play clips and change this camera's settings. Send it only to yourself or people you trust.", Modifier.padding(top = 16.dp))
+        GroupTitle("Share with family")
+        Note("Make one code per person. Anyone with the code has its permissions. Changing codes reconnects live viewers.")
+        if (family.size < FamilyCode.MAX) {
+            OutlinedTextField(name, { name = it.take(32) }, label = { Text("Person or device name") }, singleLine = true)
+            SwitchRow("Include recorded clips", clips) { clips = it }
+            MainButton("Create family code", enabled = name.isNotBlank() && name.trim() != "Owner" && family.none { it.name == name.trim() }) {
+                val next = FamilyCode.create(name, clips)
+                prefs.updateSettings { it.copy(familyCodes = FamilyCode.encode(FamilyCode.decode(it.familyCodes) + next)) }
+                name = ""
+                selected = next.id
+            }
+        } else Note("Revoke a code before adding another.")
+        QuietButton(if (history) "Hide access history" else "Show access history") { history = !history }
+        if (history) {
+            Note("Last 50 live or audio sessions. Names identify codes, not individual devices.")
+            val sessions = remember { AccessHistory(context).rows() }
+            if (sessions.isEmpty()) Note("No sessions yet.")
+            sessions.forEach { Note(it, Modifier.padding(vertical = 4.dp)) }
+        }
+        if (guest == null) QuietButton("Make a new code", Modifier.padding(top = 20.dp, bottom = 24.dp), danger = true) { askNew = true }
     }
     if (askNew) Confirm(
         "Make a new code?", "Every phone and computer that watches this camera is signed out. They need the new code.", "Make new code", { askNew = false }

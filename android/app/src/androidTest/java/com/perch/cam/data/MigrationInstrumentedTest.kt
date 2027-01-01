@@ -1,7 +1,10 @@
 package com.perch.cam.data
 
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -105,6 +108,42 @@ class MigrationInstrumentedTest {
         db.rawQuery("SELECT COUNT(*) FROM alert_events", null).use {
             it.moveToFirst()
             assertEquals(1, it.getInt(0))
+        }
+    }
+
+    @Test
+    fun upgradeFromV4PreservesMessagesWithoutAssigningAFile() {
+        v1Schema.forEach(db::execSQL)
+        PerchMigrations.statementsFor(1, 4).forEach(db::execSQL)
+        db.execSQL(
+            "INSERT INTO alert_events (type, title, description, timestamp, faceCount, confidence) " +
+                "VALUES ('MESSAGE', 'Visitor', 'Old message', 42, 0, 0)"
+        )
+
+        PerchMigrations.statementsFor(4, 5).forEach(db::execSQL)
+
+        db.rawQuery("SELECT description, visitorFileName FROM alert_events WHERE type = 'MESSAGE'", null).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("Old message", c.getString(0))
+            assertTrue(c.isNull(1))
+        }
+    }
+
+    @Test
+    fun messagesAtTheSameTimeKeepTheirOwnVisitorFiles() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val helper = object : SQLiteOpenHelper(context, null, null, PerchMigrations.VERSION) {
+            override fun onCreate(db: SQLiteDatabase) = PerchMigrations.CREATE_STATEMENTS.forEach(db::execSQL)
+            override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = error("Unexpected upgrade")
+        }
+        helper.use {
+            val dao = NativeAlertDao(helper)
+            val message = AlertEvent(type = AlertType.MESSAGE, title = "Visitor", description = "Message", timestamp = 42L)
+            val first = dao.insertAlert(message.copy(visitorFileName = "first.m4a"))
+            val second = dao.insertAlert(message.copy(visitorFileName = "second.m4a"))
+
+            assertEquals("first.m4a", dao.getAlertById(first)?.visitorFileName)
+            assertEquals("second.m4a", dao.getAlertById(second)?.visitorFileName)
         }
     }
 

@@ -31,7 +31,8 @@ The two devices derive all keys from the camera's access code, which never goes 
 - The relay is the part that costs money per use: at the time of writing 1,000 GB a month are free, then $0.05 for each GB. One hour of live video through it is roughly 1 GB. Check [the current price](https://developers.cloudflare.com/realtime/turn/faq/).
 - `"RELAY": "off"` in `wrangler.jsonc` and `npm run deploy` stop all relay use.
 
-**Keep the address to yourself for now.** There are no accounts: anybody who knows the address can use your service, and your relay allowance, for their own cameras. Connections are limited per IP address, but that is not enough for a public launch.
+**Keep private addresses private.** The default mode has no accounts. Anyone with the address can use your relay allowance.
+See [Public Mode Setup](PUBLIC.md) for optional Auth0 sign-in, daily limits, Stripe test subscriptions, Android push and local load tests.
 
 ## Try it on your computer
 

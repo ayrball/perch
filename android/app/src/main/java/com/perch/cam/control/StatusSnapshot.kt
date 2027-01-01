@@ -18,7 +18,8 @@ data class BackupInfo(
     val pending: Int,
     val uploaded: Int,
     val quotaUsedBytes: Long?,
-    val quotaTotalBytes: Long?
+    val quotaTotalBytes: Long?,
+    val issue: String? = null
 )
 
 /** Everything `GET /api/status` reports. See docs/CONTROL_API.md for the wire format. */
@@ -62,7 +63,11 @@ data class StatusSnapshot(
     val storage: StorageInfo,
     val backup: BackupInfo,
     /** Where viewers on other networks find this phone; null when it is only for home. */
-    val service: String?
+    val service: String?,
+    val autoRestarts: Int = 0,
+    val lastAutoRestart: String? = null,
+    val cameraUnavailable: Boolean = false,
+    val recordingGap: Boolean = false
 ) {
     fun toJsonMap(): Map<String, Any?> = linkedMapOf(
         "deviceName" to deviceName,
@@ -75,6 +80,7 @@ data class StatusSnapshot(
         "viewers" to viewers,
         "timestamp" to timestamp,
         "recording" to recording,
+        "cameraUnavailable" to cameraUnavailable,
         "recordingSeconds" to recordingSeconds,
         "segmentMinutes" to segmentMinutes,
         "streaming" to streaming,
@@ -120,10 +126,15 @@ data class StatusSnapshot(
             "pending" to backup.pending,
             "uploaded" to backup.uploaded,
             "quotaUsedBytes" to backup.quotaUsedBytes,
+            "issue" to backup.issue,
             "quotaTotalBytes" to backup.quotaTotalBytes
         ),
+        "autoRestarts" to autoRestarts,
+        "lastAutoRestart" to lastAutoRestart,
         "service" to service
-    )
+    ).apply {
+        if (recordingGap && !paused && !recording && !cameraUnavailable) put("recordingGap", true)
+    }
 }
 
 fun AlertEvent.toJsonMap(): Map<String, Any?> = linkedMapOf(

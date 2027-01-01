@@ -18,7 +18,7 @@ class BootReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val settings = PerchPreferences(context).settingsFlow.value
-        if (settings.role == PhoneRole.VIEWER && intent.action != null) {
+        if (settings.role == PhoneRole.VIEWER && intent.action in BootPolicy.TRIGGER_ACTIONS) {
             ViewerAlertService.startIfWanted(context)
             return
         }

@@ -8,6 +8,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -61,7 +64,7 @@ class LiveSoundLoopbackTest {
                 packets = report.statsMap.values.filter { it.type == "inbound-rtp" }.sumOf { (it.members["packetsReceived"] as? Number)?.toLong() ?: 0L }
                 done.countDown()
             }
-            done.await(2, TimeUnit.SECONDS)
+            assertTrue("No WebRTC statistics arrived", done.await(2, TimeUnit.SECONDS))
             return packets
         }
     }
@@ -81,6 +84,64 @@ class LiveSoundLoopbackTest {
         assertTrue(server.close(answer.sessionId))
         assertEquals(0, server.callCount.value)
         caller.pc.dispose()
+    }
+
+    @Test
+    fun releasingServerEndsActiveCallAndClearsMicrophone() = runBlocking {
+        // Inspect ownership only. Never call native methods on a disposed track or source.
+        fun resource(name: String) = WhepServer::class.java.getDeclaredField(name)
+            .apply { isAccessible = true }.get(server)
+
+        val caller = Caller()
+        try {
+            val answer = caller.call()
+            val end = System.currentTimeMillis() + 20_000
+            while (caller.received() < 10) {
+                if (System.currentTimeMillis() > end) fail("no sound arrived before release")
+                Thread.sleep(100)
+            }
+            assertEquals(1, server.callCount.value)
+            assertNotNull(resource("microphone"))
+            assertNotNull(resource("microphoneSource"))
+
+            server.release()
+
+            assertEquals(0, server.callCount.value)
+            assertFalse("session still open", server.close(answer.sessionId))
+            assertNull(resource("microphone"))
+            assertNull(resource("microphoneSource"))
+
+            // Keep the caller connected and allow packets already in transit to arrive.
+            Thread.sleep(500)
+            val afterRelease = caller.received()
+            Thread.sleep(1_000)
+            assertEquals("audio continued after release", afterRelease, caller.received())
+        } finally {
+            caller.pc.dispose()
+        }
+    }
+
+    @Test
+    fun removingTheLastFamilyCodePreservesTheOwnersAudio() = runBlocking {
+        val caller = Caller()
+        try {
+            val answer = caller.call()
+            val end = System.currentTimeMillis() + 20_000
+            while (caller.received() < 10) {
+                if (System.currentTimeMillis() > end) fail("owner call did not start")
+                Thread.sleep(100)
+            }
+            server.closeRevokedFamily(emptySet())
+            assertEquals(1, server.callCount.value)
+            val before = caller.received()
+            while (caller.received() < before + 10) {
+                if (System.currentTimeMillis() > end) fail("owner call interrupted")
+                Thread.sleep(100)
+            }
+            assertTrue(server.close(answer.sessionId))
+        } finally {
+            caller.pc.dispose()
+        }
     }
 
     @Test

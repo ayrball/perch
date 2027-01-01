@@ -37,7 +37,8 @@ object PerchMigrations {
             timestamp INTEGER NOT NULL,
             snapshotPath TEXT,
             faceCount INTEGER NOT NULL,
-            confidence REAL NOT NULL
+            confidence REAL NOT NULL,
+            visitorFileName TEXT
         )
         """.trimIndent(),
         "CREATE INDEX idx_recordings_status ON recordings(uploadStatus, createdAtTimestamp)",
@@ -59,6 +60,10 @@ object PerchMigrations {
         // 3 -> 4: when the video begins, so an event can be matched to the clip that shows it.
         listOf(
             "ALTER TABLE recordings ADD COLUMN startedAtTimestamp INTEGER NOT NULL DEFAULT 0"
+        ),
+        // 4 -> 5: older messages have no known visitor audio file.
+        listOf(
+            "ALTER TABLE alert_events ADD COLUMN visitorFileName TEXT"
         )
     )
 

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { LinkedCamera } from '../hooks/useCameraLinks'
-import { useDayEvents, type News } from '../hooks/useDayEvents'
+import { accessOf, canReadEvents, type LinkedCamera } from '../hooks/useCameraLinks'
+import { eventPairing, useDayEvents, type News } from '../hooks/useDayEvents'
 import { dayRange, eventKind, filtersFor, hoursOf, isQuiet, startOfDay, type EventFilter } from '../lib/day'
 import { ClipView } from './ClipView'
+import { Timeline } from './Timeline'
 import { EventList } from './EventList'
 import { HourChart } from './HourChart'
 import { IconButton } from './IconButton'
@@ -57,8 +58,10 @@ export function DayView({ links, selectedId, onSelect, onOpenLive, place, onPlac
   const isToday = day === today
   const range = useMemo(() => dayRange(day), [day])
 
-  const { events, loading, missing } = useDayEvents(links, range, isToday, news)
-  const clientFor = (cameraId: string) => links.find(({ camera }) => camera.id === cameraId)?.client ?? null
+  const readable = links.filter(canReadEvents)
+  const guest = (id: string) => readable.some(link => link.camera.id === id && accessOf(link) === 'clips')
+  const { events, loading, missing } = useDayEvents(readable, range, isToday, news)
+  const clientFor = (cameraId: string) => readable.find(({ camera }) => camera.id === cameraId)?.client ?? null
   const selected = links.find(({ camera }) => camera.id === selectedId) ?? links[0]
 
   const filters = useMemo(() => filtersFor(events), [events])
@@ -68,9 +71,19 @@ export function DayView({ links, selectedId, onSelect, onOpenLive, place, onPlac
   const playable = useMemo(() => shown.filter(event => !isQuiet(event)), [shown])
 
   // An event that an alert asked for can still be on its way. Once it was here it stays open.
-  const arrived = useRef<string | null>(null)
-  if (openKey !== null && events.some(event => event.key === openKey)) arrived.current = openKey
-  const clipOpen = openKey !== null && arrived.current === openKey
+  const arrived = useRef<{ key: string; pairing: string } | null>(null)
+  const link = readable.find(link => openKey?.startsWith(link.camera.id + ':'))
+  const pairing = link && eventPairing(link)
+  if (arrived.current?.key !== openKey) arrived.current = null
+  if (openKey && pairing && !arrived.current && events.some(event => event.key === openKey)) {
+    arrived.current = { key: openKey, pairing }
+  }
+  const changedPairing = arrived.current !== null && arrived.current.pairing !== pairing
+  const clipOpen = openKey !== null && arrived.current !== null && !changedPairing
+
+  useEffect(() => {
+    if (changedPairing) onPlace({ pastDay, openKey: null })
+  }, [changedPairing, onPlace, pastDay])
 
   useEffect(() => {
     if (fromLive) expand.current?.focus()
@@ -116,46 +129,58 @@ export function DayView({ links, selectedId, onSelect, onOpenLive, place, onPlac
         </section>
 
         <section className="the-day" aria-label="Events">
-          <div className="day-nav">
-            <div aria-live="polite">
-              <h2>{dayTitle(day, today)}</h2>
-              <p className="muted">
-                {new Date(day).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}
-              </p>
-            </div>
-            <div className="button-row">
-              <IconButton icon="back" label="Previous day" className="outline" onClick={() => move(-1)} />
-              <IconButton icon="next" label="Next day" className="outline" aria-disabled={isToday} onClick={() => move(1)} />
-            </div>
-          </div>
-
-          <HourChart hours={hoursOf(events, range)} />
-
-          {filters.length > 0 && (
-            <div role="group" aria-label="Show" className="chips small">
-              {filters.map(([id, label]) => (
-                <button key={id} aria-pressed={id === filter} onClick={() => setWanted(id)}>
-                  {label}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {missing.length > 0 && (
-            <p role="status" className="notice">
-              {missing.join(', ')} can't be reached. Some events may be missing.
-            </p>
-          )}
-          {shown.length > 0 ? (
-            <EventList events={shown} clientFor={clientFor} onOpen={open} />
+          {readable.length === 0 ? (
+            <p className="notice">Live view only. This code does not include events.</p>
           ) : (
-            (loading || missing.length === 0) && <p className="muted empty">{loading ? 'Loading' : 'Nothing happened this day.'}</p>
+            <>
+              <div className="day-nav">
+                <div aria-live="polite">
+                  <h2>{dayTitle(day, today)}</h2>
+                  <p className="muted">
+                    {new Date(day).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}
+                  </p>
+                </div>
+                <div className="button-row">
+                  <IconButton icon="back" label="Previous day" className="outline" onClick={() => move(-1)} />
+                  <IconButton icon="next" label="Next day" className="outline" aria-disabled={isToday} onClick={() => move(1)} />
+                </div>
+              </div>
+
+              <HourChart hours={hoursOf(shown, range)} />
+
+              {filters.length > 0 && (
+                <div role="group" aria-label="Show" className="chips small">
+                  {filters.map(([id, label]) => (
+                    <button key={id} aria-pressed={id === filter} onClick={() => setWanted(id)}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {playable.length > 0 && (
+                <Timeline key={day + filter} events={playable} clientFor={clientFor} onOpen={open} />
+              )}
+
+              {missing.length > 0 && (
+                <p role="status" className="notice">
+                  {missing.join(', ')} can't be reached. Some events may be missing.
+                </p>
+              )}
+              {shown.length > 0 ? (
+                <EventList guest={guest} events={shown} clientFor={clientFor} onOpen={open} />
+              ) : (
+                (loading || missing.length === 0) && <p className="muted empty">{loading ? 'Loading' : 'Nothing happened this day.'}</p>
+              )}
+            </>
           )}
         </section>
       </main>
       {clipOpen && (
         <ClipView
           events={playable.some(event => event.key === openKey) ? playable : events.filter(event => !isQuiet(event))}
+          guest={guest}
+          allEvents={events}
           openKey={openKey}
           clientFor={clientFor}
           onOpen={open}

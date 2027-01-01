@@ -65,6 +65,89 @@ class ClipMatcherTest {
     }
 
     @Test
+    fun aLaterClipCannotStealAnEventJustBeforeRollover() {
+        val first = clip(10_000, 30)
+        val next = clip(40_000, 30)
+        for (rows in listOf(listOf(first, next), listOf(next, first))) {
+            val matcher = ClipMatcher(rows, null, now)
+            assertEquals(first, matcher.match(event(39_999)).clip)
+            assertEquals(next, matcher.match(event(40_000)).clip)
+            assertEquals(next, matcher.match(event(40_001)).clip)
+        }
+    }
+
+    @Test
+    fun aFutureFileIsNotEvidenceForAnEarlierEvent() {
+        val next = clip(40_000, 30)
+        assertEquals("none", ClipMatcher(listOf(next), null, now).match(event(39_999)).state)
+        assertEquals("none", ClipMatcher(emptyList(), 40_000, now).match(event(39_999)).state)
+    }
+
+    @Test
+    fun aLiveFileWinsOverTheRoundedEndOfThePreviousFile() {
+        val old = clip(10_000, 30)
+        val matcher = ClipMatcher(listOf(old), 40_300, now)
+        assertEquals(old, matcher.match(event(40_299)).clip)
+        val current = matcher.match(event(40_300))
+        assertEquals("recording", current.state)
+        assertNull(current.clip)
+    }
+
+    @Test
+    fun exactCoverageWinsOverAnEstimatedTail() {
+        val exact = clip(10_000, 40, local = false, drive = "cloud")
+        val tail = clip(20_000, 20)
+        val match = ClipMatcher(listOf(tail, exact), null, now).match(event(40_300))
+        assertEquals(exact, match.clip)
+        assertEquals("drive_only", match.state)
+    }
+
+    @Test
+    fun overlappingRowsPreferLatestStartThenLatestId() {
+        val first = clip(10_000, 60)
+        val second = clip(20_000, 60)
+        val third = second.copy(id = 30_000)
+        for (rows in listOf(listOf(first, second, third), listOf(third, first, second))) {
+            assertEquals(third, ClipMatcher(rows, null, now).match(event(25_000)).clip)
+        }
+    }
+
+    @Test
+    fun subsecondClipsRetainOnlyTheirOwnTrailingTolerance() {
+        val short = clip(10_000, 0)
+        val matcher = ClipMatcher(listOf(short), null, now)
+        assertNull(matcher.match(event(9_999)).clip)
+        assertEquals(short, matcher.match(event(10_000)).clip)
+        assertEquals(short, matcher.match(event(10_999)).clip)
+        assertNull(matcher.match(event(11_001)).clip)
+    }
+
+    @Test
+    fun aClockRollbackDoesNotLeaveUnmatchedEventsRecordingForever() {
+        for (start in listOf(null, now - 30_000L)) {
+            assertEquals("none", ClipMatcher(emptyList(), start, now).match(event(now + 60_000)).state)
+        }
+        val matcher = ClipMatcher(emptyList(), null, now)
+        assertEquals("recording", matcher.match(event(now)).state)
+        assertEquals("recording", matcher.match(event(now - 19_999)).state)
+        assertEquals("none", matcher.match(event(now - 20_000)).state)
+    }
+
+    @Test
+    fun aFullDayPageAgreesWithAReferenceScanAcrossTheMaximumClipWindow() {
+        val rows = (1L..20_000L).map { index ->
+            clip(index * 30_000L, if (index % 47L == 0L) 90 else 29)
+        }
+        val matcher = ClipMatcher(rows.asReversed(), null, 700_000_000)
+        repeat(500) { i ->
+            val at = (1 + (i * 107) % 20_000) * 30_000L + listOf(0L, 29_999L, -1L, 15_000L)[i % 4]
+            val expected = rows.lastOrNull { at >= it.startedAt && at < it.endedAt }
+                ?: rows.lastOrNull { at >= it.startedAt && at <= it.endedAt + 1_000 }
+            assertEquals("event at $at", expected, matcher.match(event(at)).clip)
+        }
+    }
+
+    @Test
     fun rowsFromOlderBuildsGetAStartTime() {
         val old = RecordingItem(filePath = "", fileName = "", durationSeconds = 60, fileSizeBytes = 1, createdAtTimestamp = 100_000)
         assertEquals(40_000L, old.startedAt)

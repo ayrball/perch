@@ -29,6 +29,7 @@ class MotionDetector(
     @Volatile private var framesLearned = 0
     @Volatile private var startOver = false
     private var movingFrames = 0
+    private var lastZones = Zones.ALL
 
     /** How bright the last frame was, 0..255, and its darkest and brightest parts. */
     @Volatile var brightness = Brightness(128, 0, 255)
@@ -39,15 +40,17 @@ class MotionDetector(
     /** [region] covers everything that moved, as fractions of the frame it was given. */
     data class MotionResult(val hasMotion: Boolean, val changedPixelRatio: Float, val region: Box? = null)
 
-    fun processYPlane(imageProxy: ImageProxy): MotionResult = try {
+    fun processYPlane(imageProxy: ImageProxy, zones: Int = Zones.ALL): MotionResult = try {
         val yPlane = imageProxy.planes[0]
-        processLuminanceBuffer(yPlane.buffer, imageProxy.width, imageProxy.height, yPlane.rowStride, yPlane.pixelStride)
+        processLuminanceBuffer(yPlane.buffer, imageProxy.width, imageProxy.height, yPlane.rowStride, yPlane.pixelStride,
+            zones, imageProxy.imageInfo.rotationDegrees)
     } catch (e: Exception) {
         Log.e(tag, "Error processing frame for motion", e)
         MotionResult(hasMotion = false, changedPixelRatio = 0f)
     }
 
-    fun processLuminanceBuffer(buffer: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int): MotionResult {
+    fun processLuminanceBuffer(buffer: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int,
+                               zones: Int = Zones.ALL, rotation: Int = 0): MotionResult {
         sample(buffer, width, height, rowStride, pixelStride)
         if (startOver) {
             startOver = false
@@ -75,6 +78,21 @@ class MotionDetector(
             return MotionResult(false, ratio)
         }
         learn(shift)
+
+        // Learn globally, then mask before joining areas. Two excluded objects must not form
+        // one motion box spanning the watched area.
+        if (zones != lastZones) {
+            lastZones = zones
+            movingFrames = 0
+        }
+        if (zones != Zones.ALL) {
+            for (i in changed.indices) {
+                if (!changed[i]) continue
+                val x = (i % COLUMNS + 0.5f) / COLUMNS
+                val y = (i / COLUMNS + 0.5f) / ROWS
+                changed[i] = Zones.includesSensor(zones, x, y, rotation)
+            }
+        }
 
         val region = largeAreas(minCells = (40 - sensitivity * 34).toInt().coerceAtLeast(5))
         movingFrames = if (region != null && framesLearned > LEARN_FRAMES) movingFrames + 1 else 0

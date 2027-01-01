@@ -2,15 +2,22 @@ package com.perch.cam.storage
 
 import com.perch.cam.data.VideoQuality
 
-/**
- * How much free space must exist before a new segment may start. A flat margin is wrong both
- * ways: 1 GB is plenty for a 1-minute 720p segment but not for a 30-minute 4K one (~4.5 GB), and
- * a segment that runs out of space mid-way is lost.
- */
+/** Free space needed before starting a recording segment. */
 object StorageBudget {
     private const val MB = 1024L * 1024L
     const val FLOOR_BYTES = 1024L * MB
     private const val OS_HEADROOM_BYTES = 512L * MB
+
+    data class SegmentPlan(val quality: VideoQuality, val segmentMinutes: Int) {
+        val durationSeconds = quality.maxSegmentSeconds(segmentMinutes)
+        val requiredFreeBytes = StorageBudget.requiredFreeBytes(quality, segmentMinutes)
+    }
+
+    /** Keep the requested duration cap after fallback, but budget at the bound encoder rate. */
+    fun segmentPlan(requested: VideoQuality, bound: VideoQuality, minutes: Int): SegmentPlan {
+        val seconds = minOf(requested.maxSegmentSeconds(minutes), bound.maxSegmentSeconds(minutes))
+        return SegmentPlan(bound, (seconds / 60L).toInt())
+    }
 
     fun requiredFreeBytes(quality: VideoQuality, segmentMinutes: Int): Long {
         val segment = quality.bytesPerSegment(segmentMinutes)

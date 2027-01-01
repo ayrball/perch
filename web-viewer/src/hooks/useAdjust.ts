@@ -14,20 +14,21 @@ export function useAdjust(link: LinkedCamera, onError: (error: unknown) => void)
   const [draft, setDraft] = useState<Adjustment>({})
   const sender = useRef<ReturnType<typeof createLatestSender<Adjustment>> | null>(null)
   const settle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const latest = useRef({ link, onError })
-  latest.current = { link, onError }
+  const errorRef = useRef(onError)
+  errorRef.current = onError
 
   useEffect(() => {
+    const { client, applyStatus } = link
+    setDraft({})
     const current = createLatestSender<Adjustment>(
       async change => {
-        const { client, applyStatus } = latest.current.link
         if (client) applyStatus(await client.adjustCamera(change))
       },
       ADJUST_GAP_MS,
       error => {
         if (error) {
           setDraft({})
-          latest.current.onError(error)
+          if (client && !client.inactive) errorRef.current(error)
         } else {
           settle.current = setTimeout(() => setDraft({}), SETTLE_MS)
         }
@@ -38,9 +39,10 @@ export function useAdjust(link: LinkedCamera, onError: (error: unknown) => void)
       current.stop()
       clearTimeout(settle.current)
     }
-  }, [])
+  }, [link.client])
 
   const adjust = (change: Adjustment) => {
+    if (!link.client || link.client.inactive) return
     clearTimeout(settle.current)
     setDraft(old => ({ ...old, ...change }))
     sender.current?.push(change)

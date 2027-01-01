@@ -12,40 +12,69 @@ function limiterFor(cameraId: string) {
   return limiter
 }
 
-/**
- * The photo of an event as an object URL, or null. <img> cannot send the access token, so it is
- * fetched first. The URL is revoked when the event changes or the component goes away.
- */
-export function useSnapshot(client: PerchClient | null, cameraId: string, eventId: number | null): string | null {
-  const [url, setUrl] = useState<string | null>(null)
-  const made = useRef<string | null>(null)
+// The timeline, list and open event can use the same photo. Only the last reader releases it.
+interface Photo {
+  readers: number
+  controller: AbortController
+  ready: Promise<string | null>
+  url: string | null
+}
 
-  useEffect(
-    () => () => {
-      if (made.current) URL.revokeObjectURL(made.current)
-      made.current = null
-      setUrl(null)
-    },
-    [cameraId, eventId],
-  )
+const photos = new WeakMap<PerchClient, Map<number, Photo>>()
 
-  useEffect(() => {
-    // A photo that is already here stays when the camera goes offline or changes address.
-    if (!client || eventId === null || made.current) return
+function acquire(client: PerchClient, cameraId: string, eventId: number) {
+  let cache = photos.get(client)
+  if (!cache) photos.set(client, (cache = new Map()))
+  let entry = cache.get(eventId)
+  if (!entry) {
     const controller = new AbortController()
     const { signal } = controller
-    limiterFor(cameraId)(() => client.getSnapshot(eventId, signal), signal)
-      .then(blob => {
-        if (signal.aborted) return
-        made.current = URL.createObjectURL(blob)
-        setUrl(made.current)
-      })
-      .catch(() => {
-        // The row simply has no photo.
-      })
-    return () => controller.abort()
-  }, [client, cameraId, eventId])
+    const photo: Photo = {
+      readers: 0, controller, url: null,
+      ready: limiterFor(cameraId)(() => client.getSnapshot(eventId, signal), signal)
+        .then(blob => signal.aborted ? null : (photo.url = URL.createObjectURL(blob)))
+        .catch(() => null),
+    }
+    cache.set(eventId, photo)
+    entry = photo
+  }
+  entry.readers++
+  return {
+    ready: entry.ready,
+    release() {
+      if (--entry.readers) return
+      cache.delete(eventId)
+      entry.controller.abort()
+      if (entry.url) URL.revokeObjectURL(entry.url)
+    },
+  }
+}
 
+export function useSnapshot(client: PerchClient | null, cameraId: string, eventId: number | null): string | null {
+  const [url, setUrl] = useState<string | null>(null)
+  const held = useRef<ReturnType<typeof acquire> | null>(null)
+  useEffect(() => () => {
+    held.current?.release()
+    held.current = null
+    setUrl(null)
+  }, [cameraId, eventId])
+
+  useEffect(() => {
+    if (!client || eventId === null || held.current) return
+    const reader = acquire(client, cameraId, eventId)
+    let retained = false
+    let active = true
+    reader.ready.then(next => {
+      if (!active || !next) return
+      retained = true
+      held.current = reader
+      setUrl(next)
+    })
+    return () => {
+      active = false
+      if (!retained) reader.release()
+    }
+  }, [client, cameraId, eventId])
   return url
 }
 

@@ -50,13 +50,16 @@ import com.perch.cam.camera.CameraEngineState
 import com.perch.cam.camera.ClipPolicy
 import com.perch.cam.data.PerchPreferences
 import com.perch.cam.data.RecordMode
-import com.perch.cam.data.RecordingItem
-import com.perch.cam.data.UploadStatus
+import com.perch.cam.data.RecordingSummary
+import com.perch.cam.service.CameraStatus
 import com.perch.cam.service.RecordingService
 import com.perch.cam.util.BatteryStatus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlin.math.roundToInt
 
 /** What the camera phone shows. [service] is null while recording is stopped or still starting. */
@@ -77,15 +80,19 @@ fun CameraPhoneScreen(
     val s by prefs.settingsFlow.collectAsState()
     val idle = remember { MutableStateFlow(CameraEngineState()) }
     val engine by (service?.cameraEngine?.engineState ?: idle).collectAsState()
+    val startup = service?.cameraStatus?.collectAsState()?.value?.forDisplay(s, engine)
     val noBattery = remember { MutableStateFlow(BatteryStatus()) }
     val battery by (service?.battery ?: noBattery).collectAsState()
     val noViewers = remember { MutableStateFlow(0) }
     val viewers by (service?.viewerCount ?: noViewers).collectAsState()
     val backup by remember { BackupStatusStore.get(context).status }.collectAsState()
-    val clips by remember { PerchApp.instance.database.recordingDao().getAllRecordings().map { ClipSummary.of(it) } }
-        .collectAsState(ClipSummary())
+    val clips by remember {
+        flow { emitAll(PerchApp.instance.database.recordingDao().recordingSummary()) }
+            .flowOn(Dispatchers.IO)
+    }.collectAsState(initial = null)
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     WhileVisible { while (true) { now = System.currentTimeMillis(); delay(15_000) } }
+    var dark by remember { mutableStateOf(false) }
     var askStop by remember { mutableStateOf(false) }
 
     TopBar(s.cameraName.ifBlank { "Camera" }, null) {
@@ -102,7 +109,10 @@ fun CameraPhoneScreen(
                 when {
                     !hasCamera -> "Perch can't use the camera"
                     stopped -> "Not recording"
-                    !engine.isRecording -> if (s.continuousRecording) "Starting" else "Recording is paused"
+                    !s.continuousRecording -> CameraStatus.PAUSED.label
+                    startup == CameraStatus.UNAVAILABLE -> CameraStatus.UNAVAILABLE.label
+                    startup == CameraStatus.NOT_RECORDING -> CameraStatus.NOT_RECORDING.label
+                    !engine.isRecording -> "Starting"
                     ClipPolicy.effectiveMode(s) == RecordMode.CONTINUOUS -> "Recording everything"
                     engine.isSavingClip -> "Recording a clip now"
                     else -> "Recording motion"
@@ -111,11 +121,17 @@ fun CameraPhoneScreen(
             )
             Text(
                 (if (engine.isRecordingAudio) "With sound. " else "") +
-                    (clips.lastEnded?.let { "Last clip ${ago(it, now, context)}" } ?: "No clips yet"),
+                    (clips?.let { summary ->
+                        summary.lastEnded?.let { "Last clip ${ago(it, now, context)}" } ?: "No clips yet"
+                    } ?: "…"),
                 Modifier.padding(top = 2.dp), color = palette.muted, fontSize = 16.sp
             )
         }
         Line()
+        if (service != null && hasCamera) {
+            ValueRow("Black screen", "Double tap to return") { dark = true }
+            Line()
+        }
         ValueRow("Clips", "See the day", icon = Icons.Outlined.VideoLibrary, onClick = onClips)
         Line()
         ValueRow(
@@ -125,8 +141,8 @@ fun CameraPhoneScreen(
                 backup.needsAuth -> "Sign in again"
                 backup.driveFull -> "Drive is full"
                 !s.autoUpload -> "Off"
-                clips.waiting > 0 -> "${clips.waiting} to save"
-                else -> "All saved"
+                backup.lastError != null -> "Check backup"
+                else -> clips.backupLabel
             },
             icon = Icons.Outlined.Cloud, onClick = onSettings
         )
@@ -166,18 +182,19 @@ fun CameraPhoneScreen(
         }
         button()
     }
+    if (dark && service != null && hasCamera) BlackScreen { dark = false }
     if (askStop) Confirm(
         "Stop recording?", "Nothing is recorded and nobody can watch until you start it again.", "Stop", { askStop = false }, onStop
     )
 }
 
-private data class ClipSummary(val lastEnded: Long? = null, val waiting: Int = 0) {
-    companion object {
-        fun of(items: List<RecordingItem>) = ClipSummary(
-            items.maxOfOrNull { it.endedAt }, items.count { it.localAvailable && it.uploadStatus != UploadStatus.UPLOADED }
-        )
+internal val RecordingSummary?.backupLabel: String
+    get() = when {
+        this == null -> "…"
+        waiting > 0 -> "$waiting to save"
+        localOnly > 0 -> "$localOnly local only"
+        else -> "All saved"
     }
-}
 
 @Composable
 private fun Preview(engine: CameraEngine) {

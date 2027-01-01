@@ -6,6 +6,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -55,8 +56,12 @@ fun WhileVisible(vararg keys: Any?, block: suspend CoroutineScope.() -> Unit) {
 @Composable
 fun <T> StateFlow<T>.whileVisible(): State<T> {
     val owner = LocalLifecycleOwner.current
-    return produceState(value, this, owner) {
-        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { collect { value = it } }
+    // Restarting the producer alone retains its previous value until the first emission.
+    return key(this) {
+        val initial = remember(this) { value }
+        produceState(initial, owner) {
+            owner.repeatOnLifecycle(Lifecycle.State.STARTED) { collect { value = it } }
+        }
     }
 }
 
@@ -86,27 +91,32 @@ fun LiveView(
         }
     }
 
-    LaunchedEffect(online, problem) { onLive(online && problem == null) }
+    val unavailable = (state as? LinkState.Online)?.status?.cameraUnavailable == true
+    val live = online && problem == null && !unavailable
+    LaunchedEffect(live) { onLive(live) }
 
     Box(modifier.clipToBounds().background(around), contentAlignment = Alignment.Center) {
         // Without cropping, this box is exactly as large as the picture, and so is what lies over it.
         Box(if (fill) Modifier.fillMaxSize() else Modifier) {
-          AndroidView(
-            factory = { renderer },
-            update = {
-                it.setScalingType(
-                    if (fill) RendererCommon.ScalingType.SCALE_ASPECT_FILL else RendererCommon.ScalingType.SCALE_ASPECT_FIT
-                )
-            },
-            modifier = if (fill) Modifier.fillMaxSize() else Modifier
-          )
+          // AndroidView keeps its factory result until its key changes.
+          key(renderer) {
+              AndroidView(
+                  factory = { renderer },
+                  update = {
+                      it.setScalingType(
+                          if (fill) RendererCommon.ScalingType.SCALE_ASPECT_FILL else RendererCommon.ScalingType.SCALE_ASPECT_FIT
+                      )
+                  },
+                  modifier = if (fill) Modifier.fillMaxSize() else Modifier
+              )
+          }
           if (online && problem == null) overlay()
         }
         val message = when (state) {
             LinkState.Connecting -> "Connecting"
             LinkState.Unreachable -> "Can't reach ${link.name}.\nPerch keeps trying."
             LinkState.SignedOut -> "${link.name} has a new code.\nScan it again to watch."
-            is LinkState.Online -> problem
+            is LinkState.Online -> if (unavailable) "Camera unavailable. Not recording." else problem
         }
         if (message != null) {
             Box(Modifier.fillMaxSize().background(Color(0xFF191B1A)), contentAlignment = Alignment.Center) {

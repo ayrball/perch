@@ -16,6 +16,7 @@ data class PerchSettings(
 
     // Viewer
     val viewerMode: ViewerMode = ViewerMode.WALL,
+    val remoteAlerts: Boolean = false,
     val viewerAlerts: ViewerAlerts = ViewerAlerts.ALL,
 
     // The picture
@@ -78,6 +79,7 @@ data class PerchSettings(
     val controlServerEnabled: Boolean = false,
     val controlPort: Int = 8080,
     val controlToken: String = "",
+    val familyCodes: String = "",
     /** Viewers on other networks may find this camera, in builds that have a service for it. */
     val awayEnabled: Boolean = true,
 
@@ -115,7 +117,7 @@ object SettingsCodec {
     const val LEGACY_PLACEHOLDER_ACCOUNT = "perch.backup@gmail.com"
 
     /** Keys whose values are secrets and are stored encrypted. */
-    val SECRET_KEYS = setOf("stream_bearer_token", "control_token")
+    val SECRET_KEYS = setOf("stream_bearer_token", "control_token", "family_codes")
 
     /** Nothing has been saved by a build that knows roles: a new install, or one from before roles. */
     fun isFirstRunWithRoles(store: SettingsStore) = store.getString("role", "").isEmpty()
@@ -138,6 +140,7 @@ object SettingsCodec {
             cameraId = store.getString("camera_id", d.cameraId),
             cameraName = store.getString("camera_name", d.cameraName),
             viewerMode = enumOrDefault(store.getString("viewer_mode", ""), d.viewerMode),
+            remoteAlerts = store.getBoolean("remote_alerts", false),
             viewerAlerts = enumOrDefault(store.getString("viewer_alerts", ""), d.viewerAlerts),
             zoom = store.getFloat("camera_zoom", d.zoom),
             exposure = store.getInt("camera_exposure", d.exposure),
@@ -174,6 +177,7 @@ object SettingsCodec {
             streamCredential = secret("stream_bearer_token"),
             controlServerEnabled = store.getBoolean("control_server_enabled", d.controlServerEnabled),
             controlPort = store.getInt("control_port", d.controlPort),
+            familyCodes = secret("family_codes"),
             controlToken = secret("control_token"),
             awayEnabled = store.getBoolean("away_enabled", d.awayEnabled),
             autoStartOnBoot = store.getBoolean("auto_start_on_boot", d.autoStartOnBoot)
@@ -186,6 +190,7 @@ object SettingsCodec {
         putString("camera_id", s.cameraId)
         putString("camera_name", s.cameraName)
         putString("viewer_mode", s.viewerMode.name)
+        putBoolean("remote_alerts", s.remoteAlerts)
         putString("viewer_alerts", s.viewerAlerts.name)
         putFloat("camera_zoom", s.zoom)
         putInt("camera_exposure", s.exposure)
@@ -221,6 +226,7 @@ object SettingsCodec {
         putString("stream_bearer_token", cipher.encrypt(s.streamCredential))
         putBoolean("control_server_enabled", s.controlServerEnabled)
         putInt("control_port", s.controlPort)
+        putString("family_codes", cipher.encrypt(s.familyCodes))
         putString("control_token", cipher.encrypt(s.controlToken))
         putBoolean("away_enabled", s.awayEnabled)
         putBoolean("auto_start_on_boot", s.autoStartOnBoot)
@@ -296,7 +302,8 @@ class PerchPreferences(context: Context) {
     fun updateSettings(update: (PerchSettings) -> PerchSettings) {
         synchronized(lock) {
             val flow = getOrCreateFlow()
-            val newSettings = update(flow.value)
+            val updated = update(flow.value)
+            val newSettings = if (updated.controlToken != flow.value.controlToken) updated.copy(familyCodes = "") else updated
             SettingsCodec.encode(newSettings, store, cipher)
             flow.value = newSettings
         }

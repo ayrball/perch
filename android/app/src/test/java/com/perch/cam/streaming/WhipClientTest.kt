@@ -43,7 +43,7 @@ private class FakeWhipServer {
         val body = if (length > 0) String(input.readNBytes(length)) else ""
         synchronized(requests) { requests.add(Seen(method, path, headers, body)) }
 
-        val reply = if (method == "POST") (if (status in 200..299) "v=0\r\nanswer" else "nope") else ""
+        val reply = if (method == "POST") (if (status in 200..299) "v=0\r\nanswer" else "private response body: token=example") else ""
         val extra = if (method == "POST" && location != null) "Location: $location\r\n" else ""
         client.getOutputStream().write(
             ("HTTP/1.1 ${if (method == "POST") status else 200} X\r\n${extra}Content-Length: ${reply.length}\r\n" +
@@ -94,12 +94,13 @@ class WhipClientTest {
     }
 
     @Test
-    fun serverErrorsSurfaceStatusAndMessage() {
+    fun serverErrorsKeepOnlyTheStatusAndDiscardTheResponseBody() {
         server.status = 404
         val e = runCatching { WhipClient().publish("$base/perch/whip", "offer", null) }.exceptionOrNull()
         assertTrue(e is WhipClient.WhipException)
         assertEquals(404, (e as WhipClient.WhipException).statusCode)
-        assertTrue(e.message!!.contains("404"))
+        assertEquals("WHIP server answered HTTP 404", e.message)
+        assertEquals("HTTP 404. Check the WHIP URL.", streamFailureDetail(e))
     }
 
     @Test

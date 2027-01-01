@@ -40,13 +40,24 @@ class ControlServer(
     private var acceptThread: Thread? = null
     private var workers: ThreadPoolExecutor? = null
     private val transfers = FileTransfers()
-    private val streams = EventStreams()
+    private val streams = EventStreams(isAuthorized = api::canStreamEvents)
+    private val admission = Any()
 
     /** Sends a new event to every viewer that is connected. */
     fun announce(json: String) = streams.send(json)
 
-    /** After the access code changed. */
-    fun dropViewers() = streams.closeAll()
+    /** Keep each download and alert stream that still has access. */
+    fun dropViewers() {
+        val (downloads, alerts) = synchronized(admission) {
+            transfers.unauthorizedSockets(::isAuthorized) to streams.cancelUnauthorized()
+        }
+        // Preserve download cancellation priority even if an alert socket blocks on close.
+        downloads.forEach { runCatching { it.close() } }
+        alerts.forEach { it.close() }
+    }
+
+    private fun isAuthorized(authorization: String): Boolean =
+        api.isAuthorized(mapOf("authorization" to authorization))
 
     val isRunning: Boolean get() = serverSocket?.isClosed == false
 
@@ -58,7 +69,7 @@ class ControlServer(
             val socket = ServerSocket()
             socket.reuseAddress = true
             socket.bind(InetSocketAddress(port))
-            serverSocket = socket
+            synchronized(admission) { serverSocket = socket }
             // core == max: a ThreadPoolExecutor only grows past its core size when the queue is
             // full, so core 0 would serve everyone through a single worker thread.
             workers = ThreadPoolExecutor(
@@ -70,25 +81,29 @@ class ControlServer(
                 isDaemon = true
                 start()
             }
-            Log.i(tag, "Control API listening on port $port")
+            Log.i(tag, "Control API listening")
             true
-        } catch (e: IOException) {
-            Log.e(tag, "Could not start control API on port $port", e)
+        } catch (_: IOException) {
+            Log.e(tag, "Could not start control API")
             false
         }
     }
 
     @Synchronized
     fun stop() {
+        val (server, alerts) = synchronized(admission) {
+            val current = serverSocket
+            serverSocket = null
+            current to streams.cancelAll()
+        }
         try {
-            serverSocket?.close()
+            server?.close()
         } catch (_: IOException) {
         }
-        serverSocket = null
         workers?.shutdownNow()
         workers = null
         transfers.stop()
-        streams.closeAll()
+        alerts.forEach { it.close() }
         acceptThread = null
         Log.i(tag, "Control API stopped")
     }
@@ -101,41 +116,65 @@ class ControlServer(
                 break // closed by stop()
             }
             try {
-                workers?.execute { handleConnection(client) } ?: client.close()
+                workers?.execute { handleConnection(server, client) } ?: client.close()
             } catch (e: RejectedExecutionException) {
                 client.close() // overloaded: shed load
             }
         }
     }
 
-    private fun handleConnection(socket: Socket) {
+    private fun handleConnection(server: ServerSocket, socket: Socket) {
         var handedOver = false
         socket.let { s ->
             try {
                 s.soTimeout = SOCKET_TIMEOUT_MS
                 val peer = s.inetAddress?.hostAddress ?: "unknown"
                 val reply = respond(s.getInputStream(), peer)
-                if (reply.stream) {
-                    handedOver = true
-                    streams.open(s, reply.head)
-                } else if (reply.file != null) {
-                    // Video can take minutes to send, so it never occupies a control worker.
-                    handedOver = transfers.send(s, reply.head, reply.file, reply.range!!)
-                    if (!handedOver) s.getOutputStream().write(http(503, """{"error":"Too many downloads"}""").head)
+                if (reply.stream || reply.file != null) {
+                    val failure = handoff(server, s, reply)
+                    handedOver = failure == null
+                    if (failure != null) s.getOutputStream().write(failure.head)
                 } else {
                     s.getOutputStream().apply {
                         write(reply.head)
                         flush()
                     }
                 }
-            } catch (e: IOException) {
-                Log.d(tag, "Connection dropped: ${e.message}")
-            } catch (e: Exception) {
-                Log.e(tag, "Unexpected error handling request", e)
+            } catch (_: IOException) {
+                Log.d(tag, "Connection dropped")
+            } catch (_: Exception) {
+                Log.e(tag, "Unexpected error handling request")
             } finally {
                 if (!handedOver) runCatching { s.close() }
             }
         }
+    }
+
+    /** Return null once the transfer or stream owns the socket. */
+    private fun handoff(server: ServerSocket, socket: Socket, reply: Reply): Reply? {
+        if (reply.file != null) transfers.dropStalled()
+        val stream = synchronized(admission) {
+            // A worker can outlive stop() and a subsequent start() on this same instance.
+            if (serverSocket !== server || server.isClosed) {
+                return http(503, """{"error":"Server stopped"}""")
+            }
+            val authorization = reply.authorization
+            if (authorization == null || !isAuthorized(authorization)) {
+                return http(401, """{"error":"Unauthorized"}""")
+            }
+            if (reply.file != null) {
+                // Only enqueue here. The transfer thread does all writes.
+                if (transfers.send(socket, reply.head, reply.file, reply.range!!, authorization)) return null
+                return http(503, """{"error":"Too many downloads"}""")
+            }
+            if (!api.canStreamEvents(authorization)) {
+                return http(403, """{"error":"This family code does not allow that"}""")
+            }
+            streams.prepare(socket, authorization)
+        }
+        // Opening can close an older socket. Never do that under the admission lock.
+        stream.open(reply.head)
+        return null
     }
 
     /** [head] is the complete response, unless [file] follows it. */
@@ -143,14 +182,15 @@ class ControlServer(
         val head: ByteArray,
         val file: File? = null,
         val range: ByteRange? = null,
-        val stream: Boolean = false
+        val stream: Boolean = false,
+        val authorization: String? = null
     )
 
     private fun respond(input: InputStream, peer: String): Reply {
         val request = try {
             readRequest(input, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(requestDeadlineMs))
         } catch (e: BadRequest) {
-            return http(e.status, """{"error":"${e.message}"}""")
+            return http(e.status, """{"error":"${e.publicMessage}"}""")
         }
 
         if (request.method == "OPTIONS") return preflight()
@@ -177,13 +217,16 @@ class ControlServer(
         val result = runBlocking {
             try {
                 api.handle(request)
-            } catch (e: Exception) {
-                Log.e(tag, "Handler failed for ${request.method} ${request.path}", e)
+            } catch (_: Exception) {
+                Log.e(tag, "Control API handler failed")
                 ControlApi.Response(500, """{"error":"Internal error"}""")
             }
         }
-        if (result.stream) return Reply(build(200, result.contentType, null, emptyList()), stream = true)
-        return result.file?.let { fileReply(it, result.contentType, request.headers["range"]) }
+        val authorization = request.headers["authorization"]
+        if (result.stream) return Reply(
+            build(200, result.contentType, null, emptyList()), stream = true, authorization = authorization
+        )
+        return result.file?.let { fileReply(it, result.contentType, request.headers["range"], authorization) }
             ?: http(result.status, result.body, result.contentType, result.headers)
     }
 
@@ -193,7 +236,7 @@ class ControlServer(
         return Reply(build(200, asset.contentType, asset.bytes.size.toLong(), PAGE_HEADERS) + asset.bytes)
     }
 
-    private fun fileReply(file: File, contentType: String, rangeHeader: String?): Reply {
+    private fun fileReply(file: File, contentType: String, rangeHeader: String?, authorization: String?): Reply {
         val size = file.length()
         if (!file.isFile || size == 0L) return http(404, """{"error":"Not found"}""")
         val range = when (val parsed = ByteRange.parse(rangeHeader, size)) {
@@ -207,10 +250,11 @@ class ControlServer(
             add("Accept-Ranges: bytes")
             if (partial) add("Content-Range: bytes ${range.first}-${range.last}/$size")
         }
-        return Reply(build(if (partial) 206 else 200, contentType, range.length, headers), file, range)
+        return Reply(build(if (partial) 206 else 200, contentType, range.length, headers), file, range,
+            authorization = authorization)
     }
 
-    private class BadRequest(val status: Int, message: String) : Exception(message)
+    private class BadRequest(val status: Int, val publicMessage: String) : Exception()
 
     private fun readRequest(input: InputStream, deadlineNs: Long): ControlApi.Request {
         val head = readHead(input, deadlineNs)
@@ -332,6 +376,7 @@ class ControlServer(
         206 -> "Partial Content"
         400 -> "Bad Request"
         401 -> "Unauthorized"
+        403 -> "Forbidden"
         404 -> "Not Found"
         408 -> "Request Timeout"
         405 -> "Method Not Allowed"

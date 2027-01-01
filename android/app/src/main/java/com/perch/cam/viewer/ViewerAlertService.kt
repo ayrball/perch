@@ -1,45 +1,64 @@
 package com.perch.cam.viewer
 
 import android.app.Notification
+import com.perch.cam.away.ViewerTunnels
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.filter
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.ConnectivityManager
-import android.net.Network
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
 import com.perch.cam.MainActivity
+import com.perch.cam.NotificationSlot.VIEWER_STATUS
 import com.perch.cam.PerchApp
 import com.perch.cam.R
+import com.perch.cam.viewer.ViewerAlertPrivacy.ALERT_ID
+import com.perch.cam.viewer.ViewerAlertPrivacy.OFFLINE_ID
 import com.perch.cam.receiver.ResumeNotifier
 import com.perch.cam.data.PerchPreferences
-import com.perch.cam.data.PhoneRole
-import com.perch.cam.data.ViewerAlerts
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
+
+/** The warning waits only for the stream that finished catch-up before its deadline. */
+internal class AlertWarningGrace(private val graceMs: Long = 60_000L) {
+    private val waiting = AtomicReference<CompletableDeferred<Unit>?>(null)
+
+    fun afterCatchUp() {
+        waiting.set(CompletableDeferred())
+    }
+
+    fun finishAttempt() {
+        waiting.getAndSet(null)?.complete(Unit)
+    }
+
+    suspend fun awaitCurrentAttempt() {
+        val attempt = waiting.get() ?: return
+        withTimeoutOrNull(graceMs) { attempt.await() }
+    }
+}
 
 /**
  * Tells this phone about people and motion at the paired cameras. It keeps one quiet connection
@@ -50,19 +69,16 @@ class ViewerAlertService : Service() {
 
     private val tag = "Perch:ViewerAlerts"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val watchers = HashMap<String, Job>()
+    private var watchers: AlertWatchers? = null
     private val connected = ConcurrentHashMap.newKeySet<String>()
     /** Cameras with an older Perch that cannot send alerts. */
     private val outdated = ConcurrentHashMap.newKeySet<String>()
-    private val networkBack = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val seen by lazy { getSharedPreferences("perch_alerts_seen", Context.MODE_PRIVATE) }
+    private val viewerPrefs by lazy { ViewerAlertPrivacy.preferences(this) }
     private lateinit var preferences: PerchPreferences
     private lateinit var wakeLock: PowerManager.WakeLock
-    private var total = 0
-
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) { networkBack.tryEmit(Unit) }
-    }
+    @Volatile private var total = 0
+    private val liveOnly = ConcurrentHashMap.newKeySet<String>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -71,149 +87,186 @@ class ViewerAlertService : Service() {
         preferences = PerchPreferences(this)
         wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Perch::Alert").apply { setReferenceCounted(false) }
-        runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback) }
+    }
 
-        val store = CameraStore.get(this)
-        scope.launch {
-            combine(store.cameras, preferences.settingsFlow) { cameras, s -> if (isWanted(s.role, s.viewerAlerts)) cameras else emptyList() }
-                .map { list -> list.map { it.id } }
-                .distinctUntilChanged()
-                .collect(::watch)
-        }
+    private fun observeCameras(startId: Int) {
+        val observer = watchers ?: AlertWatchers(
+            scope, CameraStore.get(this).snapshots, preferences.settingsFlow,
+            remove = { id ->
+                cancelOffline(id)
+                connected.remove(id)
+                outdated.remove(id)
+                liveOnly.remove(id)
+            },
+            count = { size ->
+                total = size
+                if (size > 0) showState()
+            },
+            stop = { id -> stopSelfResult(id) },
+            watch = { pairing, remote ->
+                val tunnels = ViewerTunnels.get(this@ViewerAlertService)
+                watchCamera(pairing, CameraClient(
+                    away = tunnels.takeIf { remote },
+                    lanNetwork = viewerNetwork(this@ViewerAlertService, tunnels.networks),
+                    camera = pairing::current
+                ))
+            }
+        ).also { watchers = it }
+        observer.start(startId)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
-        try {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, ongoing(), type)
-        } catch (e: Exception) {
-            Log.w(tag, "Could not stay connected in the background", e)
-            ResumeNotifier.notify(this, ResumeNotifier.Reason.ALERTS_BLOCKED)
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        ResumeNotifier.cancel(this)
+        // A sticky restart can enter here without a request from the receiver or viewer.
+        val plan = AlertStart.decide(preferences.settingsFlow.value) { CameraStore.get(this).snapshots.value }
+        val started = plan.promote(
+            foreground = { ServiceCompat.startForeground(this, VIEWER_STATUS.id, ongoing(), type) },
+            warn = { ResumeNotifier.notify(this, ResumeNotifier.Reason.ALERTS_BLOCKED) },
+            stop = { stopSelfResult(startId) },
+            clear = { ResumeNotifier.cancelViewer(this) }
+        )
+        if (!started) return START_NOT_STICKY
+        observeCameras(startId)
         return START_STICKY
     }
 
-    private fun watch(ids: List<String>) {
-        if (ids.isEmpty()) {
-            stopSelf()
-            return
+    private suspend fun watchCamera(pairing: AlertPairing, client: CameraClient): Unit = coroutineScope {
+        val id = pairing.id
+        var warning: Job? = null
+        val grace = AlertWarningGrace()
+        val tunnels = ViewerTunnels.get(this@ViewerAlertService)
+        val networks = tunnels.networks
+        val cameraBack = tunnels.cameraBack.filter { it == id }.map { Unit }
+        val delivery = AlertDelivery(
+            cameraId = id,
+            read = { seen.getLong(id, -1L) },
+            save = { eventId -> pairing.saveSeen(eventId) { remember(id, it) } },
+            choice = { preferences.settingsFlow.value.viewerAlerts },
+            notify = { event, more, whenMs -> show(client, pairing, event, more, whenMs) }
+        )
+        fun markConnected() {
+            outdated.remove(id)
+            if (connected.add(id)) showState()
         }
-        total = ids.size
-        watchers.keys.filterNot { it in ids }.forEach { watchers.remove(it)?.cancel(); connected.remove(it); outdated.remove(it) }
-        val store = CameraStore.get(this)
-        ids.forEach { id ->
-            watchers.getOrPut(id) {
-                scope.launch {
-                    watchCamera(id, CameraClient { store.cameras.value.first { it.id == id } }) {
-                        store.cameras.value.firstOrNull { it.id == id }?.name ?: "Camera"
-                    }
-                }
-            }
+        suspend fun clearWarning() {
+            val pending = warning
+            warning = null // A network change can cancel the join below.
+            ViewerNotifications.clearWarning(pending, grace) { cancelOffline(id) }
         }
-        showState()
-    }
-
-    private suspend fun watchCamera(id: String, client: CameraClient, name: () -> String) {
         var failures = 0
         while (true) {
+            val expected = client.prepareAlertRoute(networks)
             var outdatedNow = false
             try {
-                client.watchEvents(
-                    onOpen = {
-                        failures = 0
-                        connected.add(id)
-                        outdated.remove(id)
-                        showState()
-                        catchUp(id, client, name)
-                    },
-                    onEvent = { event ->
-                        // The phone may fall asleep again right after the message arrived.
-                        wakeLock.acquire(WAKE_MS)
-                        if (event.id > seen.getLong(id, 0L)) {
-                            remember(id, event.id)
-                            if (AlertFilter.wants(event, preferences.settingsFlow.value.viewerAlerts)) show(client, name(), event, 0)
+                networks.watch(expected) {
+                    client.watchEvents(
+                        onOpen = { cameraNow ->
+                            pairing.current()
+                            delivery.catchUp(cameraNow, client::events)
+                            // A quiet camera waits 50 seconds before its first heartbeat.
+                            // Only the initial connection can show as connected on headers.
+                            currentCoroutineContext().ensureActive()
+                            grace.afterCatchUp()
+                            if (warning == null && failures == 0) markConnected()
+                        },
+                        onHealthy = {
+                            pairing.current()
+                            clearWarning()
+                            failures = 0
+                            markConnected()
+                        },
+                        onEvent = { event ->
+                            // The phone may fall asleep again right after the message arrived.
+                            pairing.current()
+                            wakeLock.acquire(WAKE_MS)
+                            delivery.live(event)
                         }
-                    }
-                )
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (e is CameraHttpException && e.status == 403) {
+                    clearWarning()
+                    connected.remove(id)
+                    liveOnly.add(id)
+                    showState()
+                    return@coroutineScope
+                }
                 outdatedNow = e is CameraHttpException && e.status == 404
-                Log.d(tag, "Lost ${id.take(8)}: ${e.message}")
+                Log.d(tag, "Lost camera alert connection")
+            } finally {
+                grace.finishAttempt()
             }
             connected.remove(id)
             if (outdatedNow) outdated.add(id) else outdated.remove(id)
             showState()
+            if (warning == null) warning = launch {
+                delay(120_000)
+                val coroutine = currentCoroutineContext()
+                ViewerNotifications.offline(grace) {
+                    pairing.commit { camera ->
+                        coroutine.ensureActive()
+                        val locked = ViewerAlertPrivacy.locked(viewerPrefs)
+                        getSystemService(NotificationManager::class.java).notify(id, OFFLINE_ID,
+                            ViewerAlertPrivacy.offlineNotification(this@ViewerAlertService, id, camera.name, locked))
+                    }
+                }
+            }
+            if (networks.generation != expected) continue
             failures++
             val wait = if (outdatedNow) LONGEST_WAIT_MS else minOf(5_000L shl (failures - 1).coerceIn(0, 6), LONGEST_WAIT_MS)
-            // A phone that comes home gets its Wi-Fi back: do not wait for the timer then.
-            withTimeoutOrNull(wait) { networkBack.first() }
+            // Compare with the attempt, even if the network changed before we started waiting.
+            withTimeoutOrNull(wait) {
+                merge(networks.changes.filter { it != expected }.map { Unit }, cameraBack).first()
+            }
         }
-    }
-
-    private suspend fun catchUp(id: String, client: CameraClient, name: () -> String) {
-        val now = System.currentTimeMillis()
-        val events = client.events(now - AlertFilter.STILL_NEWS_MS, now + 60_000)
-        val newest = events.maxOfOrNull { it.id } ?: return
-        val last = seen.getLong(id, -1L)
-        // A camera that was erased starts counting from 1 again.
-        if (last >= 0 && last <= newest) {
-            val missed = AlertFilter.missed(events, last, preferences.settingsFlow.value.viewerAlerts, now)
-            missed.lastOrNull()?.let { show(client, name(), it, missed.size - 1) }
-        }
-        remember(id, newest)
     }
 
     private fun remember(id: String, eventId: Long) = seen.edit().putLong(id, eventId).apply()
 
-    private suspend fun show(client: CameraClient, camera: String, event: CameraEvent, more: Int) {
-        val picture = if (!event.hasSnapshot) null else withTimeoutOrNull(8_000) {
-            runCatching { client.snapshot(event.id) }.getOrNull()?.let(::decode)
+    private suspend fun show(client: CameraClient, pairing: AlertPairing, event: CameraEvent, more: Int, whenMs: Long) {
+        if (event.cameraId != pairing.id) return
+        val picture = ViewerAlertPrivacy.fetchPicture(viewerPrefs, event.hasSnapshot) {
+            withTimeoutOrNull(8_000) {
+                try {
+                    pairing.fetchSnapshot(event.cameraId) {
+                        client.snapshotBitmap(event.id, maxEdge = 960)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            }
         }
-        val open = Intent(this, MainActivity::class.java)
-            .putExtra(MainActivity.EXTRA_CAMERA_ID, event.cameraId)
-            .putExtra(MainActivity.EXTRA_SHOW_DAY, event.kind == EventKind.MESSAGE)
-            .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        val tap = PendingIntent.getActivity(
-            this, event.cameraId.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val text = if (more > 0) "$camera, and $more more" else camera
-        val builder = NotificationCompat.Builder(this, PerchApp.CHANNEL_ALERTS_ID)
-            .setSmallIcon(R.drawable.ic_notification).setColor(PerchApp.COLOR)
-            .setContentTitle(event.title)
-            .setContentText(text)
-            .setWhen(event.timestamp)
-            .setShowWhen(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_EVENT)
-            // The picture shows somebody's home, so a locked phone shows only that there is news.
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setAutoCancel(true)
-            .setContentIntent(tap)
-        if (picture != null) {
-            builder.setLargeIcon(picture)
-                .setStyle(NotificationCompat.BigPictureStyle().bigPicture(picture).bigLargeIcon(null as Bitmap?))
+        val coroutine = currentCoroutineContext()
+        pairing.commit { camera ->
+            coroutine.ensureActive()
+            val locked = ViewerAlertPrivacy.locked(viewerPrefs)
+            val notification = ViewerAlertPrivacy.eventNotification(this, camera.name, event, more, whenMs, picture, locked)
+            getSystemService(NotificationManager::class.java).notify(event.cameraId, ALERT_ID, notification)
         }
-        // One notification per camera: the newest replaces the one before.
-        getSystemService(NotificationManager::class.java).notify(event.cameraId, ALERT_ID, builder.build())
     }
 
-    private fun decode(jpeg: ByteArray): Bitmap? =
-        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = 2 })
+    private fun cancelOffline(id: String?) = ViewerNotifications.optional {
+        getSystemService(NotificationManager::class.java).cancel(id, OFFLINE_ID)
+    }
 
-    private fun showState() = getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, ongoing())
+    private fun showState() = ViewerNotifications.optional {
+        VIEWER_STATUS.post(this, ongoing())
+    }
 
     private fun ongoing(): Notification {
         val here = connected.size
+        val watching = (total - liveOnly.size).coerceAtLeast(0)
         val text = when {
             total == 0 -> "Connecting to your cameras"
-            here == total -> if (total == 1) "Connected to your camera" else "Connected to all $total cameras"
+            watching == 0 -> "Live-only codes have no alerts"
+            here == watching -> if (watching == 1) "Connected to your camera" else "Connected to all $watching cameras"
             outdated.isNotEmpty() -> "Update Perch on your camera phone to get its alerts"
-            here == 0 -> if (total == 1) "Your camera is not reachable now" else "Your cameras are not reachable now"
-            else -> "Connected to $here of $total cameras"
+            here == 0 -> if (watching == 1) "Your camera is not reachable now" else "Your cameras are not reachable now"
+            else -> "Connected to $here of $watching cameras"
         }
         val tap = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, PerchApp.CHANNEL_WATCHING_ID)
@@ -229,29 +282,32 @@ class ViewerAlertService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback) }
         scope.cancel()
-        if (wakeLock.isHeld) wakeLock.release()
-        getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+        ViewerNotifications.shutdown(
+            clearOffline = {
+                if (watchers != null) {
+                    getSystemService(NotificationManager::class.java).activeNotifications
+                        .filter { it.id == OFFLINE_ID }.forEach { cancelOffline(it.tag) }
+                }
+            },
+            release = { if (wakeLock.isHeld) wakeLock.release() },
+            cancelStatus = { VIEWER_STATUS.cancel(this) }
+        )
     }
 
     companion object {
-        private const val NOTIFICATION_ID = 3001
-        private const val ALERT_ID = 3002
         private const val WAKE_MS = 15_000L
         private const val LONGEST_WAIT_MS = 5 * 60_000L
-
-        private fun isWanted(role: PhoneRole, alerts: ViewerAlerts) = role == PhoneRole.VIEWER && alerts != ViewerAlerts.OFF
 
         /** Starts it when this phone is a viewer with cameras. It stops by itself. */
         fun startIfWanted(context: Context) {
             val s = PerchPreferences(context).settingsFlow.value
-            if (!isWanted(s.role, s.viewerAlerts) || CameraStore.get(context).cameras.value.isEmpty()) return
-            try {
-                ContextCompat.startForegroundService(context, Intent(context, ViewerAlertService::class.java))
-            } catch (e: Exception) {
-                Log.w("Perch:ViewerAlerts", "Android did not allow the start", e)
-            }
+            val plan = AlertStart.decide(s) { CameraStore.get(context).snapshots.value }
+            plan.request(
+                start = { context.startForegroundService(Intent(context, ViewerAlertService::class.java)) != null },
+                warn = { ResumeNotifier.notify(context, ResumeNotifier.Reason.ALERTS_BLOCKED) },
+                clear = { ResumeNotifier.cancelViewer(context) }
+            )
         }
     }
 }
