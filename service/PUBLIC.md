@@ -52,7 +52,10 @@ The Worker needs no Auth0 client secret and stores no access tokens.
 
 ## Proposed Client Contract
 
-Both devices must use the same Auth0 user. Accounts have separate rooms even with identical keys.
+The owner's devices must use the same Auth0 user. Accounts have separate rooms even with identical keys.
+A family member signs in with their own account. The camera opens one shared room for each family code.
+Only a device with that family code can enter it. The first account that opens it as the camera owns it.
+Other accounts can only watch. After the camera moves to another account, make new family codes. The camera's account pays for its relay use.
 Host the viewer on the Worker origin. There is no cross-origin API support.
 
 Use Authorization Code with PKCE. PKCE binds sign-in to the initiating client.
@@ -84,6 +87,7 @@ All response times use Unix milliseconds.
 - `GET /v1/account` returns HTTP 200 with the account ID, plan and counters.
 - `POST /v1/tickets` accepts `Content-Type: application/json` and up to 1024 bytes.
   Send `{"room":"<existing 64-character lowercase hex room hash>","role":"viewer"}` or use `"camera"`.
+  Add `"shared":true` on both sides for the room of a family code, and only there.
   HTTP 201 returns `{"ticket":"<opaque value>","expiresAt":1798502400000}`.
 
 Example account response
@@ -93,9 +97,12 @@ Example account response
   "accountId": "<64 lowercase hex characters>",
   "plan": "free",
   "expiresAt": null,
-  "limits": { "tickets": 60, "relayGrants": 0 },
-  "usage": { "tickets": 2, "relayGrants": 0 },
-  "resetsAt": 1798502400000
+  "limits": { "tickets": 60, "cameraTickets": 240, "familyTickets": 240, "relayGrants": 0 },
+  "usage": { "tickets": 2, "cameraTickets": 1, "familyTickets": 0, "relayGrants": 0 },
+  "resetsAt": 1798502400000,
+  "subscribed": false,
+  "checkout": false,
+  "manage": false
 }
 ```
 
@@ -123,6 +130,10 @@ Leave Stripe settings absent for free accounts only.
 
 For optional [Stripe test checkout](https://docs.stripe.com/api/checkout/sessions/create), store `STRIPE_TEST_SECRET_KEY` as a Worker secret. Use a test key only. Set `CHECKOUT_ORIGIN` to the HTTPS viewer origin with no trailing slash, path or port. The signed webhook controls subscription status. The checkout return page alone grants no access.
 
+An account has one open checkout page at a time, for 31 minutes. It gets none while a subscription can still charge, also when a payment is late.
+`POST /v1/portal` returns the Stripe customer page, where a customer can cancel. Turn on cancellation in the test customer portal settings first.
+To change the price, put the earlier price IDs in `STRIPE_TEST_OLD_PRICES`, separated by commas. Otherwise current subscribers lose the plan.
+
 1. Use a dedicated Stripe test environment. Select one recurring test price.
 2. Set `STRIPE_TEST_PRICE` to its `price_...` ID.
 3. Configure a test snapshot event destination at `https://<worker>/v1/stripe/webhook`.
@@ -139,18 +150,21 @@ It rejects live events, connected-account events and bodies over 128 KiB.
 Only an active, unpaused test subscription with the configured test price grants `plus_test`.
 The account response gives its period end in `expiresAt`. Scheduled cancellation retains access through the active period.
 An inactive status, pause, deletion or price removal ends access on event receipt.
-Older events cannot replace newer state. Revocation wins a timestamp tie.
-If activation ties with a refusal, send a later test update.
+Older events cannot replace newer state. An `incomplete` status never replaces another one from the same second.
+Otherwise revocation wins a timestamp tie. If activation ties with a refusal, send a later test update.
+Subscriptions without `perch_account` belong to another product. The service answers HTTP 200 and ignores them.
 There is no background reconciliation. Monitor failed deliveries and retry them.
 
 ## Usage and Relay Limits
 
-| Plan | Tickets per UTC day | Relay requests per UTC day |
-| --- | ---: | ---: |
-| free | 60 | 0 |
-| plus_test | 600 | 48 |
+| Plan | Viewer tickets per UTC day | Camera tickets per UTC day | Family room tickets per UTC day | Relay requests per UTC day |
+| --- | ---: | ---: | ---: | ---: |
+| free | 60 | 240 | 240 | 0 |
+| plus_test | 600 | 960 | 960 | 48 |
 
-Each issued ticket counts, including unused tickets. An account can hold 16 pending tickets.
+Each issued ticket counts, including unused tickets. An account can hold 16 pending tickets for each role.
+Viewers can never use the tickets of a camera. When a camera reconnects it uses one camera ticket, and one family room ticket for each family code.
+Both clients wait longer after each ticket without a connection, up to 30 minutes. One open viewer uses fewer than 60 a day for each camera.
 The IP limit is 120 requests per minute per group for connections, account calls and billing.
 The existing room limits still apply. Open sockets can outlive a token or plan.
 The service checks the current plan again before each public relay request.
@@ -163,7 +177,10 @@ Private credentials retain their 12-hour lifetime. Public requests have a deploy
 A reservation counts even if a later check or provider request fails.
 One connection can require two requests. Limits control credential requests. They cannot cap bandwidth or total cost.
 A denial returns STUN addresses for direct connections. Strict networks may then fail.
-Disabling relay stops new grants. It cannot recall issued credentials or end established media sessions.
+Disabling relay stops new grants. It does not recall issued credentials or end established media sessions.
+When a plan ends by a Stripe event, the service revokes the credentials that it issued to that account.
+If Cloudflare refuses, the webhook returns HTTP 503 and Stripe sends the event again.
+Each public credential carries the account ID as `customIdentifier`, so Cloudflare's analytics show use by account.
 A test subscription does not prove payment. Keep real relay disabled during testing.
 
 ## Optional Android Push

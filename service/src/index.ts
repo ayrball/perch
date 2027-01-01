@@ -1,5 +1,5 @@
 export { PushRegistry, PushTarget } from './push'
-import { accountRequest, accountRoutes, redeem, relayAllowed, WEBHOOK, type AccountConfig } from './accounts'
+import { accountRequest, accountRoutes, redeem, relayAllowed, relayGranted, WEBHOOK, type AccountConfig } from './accounts'
 export { Account } from './accounts'
 import { DurableObject } from 'cloudflare:workers'
 
@@ -74,13 +74,16 @@ export default {
     const key = /(?:^|,)\s*key\.([0-9a-f]{64})\s*(?:,|$)/.exec(request.headers.get('Sec-WebSocket-Protocol') ?? '')?.[1]
     if (!key || (await sha256(key)) !== match[1]) return json(403, 'Wrong key')
 
-    const accountId = isPublic
+    const ticket = isPublic
       ? await redeem(env, request.headers.get('Sec-WebSocket-Protocol') ?? '', match[1]!, match[2]!)
       : undefined
-    if (isPublic && !accountId) return json(401, 'Valid ticket required')
-    const name = accountId ? accountId + ':' + match[1] : match[1]!
+    if (isPublic && !ticket) return json(401, 'Valid ticket required')
+    const accountId = ticket?.accountId
+    // A family member has an account of their own. The camera opens that room on purpose, and only the key lets anybody in.
+    const name = ticket ? (ticket.shared ? 'family' : accountId) + ':' + match[1] : match[1]!
     const headers = new Headers({ Upgrade: 'websocket' })
     if (accountId) headers.set('X-Account', accountId)
+    if (ticket?.shared) headers.set('X-Shared', '1')
     return env.ROOMS.get(env.ROOMS.idFromName(name)).fetch(
       new Request(`https://room/${match[2]}`, { headers }),
     )
@@ -97,6 +100,13 @@ async function sha256(hex: string): Promise<string> {
 export class Room extends DurableObject<Env> {
   override async fetch(request: Request): Promise<Response> {
     const role = new URL(request.url).pathname === '/camera' ? 'camera' : 'viewer'
+    if (role === 'camera' && request.headers.has('X-Shared')) {
+      // Family members know the key too. Only the account that opened the room can be its camera.
+      const account = request.headers.get('X-Account')
+      const owner = await this.ctx.storage.get<string>('owner')
+      if (owner && owner !== account) return json(403, 'Another account owns this camera')
+      if (!owner) await this.ctx.storage.put('owner', account)
+    }
     if (role === 'camera') {
       // A phone that changed networks leaves its old connection behind.
       for (const old of this.ctx.getWebSockets('camera')) old.close(4000, 'replaced')
@@ -118,7 +128,7 @@ export class Room extends DurableObject<Env> {
         for (const viewer of waiting) send(viewer, ready)
       }
     } else if (this.camera()) {
-      send(pair[1], await this.ready(accountId))
+      send(pair[1], await this.ready(this.owner()))
     } else {
       send(pair[1], { t: 'away' })
     }
@@ -138,7 +148,7 @@ export class Room extends DurableObject<Env> {
     if (typeof body?.data !== 'string') return
     if (seat.role === 'viewer' && body.t === 'offer') {
       const camera = this.camera()
-      if (camera) send(camera, { t: 'offer', from: seat.id, data: body.data, ice: await this.ice(seat.accountId) })
+      if (camera) send(camera, { t: 'offer', from: seat.id, data: body.data, ice: await this.ice(this.owner()) })
       else send(socket, { t: 'away' })
     } else if (seat.role === 'camera' && body.t === 'answer') {
       const viewer = this.viewers().find(item => (item.deserializeAttachment() as Seat).id === body.to)
@@ -156,6 +166,11 @@ export class Room extends DurableObject<Env> {
 
   private camera(): WebSocket | undefined {
     return this.ctx.getWebSockets('camera').filter(open).at(-1)
+  }
+
+  /** The camera's account pays for the relay, also when a family member watches. */
+  private owner(): string | undefined {
+    return (this.camera()?.deserializeAttachment() as Seat | undefined)?.accountId
   }
 
   /** Oldest first. */
@@ -189,14 +204,17 @@ export class Room extends DurableObject<Env> {
         {
           method: 'POST',
           headers: { Authorization: `Bearer ${env.TURN_KEY_API_TOKEN}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ttl: isPublic ? PUBLIC_ICE_SECONDS : ICE_SECONDS }),
+          body: JSON.stringify(accountId ? { ttl: PUBLIC_ICE_SECONDS, customIdentifier: accountId } : { ttl: ICE_SECONDS }),
           signal: AbortSignal.timeout(3000),
         },
       )
       if (!response.ok) throw new Error(`status ${response.status}`)
       const servers = pick(((await response.json()) as { iceServers: IceServer[] }).iceServers)
       if (servers.length === 0) throw new Error('no usable address')
-      if (!isPublic) await this.ctx.storage.put('ice', { at: Date.now(), servers })
+      if (accountId) {
+        const usernames = [...new Set(servers.flatMap(server => server.username ?? []))]
+        if (!await relayGranted(env, accountId, usernames, Date.now() + PUBLIC_ICE_SECONDS * 1000)) return [STUN]
+      } else await this.ctx.storage.put('ice', { at: Date.now(), servers })
       return servers
     } catch {
       console.error('No relay access')

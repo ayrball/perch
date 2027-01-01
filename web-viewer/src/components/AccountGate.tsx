@@ -1,8 +1,8 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import { checkoutTestPlan, accountEvents, configured, publicMode, returnUrl, startAccount, type Session } from '../lib/account'
+import { checkoutTestPlan, accountEvents, configured, managePlan, publicMode, returnUrl, startAccount, type Session } from '../lib/account'
 import { stopWaiting } from '../lib/tunnel'
 
-const Account = createContext<{ id: string; plan?: string; checkout?: boolean; logout: () => void } | null>(null)
+const Account = createContext<{ id: string; plan?: string; checkout?: boolean; manage?: boolean; logout: () => void } | null>(null)
 export const useAccount = () => useContext(Account)
 
 export function SignOut() {
@@ -14,7 +14,11 @@ export function SignOut() {
       setState('busy')
       checkoutTestPlan().catch(() => setState('error'))
     }}>Try Plus in test checkout</button>}
-    {state === 'error' && <p role="alert">Test checkout is unavailable.</p>}
+    {account.manage && <button className="button" disabled={state === 'busy'} onClick={() => {
+      setState('busy')
+      managePlan().catch(() => setState('error'))
+    }}>Manage or cancel plan</button>}
+    {state === 'error' && <p role="alert">The plan page is unavailable. Try again later.</p>}
     <button className="button" onClick={account.logout}>Sign out</button>
   </div>
 }
@@ -74,7 +78,7 @@ function Hosted({ children }: { children: ReactNode }) {
 
   if (busy) return <main className="first-run" role="status">Checking account…</main>
   if (session?.accountId) return (
-    <Account.Provider value={{ id: session.accountId, plan: session.plan, checkout: session.checkout, logout: () => void redirect(true) }}>
+    <Account.Provider value={{ id: session.accountId, plan: session.plan, checkout: session.checkout, manage: session.manage, logout: () => void redirect(true) }}>
       {limited && <p className="notice" role="status">Ticket limit reached. Perch will wait at least one minute before retrying.</p>}
       {children}
     </Account.Provider>

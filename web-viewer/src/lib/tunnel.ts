@@ -1,5 +1,5 @@
-import { publicMode, viewerTicket } from './account'
-import { NetworkError } from './api'
+import { forgetAttempts, publicMode, viewerTicket } from './account'
+import { isGuestCode, NetworkError } from './api'
 import { awayKeys, canSeal, type AwayKeys } from './awayKeys'
 import { tunnelRequestAllowed, waitForIceGathering } from './whep'
 
@@ -39,6 +39,8 @@ let opened = 0
 
 /** Longer than this nobody waits for a camera on one connection. */
 const ABSENT_MS = 2 * 60_000
+/** With an account each new connection costs a ticket, and a day has only 60. */
+const ABSENT_ACCOUNT_MS = 30 * 60_000
 /** Cameras that are not at the service now. One open connection hears when each comes back. */
 const absent = new Map<string, WebSocket>()
 
@@ -74,13 +76,14 @@ function waitForCamera(room: string, token: string, socket: WebSocket, pairing?:
     socket.onmessage = socket.onclose = socket.onerror = null
     socket.close()
   }
-  const timer = setTimeout(end, ABSENT_MS)
+  const timer = setTimeout(end, publicMode() ? ABSENT_ACCOUNT_MS : ABSENT_MS)
   absent.set(room, socket)
   pairing?.addEventListener('abort', end)
   socket.onclose = socket.onerror = end
   socket.onmessage = event => {
     if (absent.get(room) !== socket || !String(event.data).includes('"ready"')) return
     end()
+    forgetAttempts(room)
     cameraBack.forEach(listener => listener(token))
   }
 }
@@ -90,13 +93,13 @@ export async function openTunnel(
 ): Promise<Tunnel> {
   const keys = await awayKeys(token)
   if (signal.aborted || absent.has(keys.room)) throw new NetworkError()
-  const ticket = publicMode() ? await viewerTicket(service, keys.room, signal) : null
+  const ticket = publicMode() ? await viewerTicket(service, keys.room, signal, isGuestCode(token)) : null
   if (signal.aborted) throw new NetworkError()
 
   let pc: RTCPeerConnection | null = null
   const cleanUp: (() => void)[] = []
   try {
-    return await new Promise<Tunnel>((resolve, reject) => {
+    const tunnel = await new Promise<Tunnel>((resolve, reject) => {
       const fail = () => reject(new NetworkError())
       signal.addEventListener('abort', fail)
       cleanUp.push(() => signal.removeEventListener('abort', fail))
@@ -128,6 +131,8 @@ export async function openTunnel(
       // The two devices need no introduction any more.
       cleanUp.push(() => absent.get(keys.room) !== socket && socket.close())
     })
+    forgetAttempts(keys.room)
+    return tunnel
   } catch (error) {
     ;(pc as RTCPeerConnection | null)?.close()
     throw error

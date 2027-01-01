@@ -20,7 +20,8 @@ class FamilyCode(val token: String, val name: String, val clips: Boolean) {
         private val media = Regex("/api/(events/[0-9]+/snapshot|clips/[0-9]+/video)")
         private val session = Regex("/api/whep/[a-zA-Z0-9-]+")
         private val pattern = Regex("g[a-f0-9]{16}[.][A-Za-z0-9]{32}")
-        fun selector(token: String) = if (pattern.matches(token)) "&guest=" + token.substringBefore('.') else ""
+        fun isFamily(token: String) = pattern.matches(token)
+        fun selector(token: String) = if (isFamily(token)) "&guest=" + token.substringBefore('.') else ""
         fun create(name: String, clips: Boolean) = FamilyCode(
             "g" + UUID.randomUUID().toString().replace("-", "").take(16) + "." + PerchPreferences.generateToken(),
             name.trim().take(32), clips

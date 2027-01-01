@@ -54,7 +54,7 @@ internal class ServiceSocket(service: String, keys: AwayKeys, role: String) {
                     // The camera may start before settings open. Wait without polling or using tickets.
                     val session = if (role == "camera") account.login.first { it != null } else account.login.value
                     checkNotNull(session)
-                    val ticket = account.ticket(session, service, keys.room, role)
+                    val ticket = account.ticket(session, service, keys.room, role, keys.shared)
                     check(account.login.value === session)
                     open(service, keys, role, ticket)
                     account.login.first { it !== session }

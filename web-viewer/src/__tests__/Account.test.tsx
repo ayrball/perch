@@ -116,6 +116,66 @@ describe('Hosted accounts', () => {
     expect(sdk.token).toHaveBeenLastCalledWith(expect.objectContaining({ cacheMode: 'off' }))
   })
 
+  it('keeps a page without a way to its camera below the daily tickets', async () => {
+    vi.resetModules()
+    const account = await import('../lib/account')
+    await account.startAccount()
+    network.mockClear()
+    const clock = vi.spyOn(Date, 'now')
+    const start = new Date().getTime()
+    const ask = (address = room) => account.viewerTicket(service, address, new AbortController().signal).then(() => true, () => false)
+    try {
+      let used = 0
+      // The page searches about every 30 seconds, for a whole day.
+      for (let at = 0; at < 86_400_000; at += 30_000) {
+        clock.mockReturnValue(start + at)
+        if (await ask()) used++
+      }
+      expect(used).toBeGreaterThan(40)
+      expect(used).toBeLessThan(60)
+      expect(network).toHaveBeenCalledTimes(used)
+      for (let i = 0; i < 4; i++) await ask()
+      expect(await ask()).toBe(false)
+      account.allowAttempt()
+      expect(await ask()).toBe(true)
+      expect(await ask()).toBe(false)
+      expect(await ask('c'.repeat(64))).toBe(true)
+      account.forgetAttempts(room)
+      expect(await ask()).toBe(true)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('asks for a shared room only with a family code', async () => {
+    vi.resetModules()
+    const { startAccount } = await import('../lib/account')
+    const { openTunnel } = await import('../lib/tunnel')
+    await startAccount()
+    vi.stubGlobal('WebSocket', class { close() {} })
+    const code = 'g0123456789abcdef.' + 'A'.repeat(32)
+    const abort = new AbortController()
+    network.mockClear()
+    const opening = openTunnel(service, code, abort.signal)
+    await vi.waitFor(() => expect(network).toHaveBeenCalledOnce())
+    expect(JSON.parse(String(network.mock.calls[0][1].body))).toEqual({ room: (await awayKeys(code)).room, role: 'viewer', shared: true })
+    abort.abort()
+    await expect(opening).rejects.toThrow()
+  })
+
+  it('offers the customer page only to customers, and opens only Stripe', async () => {
+    vi.resetModules()
+    network.mockResolvedValueOnce(Response.json({ accountId, plan: 'plus_test', checkout: false, manage: true }))
+    const { App: Fresh } = await import('../App')
+    render(<Fresh />)
+    const manage = await screen.findByRole('button', { name: 'Manage or cancel plan' })
+    expect(screen.queryByRole('button', { name: 'Try Plus in test checkout' })).toBeNull()
+    network.mockResolvedValueOnce(Response.json({ url: 'https://stripe.invalid/' }, { status: 201 }))
+    fireEvent.click(manage)
+    expect((await screen.findByRole('alert')).textContent).toContain('plan page is unavailable')
+    expect(network).toHaveBeenLastCalledWith(service + '/v1/portal', expect.objectContaining({ method: 'POST' }))
+  })
+
   it('never opens a socket when a ticket is malformed or refused twice', async () => {
     vi.resetModules()
     const { startAccount } = await import('../lib/account')

@@ -31,7 +31,7 @@ export function newRoom() {
   return { key: key.toString('hex'), room: createHash('sha256').update(key).digest('hex') }
 }
 
-export async function fixture(overrides = {}, provider) {
+export async function fixture(overrides = {}, provider, username) {
   const { publicKey, privateKey } = await generateKeyPair('RS256')
   const jwk = { ...await exportJWK(publicKey), kid: 'fixture', alg: 'RS256' }
   const issuer = 'https://login.invalid/'
@@ -46,7 +46,7 @@ export async function fixture(overrides = {}, provider) {
     if (request.url === issuer + '.well-known/jwks.json') return Response.json({ keys: [jwk] })
     if (request.url === 'https://rtc.live.cloudflare.com/v1/turn/keys/fixture/credentials/generate-ice-servers') {
       grants.push(await request.json())
-      return Response.json({ iceServers: [{ urls: ['turn:fixture:3478?transport=udp'], credential: 'fake' }] })
+      return Response.json({ iceServers: [{ urls: ['turn:fixture:3478?transport=udp'], credential: 'fake', ...(username && { username }) }] })
     }
     return provider ? provider(request) : Response.error()
   })

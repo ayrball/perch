@@ -20,6 +20,8 @@ export interface Session {
   failed?: boolean
   plan?: string
   checkout?: boolean
+  /** There is a customer page at Stripe, where a plan can be cancelled. */
+  manage?: boolean
 }
 
 // React StrictMode can mount twice. Only redeem the redirect code once.
@@ -49,15 +51,15 @@ async function initialize(): Promise<Session> {
     if (!await client.isAuthenticated()) return { client }
     const response = await request(client, '/v1/account', AbortSignal.timeout(15000))
     if (!response.ok) return { client, failed: true }
-    const { accountId, plan, checkout } = await response.json()
+    const { accountId, plan, checkout, manage } = await response.json()
     if (typeof accountId !== 'string' || !/^[a-f0-9]{64}$/.test(accountId)) return { client, failed: true }
-    return { client, accountId, plan: plan === 'plus_test' ? 'Plus · test' : 'Free', checkout: checkout === true && plan === 'free' }
+    return { client, accountId, plan: plan === 'plus_test' ? 'Plus · test' : 'Free', checkout: checkout === true && plan === 'free', manage: manage === true }
   } catch {
     return { client, failed: true }
   }
 }
 
-async function request(client: Auth0Client, path: '/v1/account' | '/v1/tickets' | '/v1/checkout', signal: AbortSignal, body?: string, refresh = false): Promise<Response> {
+async function request(client: Auth0Client, path: '/v1/account' | '/v1/tickets' | '/v1/checkout' | '/v1/portal', signal: AbortSignal, body?: string, refresh = false): Promise<Response> {
   if (location.protocol !== 'https:') throw new Error('HTTPS required.')
   const token = await client.getTokenSilently({ authorizationParams: parameters(), ...(refresh ? { cacheMode: 'off' as const } : {}) }).catch(() => {
     if (!signal.aborted) accountEvents.dispatchEvent(new Event('expired'))
@@ -75,28 +77,48 @@ async function request(client: Auth0Client, path: '/v1/account' | '/v1/tickets' 
   return result
 }
 
-export async function checkoutTestPlan() {
+async function openStripe(path: '/v1/checkout' | '/v1/portal', allowed: 'checkout' | 'manage', origin: string) {
   const session = await startAccount()
-  if (!session.accountId || !session.checkout) throw new Error('Unavailable')
-  const res = await request(session.client, '/v1/checkout', AbortSignal.timeout(15000), '{}')
+  if (!session.accountId || !session[allowed]) throw new Error('Unavailable')
+  const res = await request(session.client, path, AbortSignal.timeout(15000), '{}')
   if (res.status !== 201) throw new Error('Unavailable')
   const { url } = await res.json()
-  if (typeof url !== 'string' || new URL(url).origin !== 'https://checkout.stripe.com') throw new Error('Invalid checkout')
+  if (typeof url !== 'string' || new URL(url).origin !== origin) throw new Error('Invalid address')
   location.assign(url)
 }
 
+export const checkoutTestPlan = () => openStripe('/v1/checkout', 'checkout', 'https://checkout.stripe.com')
+export const managePlan = () => openStripe('/v1/portal', 'manage', 'https://billing.stripe.com')
+
 let retryAfter = 0
 
+/** Minutes to wait after that many tickets without a connection. One page alone stays below the 60 of a day. */
+const PAUSES = [0, 0, 0, 1, 2, 4, 8, 15, 30]
+const attempts = new Map<string, { count: number; next: number }>()
+
+/** Somebody looks at the page again: try once now. The count stays. */
+export function allowAttempt(): void {
+  attempts.forEach((value, room) => attempts.set(room, { ...value, next: 0 }))
+}
+
+/** The camera answered, or the network is a different one: try at once again. */
+export function forgetAttempts(room?: string): void {
+  if (room === undefined) attempts.clear()
+  else attempts.delete(room)
+}
+
 /** Never send the account token to a service named by a pairing code. */
-export async function viewerTicket(service: string, room: string, signal: AbortSignal): Promise<string> {
+export async function viewerTicket(service: string, room: string, signal: AbortSignal, shared = false): Promise<string> {
   if (!publicMode() || !sameService(service) || !/^[a-f0-9]{64}$/.test(room)) throw new Error('Wrong service or room.')
   signal.throwIfAborted()
   if (Date.now() < retryAfter) throw new Error('Ticket limit reached.')
+  const { count, next } = attempts.get(room) ?? { count: 0, next: 0 }
+  if (Date.now() < next) throw new Error('Waiting before the next try.')
   const session = await startAccount()
   if (!session.accountId) throw new Error('Sign in first.')
   signal.throwIfAborted()
   const response = await request(session.client, '/v1/tickets', AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-    JSON.stringify({ room, role: 'viewer' }))
+    JSON.stringify({ room, role: 'viewer', ...(shared && { shared }) }))
   signal.throwIfAborted()
   if (response.status === 401) accountEvents.dispatchEvent(new Event('expired'))
   if (response.status === 429) {
@@ -104,6 +126,7 @@ export async function viewerTicket(service: string, room: string, signal: AbortS
     accountEvents.dispatchEvent(new Event('limited'))
   }
   if (response.status !== 201) throw new Error('Ticket unavailable.')
+  attempts.set(room, { count: count + 1, next: Date.now() + PAUSES[Math.min(count, PAUSES.length - 1)] * 60_000 })
   const { ticket, expiresAt } = await response.json()
   if (typeof ticket !== 'string' || !ticket.startsWith(session.accountId + '.') ||
       !/^[a-f0-9]{64}\.[a-f0-9-]{36}$/.test(ticket) || !Number.isFinite(expiresAt) || expiresAt <= 0) {

@@ -1,6 +1,7 @@
 package com.perch.cam.away
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.auth0.android.Auth0
@@ -108,8 +109,9 @@ internal class CloudSession private constructor(context: Context, val config: Ac
         }
     }
 
-    suspend fun ticket(session: Any, service: String, room: String, role: String): String {
+    suspend fun ticket(session: Any, service: String, room: String, role: String, shared: Boolean): String {
         require(config.matches(service))
+        if (role == "viewer" && !pace.mayTry(room)) throw IOException("Waiting before the next try")
         var rejected: String? = null
         while (true) {
             val access = try {
@@ -121,7 +123,10 @@ internal class CloudSession private constructor(context: Context, val config: Ac
                 throw IOException("Perch sign-in unavailable")
             }
             try {
-                return tickets.issue(service, room, role, access).also { notice.value = null }
+                return tickets.issue(service, room, role, access, shared).also {
+                    notice.value = null
+                    if (role == "viewer") pace.used(room)
+                }
             } catch (e: TicketFailure) {
                 if (e.status == 401 && rejected == null) {
                     rejected = access
@@ -139,6 +144,7 @@ internal class CloudSession private constructor(context: Context, val config: Ac
 
     companion object {
         private var instance: CloudSession? = null
+        val pace = TicketPace(SystemClock::elapsedRealtime)
 
         @Synchronized
         fun get(context: Context): CloudSession? {

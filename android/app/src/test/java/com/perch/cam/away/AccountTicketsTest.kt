@@ -85,6 +85,42 @@ class AccountTicketsTest {
         assertEquals(3, calls.size)
     }
 
+    @Test fun onlyAFamilyCodeAsksForASharedRoom() {
+        val owner = AwayKeys("A".repeat(32))
+        val family = AwayKeys("g0123456789abcdef." + "A".repeat(32))
+        assertFalse(owner.shared)
+        assertTrue(family.shared)
+        fake().issue(service, family.room, "viewer", "test", family.shared)
+        val buffer = Buffer()
+        checkNotNull(calls.last().body).writeTo(buffer)
+        assertEquals(mapOf("role" to "viewer", "room" to family.room, "shared" to true), MiniJson.parseObject(buffer.readUtf8()))
+    }
+
+    @Test fun aViewerWithoutAWayStaysBelowTheDailyTickets() {
+        var time = 0L
+        val pace = TicketPace { time }
+        var used = 0
+        // The viewer tries about every 30 seconds.
+        while (time < 24 * 3600_000L) {
+            if (pace.mayTry(room)) { pace.used(room); used++ }
+            time += 30_000
+        }
+        assertTrue("used $used", used in 40..59)
+        pace.used(room)
+        assertFalse(pace.mayTry(room))
+        assertTrue(pace.mayTry(key))
+        pace.forget(room)
+        assertTrue(pace.mayTry(room))
+        repeat(5) { pace.used(room) }
+        assertFalse(pace.mayTry(room))
+        time += 10 * 60_000L // the app was closed, and is open again
+        assertTrue(pace.mayTry(room))
+        pace.used(room)
+        assertFalse(pace.mayTry(room))
+        pace.forgetAll()
+        assertTrue(pace.mayTry(room))
+    }
+
     @Test fun errorsAndMalformedTicketsCannotProduceAHandshake() {
         for (code in listOf(302, 401, 403, 429, 503)) {
             val failure = assertThrows(TicketFailure::class.java) { fake(code).issue(service, room, "camera", "test") }

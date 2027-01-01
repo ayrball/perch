@@ -2,7 +2,11 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { isGuestCode, type Status } from '../lib/api'
 import { pairingKey, type Camera } from '../lib/cameras'
 import { CameraLink, LocalNetwork, type LinkState } from '../lib/cameraLink'
+import { allowAttempt, forgetAttempts, publicMode } from '../lib/account'
 import { stopWaiting } from '../lib/tunnel'
+
+/** A page hidden for this long can have slept, and its waiting connection can be dead. */
+const SHORT_MS = 5 * 60_000
 
 /** A missing pairing ends the link. An intermediate address list can retire just its route. */
 export type Invalidated = Map<string, readonly string[] | null>
@@ -77,13 +81,22 @@ export function useCameraLinks(
 
   useLayoutEffect(() => {
     const current = links.current
-    const onVisibility = () => {
-      if (document.hidden) return
-      stopWaiting()
+    let hiddenAt = 0
+    const onVisibility = (event?: Event) => {
+      if (document.hidden) {
+        if (event) hiddenAt = Date.now()
+        return
+      }
+      // With an account a new connection costs a ticket. After a short look elsewhere the old one still listens.
+      if (!event || !publicMode() || Date.now() - hiddenAt > SHORT_MS) {
+        stopWaiting()
+        allowAttempt()
+      }
       current.forEach(link => link.wake())
     }
     const onNetwork = (event: Event) => {
       network.change(event.type === 'online')
+      forgetAttempts()
       current.forEach(link => link.networkChanged())
       if (!network.offline) onVisibility()
     }

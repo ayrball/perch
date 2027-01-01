@@ -78,6 +78,7 @@ class ViewerTunnels private constructor(private val context: Context) : AwayRout
     }
 
     private fun dropOldWaits() {
+        CloudSession.pace.forgetAll()
         absent.forEach { (key, wait) ->
             if (wait.generation != networks.generation && absent.remove(key, wait)) wait.socket.close()
         }
@@ -102,7 +103,8 @@ class ViewerTunnels private constructor(private val context: Context) : AwayRout
             usable(camera)?.let { return@withLock it.port }
             val generation = networks.generation
             absent[key]?.takeIf { it.generation == generation }?.let { it.askedAt = SystemClock.elapsedRealtime(); throw IOException("The camera is not connected to the service") }
-            val tunnel = ViewerTunnel(context, scope, service, AwayKeys(camera.token), generation) { gone -> tunnels.remove(key, gone) }
+            val keys = AwayKeys(camera.token)
+            val tunnel = ViewerTunnel(context, scope, service, keys, generation) { gone -> tunnels.remove(key, gone) }
             try {
                 tunnel.open()
                 if (generation != networks.generation) throw IOException("Network changed during connection")
@@ -121,6 +123,7 @@ class ViewerTunnels private constructor(private val context: Context) : AwayRout
                 }
                 scope.launch {
                     val back = try { wait.await() } finally { absent.remove(key, wait) }
+                    if (back) CloudSession.pace.forget(keys.room)
                     if (back && generation == networks.generation) cameraBack.tryEmit(camera.id)
                 }
                 throw e
@@ -128,6 +131,7 @@ class ViewerTunnels private constructor(private val context: Context) : AwayRout
                 tunnel.close()
                 throw e
             }
+            CloudSession.pace.forget(keys.room)
             tunnels[key] = tunnel
             tunnel.port
         }

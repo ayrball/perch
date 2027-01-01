@@ -67,6 +67,7 @@ The request uses the access token as a Bearer credential and refuses redirects.
 The WebSocket adds `ticket.<ticket>` to the existing subprotocol header.
 A rejected ticket request never triggers private fallback for that service.
 The service separates rooms by account, even if two accounts use the same pairing code.
+A family code is different: its room is shared, so a family member can use their own account.
 A different private service uses the original protocol. It receives no Auth0 credentials or tickets.
 
 Sign Out attempts push removal, clears local credentials and starts Auth0 browser logout.
@@ -83,6 +84,6 @@ The new tests use synthetic responses and intercept requests before network acce
 3. Verify sign-in and sign-out callbacks on both package names in a test tenant.
 4. Connect two test phones on separate networks using one test account.
 5. Restart the camera app and verify automatic reconnection.
-6. Check that different test accounts cannot meet in the same room.
+6. Check that different test accounts cannot meet with the owner's code, and can meet with a family code.
 7. Sign out and verify that a new public connection requires sign-in.
 8. Verify that local viewing still works without account sign-in.

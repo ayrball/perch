@@ -194,6 +194,7 @@ It limits the longest decoded edge to 720 pixels in Day and 960 pixels in alerts
 ### `GET /api/recordings`
 
 The owner can list saved recordings without matching them to events. Family codes cannot list the catalog.
+A family code with clips can still open every shared clip by its number, also one without an event. Private clips stay hidden.
 The optional `limit` ranges from 1 to 100 and defaults to 50.
 Rows use descending database ID order. A recovered clip can appear ahead of newer footage.
 Pass `nextBefore` as the exclusive `before` ID for the next page. Stop when it is null.
