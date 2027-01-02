@@ -4,6 +4,12 @@ This is a private Android test build. Use it on a spare phone first. Keep your o
 Install the same APK on the camera and viewer. Install over version 1.3 or an earlier beta to keep app data.
 Android can refuse an older APK after an upgrade. Uninstalling removes local recordings and recovery settings.
 
+## Full recording quality
+
+In 2.0.0-beta79 (83), Perch asks the camera for exactly the quality you chose before it accepts a lower one.
+Before, some phones saved 720p clips while Perch showed 1080p. Update the camera phone.
+The quality that viewers show is now the real size of the recording.
+
 ## Smoother live video
 
 In 2.0.0-beta78 (82), the camera phone copies the colour of live frames a whole row at a time.

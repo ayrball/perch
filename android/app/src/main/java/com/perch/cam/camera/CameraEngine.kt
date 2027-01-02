@@ -422,7 +422,8 @@ class CameraEngine(
     /**
      * Android does not promise that recording at a high quality works together with the live view
      * and motion detection. Step down until it does, because a viewer who picks a quality from
-     * far away must never end up with a camera that records nothing.
+     * far away must never end up with a camera that records nothing. Returns what CameraX really
+     * records, not what was asked for.
      */
     private fun bindBest(
         provider: ProcessCameraProvider,
@@ -430,16 +431,16 @@ class CameraEngine(
         supported: List<VideoQuality>,
         imageAnalysis: ImageAnalysis
     ): VideoQuality {
-        val ladder = effectiveQuality().orLower().let { all -> all.filter { it in supported }.ifEmpty { all } }
         var last: Exception? = null
-        for (quality in ladder) {
+        for ((quality, exact) in VideoQuality.bindSteps(effectiveQuality(), supported)) {
+            val wanted = quality.toCameraX()
+            val selector = if (exact) QualitySelector.from(wanted)
+                else QualitySelector.from(wanted, FallbackStrategy.lowerQualityOrHigherThan(wanted))
             for (withPreview in listOf(true, false)) {
                 // No custom executor: CameraX's default IO executor keeps encoder/muxer work (and the
                 // heavy Finalize step) off the main thread. Our own listener still runs on main.
                 val recorder = Recorder.Builder()
-                    .setQualitySelector(
-                        QualitySelector.from(quality.toCameraX(), FallbackStrategy.lowerQualityOrHigherThan(quality.toCameraX()))
-                    )
+                    .setQualitySelector(selector)
                     .setTargetVideoEncodingBitRate(quality.bitrateBps)
                     .build()
                 val capture = VideoCapture.withOutput(recorder)
@@ -451,7 +452,7 @@ class CameraEngine(
                         provider.bindToLifecycle(lifecycleOwner, currentCameraSelector, capture, imageAnalysis)
                     }
                     videoCapture = capture
-                    return quality
+                    return capture.resolutionInfo?.cropRect?.let { VideoQuality.ofSize(it.width(), it.height()) } ?: quality
                 } catch (e: IllegalArgumentException) {
                     // This combination does not fit the camera. Any other error is for the retry.
                     Log.w(tag, "Camera does not support this use case combination")
