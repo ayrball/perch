@@ -179,6 +179,31 @@ class SettingsCodecTest {
 class VideoQualityTest {
 
     @Test
+    fun `a picture size gives its quality in both orientations`() {
+        assertEquals(VideoQuality.HD, VideoQuality.ofSize(720, 1280))
+        assertEquals(VideoQuality.HD, VideoQuality.ofSize(1280, 720))
+        assertEquals(VideoQuality.FHD, VideoQuality.ofSize(1080, 1920))
+        assertEquals(VideoQuality.FHD, VideoQuality.ofSize(1920, 1088))
+        assertEquals(VideoQuality.QHD, VideoQuality.ofSize(2560, 1440))
+        assertEquals(VideoQuality.UHD, VideoQuality.ofSize(2160, 3840))
+        assertEquals(VideoQuality.HD, VideoQuality.ofSize(640, 480))
+    }
+
+    @Test
+    fun `each supported quality is asked for alone, best first, before anything goes`() {
+        assertEquals(
+            listOf(BindStep(VideoQuality.FHD, exact = true), BindStep(VideoQuality.HD, exact = true), BindStep(VideoQuality.HD, exact = false)),
+            VideoQuality.bindSteps(VideoQuality.FHD, listOf(VideoQuality.HD, VideoQuality.FHD, VideoQuality.UHD))
+        )
+    }
+
+    @Test
+    fun `a phone with none of the wanted qualities still gets a request that takes anything`() {
+        assertEquals(listOf(BindStep(VideoQuality.HD, exact = false)), VideoQuality.bindSteps(VideoQuality.FHD, listOf(VideoQuality.UHD)))
+        assertEquals(listOf(BindStep(VideoQuality.HD, exact = false)), VideoQuality.bindSteps(VideoQuality.UHD, emptyList()))
+    }
+
+    @Test
     fun labelsRoundTrip() {
         for (q in VideoQuality.entries) assertEquals(q, VideoQuality.fromLabel(q.label))
         assertEquals(listOf("720p", "1080p", "1440p", "4K"), VideoQuality.labels)
